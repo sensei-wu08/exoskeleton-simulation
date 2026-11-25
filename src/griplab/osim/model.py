@@ -54,6 +54,7 @@ def load_model(
 ) -> LoadedModel:
     """Hash-check, version-check and load a model, turning every failure into a GripLabError."""
     path = Path(path)
+    # Input validation first: a malformed expected hash is reported even if the file is also missing.
     try:
         expected = normalise_sha256(expected_sha256)
     except ValueError as exc:
@@ -63,7 +64,10 @@ def load_model(
         raise GripLabError(Reason.MODEL_NOT_FOUND, f"model file not found: {path}")
 
     warnings: list[str] = []
-    actual = sha256_of_file(path)
+    try:
+        actual = sha256_of_file(path)
+    except OSError as exc:
+        raise GripLabError(Reason.MODEL_NOT_FOUND, f"cannot read model file {path}: {exc}") from exc
     status = hash_status(actual, expected)
     if status == "mismatch":
         if not allow_hash_mismatch:
@@ -82,12 +86,24 @@ def load_model(
             f"opensim is not importable, so version {EXPECTED_OPENSIM_VERSION} cannot be confirmed: "
             f"{type(exc).__name__}: {exc}",
         ) from exc
-    version = str(osim.GetVersion())
+    try:
+        version = str(osim.GetVersion())
+    except Exception as exc:
+        raise GripLabError(
+            Reason.OPENSIM_VERSION_MISMATCH,
+            f"cannot read the OpenSim version: {type(exc).__name__}: {exc}",
+        ) from exc
     if not version_matches(version, EXPECTED_OPENSIM_VERSION):
         raise GripLabError(
             Reason.OPENSIM_VERSION_MISMATCH,
             f"OpenSim {version} found, {EXPECTED_OPENSIM_VERSION} required",
         )
+
+    try:
+        # OpenSim opens opensim.log in the cwd on first use; drop that sink so nothing is written there.
+        osim.Logger.removeFileSink()
+    except Exception:
+        pass  # older/other builds without the API: loading still works
 
     try:
         for d in geometry_dirs:

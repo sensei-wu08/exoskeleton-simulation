@@ -19,7 +19,7 @@ def test_missing_model_is_classified(tmp_path):
     assert e.value.reason is Reason.MODEL_NOT_FOUND
 
 
-def test_hash_mismatch_blocks_unless_allowed(tmp_path):
+def test_hash_mismatch_blocks_by_default(tmp_path):
     p = tmp_path / "dummy.osim"
     p.write_bytes(b"dummy bytes")
     actual = hashlib.sha256(b"dummy bytes").hexdigest()
@@ -30,6 +30,20 @@ def test_hash_mismatch_blocks_unless_allowed(tmp_path):
     assert actual in e.value.message and other in e.value.message
     # the file is still untouched and no sibling was written
     assert p.read_bytes() == b"dummy bytes" and [x.name for x in tmp_path.iterdir()] == ["dummy.osim"]
+
+
+def test_unreadable_model_file_is_classified(tmp_path, monkeypatch):
+    p = tmp_path / "locked.osim"
+    p.write_bytes(b"x")
+
+    def deny(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("griplab.osim.model.sha256_of_file", deny)
+    with pytest.raises(GripLabError) as e:
+        load_model(p, None)
+    assert e.value.reason is Reason.MODEL_NOT_FOUND
+    assert "cannot read model file" in e.value.message and "Permission denied" in e.value.message
 
 
 def test_invalid_expected_hash_is_invalid_input(tmp_path):
@@ -200,3 +214,38 @@ def test_wrong_opensim_version_is_classified(model_path, monkeypatch):
     with pytest.raises(GripLabError) as e:
         load_model(model_path, None)
     assert e.value.reason is Reason.OPENSIM_VERSION_MISMATCH and "4.5-fake" in e.value.message
+
+
+LOG_SCRIPT = textwrap.dedent(
+    """
+    import sys
+    from pathlib import Path
+    from griplab.osim.model import load_model
+    load_model(Path(sys.argv[1]), None)
+    print("LOADED")
+    """
+)
+
+
+@pytest.mark.opensim
+def test_load_writes_no_opensim_log_into_cwd(model_path, tmp_path):
+    # A fresh process, so an earlier in-process OpenSim use cannot hide the log sink.
+    work = tmp_path / "work"
+    work.mkdir()
+    r = subprocess.run([sys.executable, "-c", LOG_SCRIPT, str(model_path)], cwd=work,
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and "LOADED" in r.stdout, r.stdout + r.stderr
+    assert list(work.iterdir()) == []
+
+
+@pytest.mark.opensim
+def test_unreadable_version_is_classified(model_path, monkeypatch):
+    import opensim
+
+    def boom():
+        raise RuntimeError("no version")
+
+    monkeypatch.setattr(opensim, "GetVersion", boom)
+    with pytest.raises(GripLabError) as e:
+        load_model(model_path, None)
+    assert e.value.reason is Reason.OPENSIM_VERSION_MISMATCH and "no version" in e.value.message
