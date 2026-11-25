@@ -1,0 +1,117 @@
+"""Holding demand and the assistance target for an external point load. Pure NumPy; no opensim.
+
+Works on the backend's current pose and leaves it unchanged.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from griplab.core.backend import KinematicsBackend
+from griplab.core.case import PointLoad, Scope, Tolerances
+from griplab.core.kinematics import holding_torques, step_check
+from griplab.core.states import Check, GripLabError, Outcome, Reason
+
+
+@dataclass(frozen=True)
+class Demand:
+    force_frame: str | None
+    coordinate_order: tuple[str, ...]
+    holding_Nm: tuple[float, ...] | None
+    target_coordinates: tuple[str, ...]
+    assistance_Nm: tuple[float | None, ...]
+    contact_point_ground_m: tuple[float, float, float] | None
+    force_ground_N: tuple[float, float, float] | None
+    jacobian_m_per_rad: tuple[tuple[float, float, float], ...] | None
+    step_check: Check
+    reason: Reason | None
+    assumptions: dict
+
+
+def _f(x) -> float:
+    """Plain float; adding 0.0 turns -0.0 into 0.0 so exact zeros print and compare as 0.0."""
+    return float(x) + 0.0
+
+
+def _vec3(v) -> tuple[float, float, float]:
+    return (_f(v[0]), _f(v[1]), _f(v[2]))
+
+
+def compute_demand(
+    backend: KinematicsBackend, load: PointLoad | None, scope: Scope, tol: Tolerances
+) -> Demand:
+    assumptions = {
+        "supports": scope.supports,
+        "human_contribution_Nm": dict(scope.human_contribution_Nm),
+        "assist_fraction": scope.assist_fraction,
+        "exclusions": scope.exclusions,
+    }
+    coords = tuple(scope.demand_coordinates)
+    targets = tuple(scope.target_coordinates)
+
+    if load is None:
+        return Demand(
+            force_frame=None,
+            coordinate_order=coords,
+            holding_Nm=None,
+            target_coordinates=targets,
+            assistance_Nm=tuple(None for _ in targets),
+            contact_point_ground_m=None,
+            force_ground_N=None,
+            jacobian_m_per_rad=None,
+            step_check=Check("derivative_step", Outcome.UNASSESSED, reason=Reason.LOAD_UNKNOWN),
+            reason=Reason.LOAD_UNKNOWN,
+            assumptions=assumptions,
+        )
+
+    force = np.asarray(backend.vector_to_ground(load.force_frame, load.force_N), dtype=np.float64)
+    point = np.asarray(backend.point_in_ground(load.body, load.point_local_m), dtype=np.float64)
+    coarse_step, fine_step = tol.steps_rad
+    J_fine = np.asarray(
+        backend.point_jacobian(load.body, load.point_local_m, coords, fine_step), dtype=np.float64
+    )
+    J_coarse = np.asarray(
+        backend.point_jacobian(load.body, load.point_local_m, coords, coarse_step),
+        dtype=np.float64,
+    )
+    tau_fine = holding_torques(J_fine, force)
+    tau_coarse = holding_torques(J_coarse, force)
+
+    check = step_check(tau_fine, tau_coarse, tol.step_abs_Nm, tol.step_rel)
+    if check.outcome is not Outcome.PASS:
+        detail = (
+            f"value {check.value!r} N·m, threshold {check.threshold!r} N·m"
+            if check.value is not None
+            else "non-finite torque"
+        )
+        raise GripLabError(
+            Reason.STEP_CHECK_FAILED,
+            f"holding torque not stable between derivative steps {tol.steps_rad!r} rad "
+            f"({detail}): {check.message}",
+        )
+
+    holding = tuple(_f(t) for t in tau_fine)
+    by_coord = dict(zip(coords, holding))
+    assistance: list[float | None] = []
+    for c in targets:
+        human = scope.human_contribution_Nm.get(c)
+        if human is None:
+            assistance.append(None)
+        else:
+            assistance.append(_f(scope.assist_fraction * (by_coord[c] - human)))
+
+    return Demand(
+        force_frame=load.force_frame,
+        coordinate_order=coords,
+        holding_Nm=holding,
+        target_coordinates=targets,
+        assistance_Nm=tuple(assistance),
+        contact_point_ground_m=_vec3(point),
+        force_ground_N=_vec3(force),
+        jacobian_m_per_rad=tuple(_vec3(row) for row in J_fine),
+        step_check=check,
+        reason=None,
+        assumptions=assumptions,
+    )
