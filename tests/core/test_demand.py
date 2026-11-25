@@ -378,3 +378,11 @@ def test_dependent_demand_coordinate_reports_scope_path(load, scope):
         compute_demand(f, load, s, Tolerances())
     assert e.value.reason is Reason.DEPENDENT_COORDINATE
     assert e.value.field == "scope.demand_coordinates"
+
+
+def test_load_on_ground_is_rejected_explicitly(finger_at_zero, load, scope):
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, replace(load, body="ground"), scope, Tolerances())
+    assert e.value.reason is Reason.BODY_NOT_FOUND
+    assert e.value.field == "load.body"
+    assert "load.body must be a body, not 'ground'" in str(e.value)

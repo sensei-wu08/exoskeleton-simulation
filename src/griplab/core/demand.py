@@ -41,6 +41,12 @@ def _vec3(v) -> tuple[float, float, float]:
 
 def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad, coords: tuple[str, ...]) -> None:
     """Fail with the case-file path of the bad input, not the bad name (the backends only know the name)."""
+    if load.body == "ground":
+        raise GripLabError(
+            Reason.BODY_NOT_FOUND,
+            "load.body must be a body, not 'ground': a load applied to ground does nothing",
+            "load.body",
+        )
     if not backend.has_body(load.body):
         err = unknown_name_error(Reason.BODY_NOT_FOUND, "body", load.body, backend.body_names())
         raise GripLabError(err.reason, err.message, "load.body")
@@ -67,6 +73,14 @@ def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad, coords: t
 def compute_demand(
     backend: KinematicsBackend, load: PointLoad | None, scope: Scope, tol: Tolerances
 ) -> Demand:
+    """Holding torques and assistance target for ``load`` at the backend's current pose.
+
+    Inputs are checked first, and each error carries the input path as its ``field``:
+    ``load.body`` must be a body of the model (``"ground"`` is rejected on purpose: a load
+    applied to ground produces no torque, so it is almost certainly an input mistake),
+    ``load.force_frame`` is ``"ground"`` or a body, and ``scope.demand_coordinates`` must be
+    independent coordinates. ``load=None`` returns an unresolved demand (LOAD_UNKNOWN).
+    """
     assumptions = {
         "supports": scope.supports,
         "human_contribution_Nm": dict(scope.human_contribution_Nm),

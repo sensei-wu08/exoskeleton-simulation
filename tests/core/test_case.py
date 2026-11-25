@@ -814,3 +814,13 @@ def test_enormous_int_tolerance_does_not_crash_on_repr():
     with pytest.raises(GripLabError) as e:
         Tolerances(residual_Nm=10**5000)
     assert e.value.reason == Reason.INVALID_INPUT and e.value.field == "tolerances.residual_Nm"
+
+
+def test_hardware_speed_unit_validated_even_when_speed_null():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=None, speed_unit="furlong"))
+    expect(d, Reason.UNIT_UNKNOWN, "hardware.speed_unit")
+
+
+def test_hardware_valid_speed_unit_with_null_speed_accepted():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=None, speed_unit="mm/s"))
+    assert parse_case(d).hardware.speed_m_per_s is None

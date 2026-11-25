@@ -494,18 +494,18 @@ def _parse_hardware(raw: Any) -> Hardware | None:
         return v
 
     push, pull, speed = value("max_push"), value("max_pull"), value("speed")
+    unit = o.get("speed_unit")
+    if speed is not None and unit is None:
+        raise _fail(
+            Reason.MISSING_FIELD, "speed needs a speed_unit ('m/s' or 'mm/s')", "hardware.speed_unit"
+        )
+    if unit is not None and (not isinstance(unit, str) or unit not in _SPEED_UNITS):
+        raise _fail(
+            Reason.UNIT_UNKNOWN,
+            f"unknown speed unit {unit!r}; expected one of {list(_SPEED_UNITS)}",
+            "hardware.speed_unit",
+        )
     if speed is not None:
-        unit = o.get("speed_unit")
-        if unit is None:
-            raise _fail(
-                Reason.MISSING_FIELD, "speed needs a speed_unit ('m/s' or 'mm/s')", "hardware.speed_unit"
-            )
-        if unit not in _SPEED_UNITS:
-            raise _fail(
-                Reason.UNIT_UNKNOWN,
-                f"unknown speed unit {unit!r}; expected one of {list(_SPEED_UNITS)}",
-                "hardware.speed_unit",
-            )
         speed = speed * _SPEED_UNITS[unit]
     lengths = {}
     for key in ("min_length", "max_length", "stroke"):
