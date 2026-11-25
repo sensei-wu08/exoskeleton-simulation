@@ -402,3 +402,17 @@ def test_row_reasons_do_not_depend_on_one_shared_demand_reason():
     rows = {r["output"]: r for r in rows_for(run)}
     assert rows["holding_torque:PIP_flex"]["reason"] == ""
     assert rows["assistance_target:PIP_flex"]["reason"] == "assistance_unresolved"
+
+
+def test_declared_reference_says_the_matching_pose_failed_when_it_did(monkeypatch):
+    from griplab import pipeline
+
+    monkeypatch.setattr(pipeline, "reference_applies", lambda *a, **k: True)
+    case = analytic_case_with_poses(
+        [{"MCP2_flex": 0, "PIP_flex": 0}],  # missing DIP: the pose fails
+        **{"model.reference_sha256": ORIGINAL_MODEL_SHA},
+    )
+    run = run_pipeline(case, _ComputedFinger())
+    assert run.poses[0].error is Reason.MISSING_FIELD and run.poses[0].reference_check is None
+    assert "reference declared but not compared: the matching pose(s) failed" in run.logs
+    assert not any("no pose matches" in line for line in run.logs)

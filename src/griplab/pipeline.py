@@ -146,7 +146,7 @@ def run_pipeline(
             )
         for pose in case.poses:
             run.poses.append(_run_pose(case, backend, pose, reference))
-        _log_uncompared_reference(case, backend, run)
+        _log_uncompared_reference(case, backend, run, reference)
         if run.poses and run.n_failed_poses == len(run.poses):
             run.execution = Execution.FAILED
             run.logs.append(f"every pose failed ({run.n_failed_poses} of {len(run.poses)})")
@@ -172,12 +172,18 @@ def _log_poses_not_run(case: Case, run: RunResult) -> None:
         run.logs.append(f"poses not run: {', '.join(missing)}")
 
 
-def _log_uncompared_reference(case: Case, backend: KinematicsBackend, run: RunResult) -> None:
+def _log_uncompared_reference(
+    case: Case, backend: KinematicsBackend, run: RunResult, reference: ReferenceRecord | None
+) -> None:
     """Say why a declared reference produced no check on any pose."""
     if case.model.reference_sha256 is None or any(p.reference_check is not None for p in run.poses):
         return
     if backend.source is not Source.COMPUTED:
         why = f"backend source is {backend.source.value}, not computed"
+    elif reference is not None and any(
+        reference_applies(case, pose, reference, backend.source) for pose in case.poses
+    ):
+        why = "the matching pose(s) failed"  # a matching pose exists, but none got a check
     else:
         why = "no pose matches the reference case exactly"
     run.logs.append(f"reference declared but not compared: {why}")
