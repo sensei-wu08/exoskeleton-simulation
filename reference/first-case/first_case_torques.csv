@@ -1,0 +1,4 @@
+coordinate,hold_torque_Nm,step_check_difference_Nm,status
+MCP2_flex,0.0738790529864,1.66533453694e-11,provisional
+PIP_flex,0.0541966364898,1.11022302463e-11,provisional
+DIP_flex,0.0230251925859,1.11022302463e-11,provisional

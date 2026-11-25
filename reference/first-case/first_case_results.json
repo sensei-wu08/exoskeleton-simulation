@@ -1,0 +1,32 @@
+{
+"contact_body": "Iphalanx3",
+"contact_point_ground_m": [0.08301593223211562, 0.6217045645128026, 0.1398503476908885],
+"contact_point_local_m": [0.001614, -0.023009, 0.004969],
+"coordinate_order": ["MCP2_flex", "PIP_flex", "DIP_flex"],
+"double_force_torques_Nm": [0.14775810597278394, 0.10839327297951228, 0.046050385171803036],
+"excluded": ["hand weight", "inertia", "muscle force", "passive force", "cup contact solver"],
+"force_ground_N": [0.0, -1.0, 0.0],
+"holding_torques_Nm": [0.07387905298639197, 0.05419663648975614, 0.023025192585901518],
+"jacobian_columns_m_per_rad": [[0.04069242535986728, 0.07387905298639197, -0.03450071076882555], [0.006038254572737766, 0.05419663648975614, -0.007279973679441553], [-0.0013581670940676636, 0.023025192585901518, -0.00012233221380331116]],
+"method": "central-difference point Jacobian; tau_hold = -J_transpose * F",
+"note": "Force scaling/sign checks use the same Jacobian and are not independent physical validation.",
+"original_model_name": "Wrist_Model",
+"pose_degrees": {
+"DIP_flex": 20.0,
+"MCP2_flex": 30.0,
+"MCP2_lateral": 0.0,
+"PIP_flex": 45.0,
+"deviation": 0.0,
+"elbow_flexion": 0.0,
+"flexion": 0.0,
+"pro_sup": 0.0,
+"thumb_abd": 0.0,
+"thumb_flex": 0.0
+},
+"recorded_position_error_m": 0.0,
+"reverse_force_torques_Nm": [-0.07387905298639197, -0.05419663648975614, -0.023025192585901518],
+"status": "PROVISIONAL: contact location and independent moment balance not yet verified",
+"step_check_absolute_torque_difference_Nm": [1.6653345369377346e-11, 1.1102230246251563e-11, 1.1102230246251563e-11],
+"step_check_pass": true,
+"zero_force_torques_Nm": [-0.0, -0.0, -0.0]
+}

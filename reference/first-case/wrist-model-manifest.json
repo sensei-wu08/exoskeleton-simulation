@@ -1,0 +1,60 @@
+{
+  "model_name": "Wrist_Model",
+  "reported_environment": {
+    "OpenSim": "4.6",
+    "OS": "macOS 15.3.1 (reported during setup; not re-queried at run)",
+    "architecture": "Apple Silicon",
+    "embedded_interpreter_version": "not captured"
+  },
+  "source_description": "OpenSim-installed WristModel supplied by user; exact upstream release artifact identity not independently verified",
+  "redistribution_status": "Not established; model, mesh and preview excluded from repository",
+  "audit": {
+    "body_count": 28,
+    "all_body_masses_zero": true,
+    "all_body_inertias_zero": true
+  },
+  "artifacts": [
+    {
+      "filename": "wrist.osim",
+      "sha256": "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996",
+      "bytes": 419036,
+      "tracked_copy": null,
+      "source": "user supplied attachment"
+    },
+    {
+      "filename": "fingers4.vtp",
+      "sha256": "f8edfa8a5d57a2da892ef31fb2183077cb972cac81a46b3e4f23725e04fc8dba",
+      "bytes": 2028,
+      "tracked_copy": null,
+      "source": "user supplied attachment"
+    },
+    {
+      "filename": "first_case_preview.osim",
+      "sha256": "df480fd5e99a27453a400e19882d11be4b51c2589e2349c80090576e6336276f",
+      "bytes": 431339,
+      "tracked_copy": null,
+      "source": "user supplied attachment"
+    },
+    {
+      "filename": "wrist_first_case_gui_v2.py",
+      "sha256": "1032f8a3cabc0104f216840ad239f6b233d0b4e9d57de0a86721143f4a61ec19",
+      "bytes": 8200,
+      "tracked_copy": "scripts/wrist_first_case_gui_v2.py",
+      "source": "user supplied attachment"
+    },
+    {
+      "filename": "first_case_results.json",
+      "sha256": "b7f40596a7b479ca43ef0c6b4a70f7631f3d96e610290121886b7983dec805b4",
+      "bytes": 1621,
+      "tracked_copy": "results/reference/wrist-first-case/first_case_results.json",
+      "source": "user supplied attachment"
+    },
+    {
+      "filename": "first_case_torques.csv",
+      "sha256": "055802f7c7827732ecdfc50e5f49afeb5748f48b9699c65115a158d52f89a8f7",
+      "bytes": 224,
+      "tracked_copy": "results/reference/wrist-first-case/first_case_torques.csv",
+      "source": "user supplied attachment"
+    }
+  ]
+}

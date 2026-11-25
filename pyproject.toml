@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "griplab"
+version = "0.1.0"
+description = "Static finger-actuator force calculator on the OpenSim Wrist_Model"
+readme = "README.md"
+requires-python = ">=3.12"
+# opensim comes from the conda env (env/*.lock.txt), not from pip.
+dependencies = ["numpy", "scipy"]
+
+[project.scripts]
+griplab = "griplab.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "opensim: needs the opensim package and the Wrist_Model (GRIPLAB_MODEL); skipped otherwise, failed under --require-opensim",
+]

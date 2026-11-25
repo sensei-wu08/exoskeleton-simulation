@@ -20,7 +20,7 @@ Read before working:
 3. `docs/superpowers/plans/2026-11-25-execution-schedule.md`: how the work splits into sessions (S0–S8), and the start and stop rules for each session.
 4. `docs/PROGRESS.md` (created in Task 1): where the last session stopped and what comes next. Read it first when resuming.
 
-**Status (2026-11-25):** the plan has not been executed yet, and only the docs exist. Plan Task 1 creates the layout, the `griplab` env, the git repo and the `--require-opensim` option described below. Until then, missing paths are expected, not broken. Update this line when Task 1 lands.
+**Status (2026-11-25):** plan Task 1 has landed (layout, `griplab` env, git repo, `--require-opensim`, preserved reference). Later tasks are in progress per `docs/PROGRESS.md`; paths for tasks not yet done are still missing.
 
 `CLAUDE.md` and `AGENTS.md` already exist and satisfy plan Task 1 Step 3. Do not recreate or overwrite `CLAUDE.md`. Add new rules to `AGENTS.md`.
 
