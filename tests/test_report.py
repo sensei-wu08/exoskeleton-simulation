@@ -1,4 +1,7 @@
-"""Report building and atomic result bundles (G0.7, G10.3, G10.5, G10.6). Pure Python; no opensim."""
+"""Report building and atomic result bundles (G0.7, G10.3, G10.5, G10.6).
+
+Pure Python; no opensim.
+"""
 import csv
 import json
 import subprocess
@@ -63,7 +66,9 @@ def make_demand() -> Demand:
 def make_run(execution=Execution.COMPLETED, poses=None, with_ref=False) -> RunResult:
     case = load_case(FIXTURE)
     if poses is None:
-        ref_check = Check("reference_regression", Outcome.PASS, 0.0, 1e-6, "N·m") if with_ref else None
+        ref_check = None
+        if with_ref:
+            ref_check = Check("reference_regression", Outcome.PASS, 0.0, 1e-6, "N·m")
         poses = [
             PoseResult(
                 pose_id="ref",
@@ -118,7 +123,9 @@ def test_input_hash_stable_and_key_order_independent():
 
 def test_input_hash_is_the_documented_formula():
     raw = {"b": 1, "a": [1.0, None], "u": "N·m"}
-    text = json.dumps(raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    text = json.dumps(
+        raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
     assert input_sha256(raw) == sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -168,7 +175,11 @@ def test_to_jsonable_rejects_unknown_type():
 
 
 def test_report_modules_do_not_import_opensim():
-    code = "import sys, griplab.report, griplab.results; assert not any(m == 'opensim' or m.startswith('opensim.') or m.startswith('griplab.osim') for m in sys.modules)"
+    code = (
+        "import sys, griplab.report, griplab.results; "
+        "assert not any(m == 'opensim' or m.startswith(('opensim.', 'griplab.osim')) "
+        "for m in sys.modules)"
+    )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
@@ -274,24 +285,55 @@ def test_reference_comparison_none_without_reference_check(rep):
 
 
 def test_reference_comparison_with_check_and_record():
-    record = ReferenceRecord(
-        case_id="c", source=Source.REFERENCE, coordinate_order=COORDS, holding_Nm=(0.08, 0.035, 0.01),
-        contact_point_ground_m=(0.0, 0.0, 0.0), pose_deg={"MCP2_flex": 0.0}, load_body="Iphalanx3",
-        load_point_local_m=(0.01, 0.0, 0.0), force_ground_N=(0.0, -1.0, 0.0),
-        file_sha256="0" * 64, status="s",
-    )
+    record = _record()
     r = report_for(make_run(with_ref=True), reference=record)
     rc = r["reference_comparison"]
     assert rc["source"] == "reference"
     assert rc["record"]["case_id"] == "c" and rc["record"]["holding_Nm"] == [0.08, 0.035, 0.01]
     assert rc["check"]["name"] == "reference_regression" and rc["check"]["outcome"] == "pass"
-    r2 = report_for(make_run(with_ref=True))
-    assert r2["reference_comparison"]["record"] is None
-    assert r2["reference_comparison"]["check"]["outcome"] == "pass"
+
+
+def test_reference_check_without_record_raises():
+    with pytest.raises(ValueError):
+        report_for(make_run(with_ref=True))
+
+
+def _record():
+    return ReferenceRecord(
+        case_id="c", source=Source.REFERENCE, coordinate_order=COORDS,
+        holding_Nm=(0.08, 0.035, 0.01), contact_point_ground_m=(0.0, 0.0, 0.0),
+        pose_deg={"MCP2_flex": 0.0}, load_body="Iphalanx3", load_point_local_m=(0.01, 0.0, 0.0),
+        force_ground_N=(0.0, -1.0, 0.0), file_sha256="0" * 64, status="s",
+    )
+
+
+def _pose_with_check(pose_id, outcome):
+    p = make_run().poses[0]
+    p.pose_id = pose_id
+    p.reference_check = Check(f"ref-{pose_id}", outcome)
+    return p
+
+
+def test_reference_comparison_prefers_first_non_pass_check():
+    poses = [
+        _pose_with_check("a", Outcome.PASS),
+        _pose_with_check("b", Outcome.FAIL),
+        _pose_with_check("c", Outcome.UNASSESSED),
+    ]
+    rc = report_for(make_run(poses=poses), reference=_record())["reference_comparison"]
+    assert rc["check"]["name"] == "ref-b" and rc["check"]["outcome"] == "fail"
+
+
+def test_reference_comparison_all_pass_uses_first():
+    poses = [_pose_with_check("a", Outcome.PASS), _pose_with_check("b", Outcome.PASS)]
+    rc = report_for(make_run(poses=poses), reference=_record())["reference_comparison"]
+    assert rc["check"]["name"] == "ref-a"
 
 
 def test_unknown_stays_null_not_zero():
-    pose = PoseResult("p", {"MCP2_flex": 0.0}, None, None, [], None, None, Reason.MISSING_FIELD, "m")
+    pose = PoseResult(
+        "p", {"MCP2_flex": 0.0}, None, None, [], None, None, Reason.MISSING_FIELD, "m"
+    )
     r = report_for(make_run(poses=[pose]))
     assert r["poses"][0]["actual_rad"] is None and r["poses"][0]["demand"] is None
 
@@ -330,7 +372,9 @@ def test_null_and_zero_distinct_in_csv(tmp_path, rep):
     assert got[1]["reason"] == ""
     assert got[0]["unit"] == "N·m"
     header = (p / "per_pose.csv").read_text(encoding="utf-8").splitlines()[0]
-    assert header == "case_id,candidate_id,pose_id,output,value,unit,status,reason,source,input_sha256"
+    assert header == (
+        "case_id,candidate_id,pose_id,output,value,unit,status,reason,source,input_sha256"
+    )
 
 
 def test_csv_non_finite_raises_and_leaves_nothing(tmp_path, rep):
@@ -338,6 +382,29 @@ def test_csv_non_finite_raises_and_leaves_nothing(tmp_path, rep):
         write_bundle(rep, tmp_path, [row(float("nan"))], [])
     with pytest.raises(ValueError):
         write_bundle(rep, tmp_path, [row(float("inf"))], [])
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"status": "", "reason": Reason.NOT_TIMED},
+        {"status": "unassessed", "reason": None},
+        {"status": "unassessed", "reason": ""},
+        {"status": None, "reason": Reason.NOT_TIMED},
+    ],
+)
+def test_null_value_row_needs_status_and_reason(tmp_path, rep, kw):
+    with pytest.raises(ValueError):
+        write_bundle(rep, tmp_path, [row(None, **kw)], [])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_null_value_row_missing_status_key_rejected(tmp_path, rep):
+    bad = row(None, reason=Reason.NOT_TIMED)
+    del bad["status"]
+    with pytest.raises(ValueError):
+        write_bundle(rep, tmp_path, [bad], [])
     assert list(tmp_path.iterdir()) == []
 
 
@@ -368,7 +435,8 @@ def test_empty_rows_make_header_only_and_empty_files(tmp_path, rep):
 def test_bundle_contents_and_report_json(tmp_path, rep):
     p = write_bundle(rep, tmp_path, [], [])
     assert p == tmp_path / "r1"
-    assert sorted(x.name for x in p.iterdir()) == ["COMPLETE.json", "per_pose.csv", "report.json", "series.csv"]
+    names = sorted(x.name for x in p.iterdir())
+    assert names == ["COMPLETE.json", "per_pose.csv", "report.json", "series.csv"]
     assert json.loads((p / "report.json").read_text(encoding="utf-8")) == rep
     assert not (tmp_path / ".tmp-r1").exists()
 
@@ -410,12 +478,15 @@ def test_existing_non_bundle_dir_untouched(tmp_path, rep):
     assert [x.name for x in (tmp_path / "r1").iterdir()] == ["mine.txt"]
 
 
-def test_stale_tmp_dir_is_replaced(tmp_path, rep):
-    stale = tmp_path / ".tmp-r1"
-    stale.mkdir()
-    (stale / "junk.txt").write_text("old")
-    p = write_bundle(rep, tmp_path, [], [])
-    assert not (p / "junk.txt").exists() and not stale.exists()
+def test_existing_tmp_dir_is_refused_and_untouched(tmp_path, rep):
+    other = tmp_path / ".tmp-r1"
+    other.mkdir()
+    (other / "theirs.txt").write_text("owned by another process")
+    with pytest.raises(GripLabError) as e:
+        write_bundle(rep, tmp_path, [], [])
+    assert e.value.reason is Reason.OUTPUT_EXISTS and e.value.field == "run_id"
+    assert [x.name for x in other.iterdir()] == ["theirs.txt"]
+    assert not (tmp_path / "r1").exists()
 
 
 def test_failure_leaves_no_tmp_dir(tmp_path, rep, monkeypatch):

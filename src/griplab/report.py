@@ -88,12 +88,19 @@ def input_sha256(raw: dict) -> str:
     """SHA-256 of the canonical JSON of the case's source dict.
 
     Canonical form: ``json.dumps(raw, sort_keys=True, separators=(",", ":"),
-    ensure_ascii=False, allow_nan=False)`` in UTF-8, after the same ``-0.0`` -> ``0.0``
-    normalisation the report applies to its snapshot, so the hash can be reproduced from the
-    ``input_snapshot`` stored in the report.
+    ensure_ascii=False, allow_nan=False)`` in UTF-8.
+
+    Deliberate normalisation: ``-0.0`` is turned into ``0.0`` first (the same rule the report
+    applies to its snapshot). The hash therefore equals the plain formula above for every input
+    that contains no ``-0.0``, and it can always be reproduced from the ``input_snapshot``
+    stored in the report. NaN or inf raises ValueError.
     """
     text = json.dumps(
-        to_jsonable(raw), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+        to_jsonable(raw),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
     )
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -113,12 +120,18 @@ def build_report(
 ) -> dict:
     """Assemble the plain-JSON report for one run.
 
-    ``reference`` is the optional preserved reference record; it is used only when some pose
-    carries a ``reference_check``.
+    ``reference`` is the preserved reference record. It is required when any pose carries a
+    ``reference_check`` (ValueError otherwise: no silent null record). With several checks,
+    the first one that did not pass is reported, else the first, so a failure is never hidden.
     """
     case = run.case
     load = case.load
-    ref_check = next((p.reference_check for p in run.poses if p.reference_check is not None), None)
+    checks = [p.reference_check for p in run.poses if p.reference_check is not None]
+    if checks and reference is None:
+        raise ValueError("a pose has a reference_check but no reference record was given")
+    ref_check = next((c for c in checks if c.outcome is not Outcome.PASS), None)
+    if ref_check is None and checks:
+        ref_check = checks[0]
     report = {
         "schema": REPORT_SCHEMA,
         "run_id": run_id,
@@ -175,12 +188,24 @@ def _cell(value: Any) -> str:
     return str(value)
 
 
+def _check_unknown_rows(rows: list[dict]) -> None:
+    """An unknown (None) value must say why: non-empty status and reason."""
+    for i, r in enumerate(rows):
+        if r.get("value") is None and not (_cell(r.get("status")) and _cell(r.get("reason"))):
+            raise ValueError(
+                f"per_pose row {i}: a null value needs a non-empty status and reason "
+                f"(unknown is never written without a reason)"
+            )
+
+
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
     if not fieldnames:
         path.write_bytes(b"")
         return
     with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames, restval="", extrasaction="raise", lineterminator="\n")
+        writer = csv.DictWriter(
+            f, fieldnames=fieldnames, restval="", extrasaction="raise", lineterminator="\n"
+        )
         writer.writeheader()
         for r in rows:
             writer.writerow({k: _cell(v) for k, v in r.items()})
@@ -206,19 +231,16 @@ def _write_text(path: Path, text: str) -> None:
         os.fsync(f.fileno())
 
 
-def _remove(path: Path) -> None:
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.exists():
-        shutil.rmtree(path)
-
-
-def write_bundle(report: dict, out_root: Path, csv_rows: list[dict], series_rows: list[dict]) -> Path:
+def write_bundle(
+    report: dict, out_root: Path, csv_rows: list[dict], series_rows: list[dict]
+) -> Path:
     """Write ``out_root/<run_id>`` atomically and return it.
 
     Files go to ``out_root/.tmp-<run_id>`` first (report.json, per_pose.csv, series.csv, and
     COMPLETE.json last, only when the run completed), then the directory is renamed into
-    place. An existing target is never touched (OUTPUT_EXISTS); a failure leaves no temp dir.
+    place. An existing target or an existing temp dir is never touched (OUTPUT_EXISTS; the
+    temp dir may belong to another process). A failure removes only the temp dir this call
+    created.
     """
     run_id = report.get("run_id")
     if (
@@ -235,11 +257,15 @@ def write_bundle(report: dict, out_root: Path, csv_rows: list[dict], series_rows
 
     # Serialise everything in memory first so a bad value fails before anything is written.
     report_text = _dumps(report, indent=2) + "\n"
+    _check_unknown_rows(csv_rows)
     out_root.mkdir(parents=True, exist_ok=True)
     tmp = out_root / f".tmp-{run_id}"
-    if os.path.lexists(tmp):
-        _remove(tmp)
-    tmp.mkdir()
+    try:
+        tmp.mkdir()  # fails if it exists, so cleanup below only ever removes our own dir
+    except FileExistsError:
+        raise GripLabError(
+            Reason.OUTPUT_EXISTS, f"temporary result directory already exists: {tmp}", "run_id"
+        ) from None
     try:
         _write_text(tmp / "report.json", report_text)
         _write_csv(tmp / "per_pose.csv", list(PER_POSE_COLUMNS), csv_rows)
@@ -250,7 +276,8 @@ def write_bundle(report: dict, out_root: Path, csv_rows: list[dict], series_rows
                 "partial": report.get("partial"),
                 "n_failed_poses": report.get("n_failed_poses"),
                 "files": {
-                    name: hashlib.sha256((tmp / name).read_bytes()).hexdigest() for name in _BUNDLE_FILES
+                    name: hashlib.sha256((tmp / name).read_bytes()).hexdigest()
+                    for name in _BUNDLE_FILES
                 },
             }
             _write_text(tmp / "COMPLETE.json", _dumps(manifest, indent=2) + "\n")
