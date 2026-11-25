@@ -150,6 +150,35 @@ def test_non_finite_R_raises(bad):
     assert e.value.reason is Reason.NON_FINITE
 
 
+@pytest.mark.parametrize("bad", ["x", "0.035", True, False, [0.035], object()])
+def test_non_numeric_tau_raises_invalid_input(bad):
+    with pytest.raises(GripLabError) as e:
+        solve_single_joint(bad, 0.010, "both", T, "c", "s")
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "tau_assist"
+
+
+@pytest.mark.parametrize("bad", ["x", "0.01", None, True, False, [0.01], object()])
+def test_non_numeric_R_raises_invalid_input(bad):
+    with pytest.raises(GripLabError) as e:
+        solve_single_joint(0.035, bad, "both", T, "c", "s")
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "R"
+
+
+def test_non_numeric_R_raises_even_when_tau_unresolved():
+    with pytest.raises(GripLabError) as e:
+        solve_single_joint(None, None, "both", T, "c", "s")
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "R"
+
+
+def test_ints_and_numpy_floats_are_accepted():
+    import numpy as np
+
+    s = solve_single_joint(1, 2, "both", T, "c", "s")
+    assert s.force_N == 0.5 and type(s.force_N) is float
+    n = solve_single_joint(np.float64(0.035), np.float32(0.5), "both", T, "c", "s")
+    assert type(n.force_N) is float and type(n.transmission_m_per_rad) is float
+
+
 def test_overflowing_force_raises_instead_of_leaking_inf():
     with pytest.raises(GripLabError) as e:
         solve_single_joint(1e308, 1e-6, "both", T, "c", "s")

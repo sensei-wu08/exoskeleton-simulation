@@ -11,6 +11,7 @@ reported at its required value and marked infeasible.
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass
 
 from griplab.core.case import Tolerances
@@ -39,9 +40,16 @@ def _f(x) -> float:
     return float(x) + 0.0
 
 
-def _require_finite(value: float, name: str) -> None:
-    if not math.isfinite(value):
+def _number(value, name: str) -> float:
+    """A finite plain float, or GripLabError. Strings, bools, None and other types are rejected."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise GripLabError(
+            Reason.INVALID_INPUT, f"{name} must be a number, got {value!r}", name
+        )
+    x = _f(value)
+    if not math.isfinite(x):
         raise GripLabError(Reason.NON_FINITE, f"{name} must be finite, got {value!r}", name)
+    return x
 
 
 def solve_single_joint(
@@ -69,7 +77,8 @@ def solve_single_joint(
        value, never clamped. Otherwise FEASIBLE. FEASIBLE here covers direction only:
        force-magnitude limits are checked separately (Task 14), not by this solver.
 
-    Raises GripLabError: INVALID_INPUT for an unknown `allowed_direction`; NON_FINITE for a
+    Raises GripLabError: INVALID_INPUT for an unknown `allowed_direction` or a `tau_assist`
+    (other than None) or `R` that is not a real number (strings, bools, None for R); NON_FINITE for a
     NaN or infinite `tau_assist` or `R`, or when the force would overflow. NaN and infinity
     never reach a ForceSolution.
     """
@@ -79,8 +88,7 @@ def solve_single_joint(
             f"allowed_direction must be one of {_DIRECTIONS}, got {allowed_direction!r}",
             "allowed_direction",
         )
-    R = _f(R)
-    _require_finite(R, "R")
+    R = _number(R, "R")
 
     def solution(**kw) -> ForceSolution:
         return ForceSolution(
@@ -101,8 +109,7 @@ def solve_single_joint(
             reason=Reason.ASSISTANCE_UNRESOLVED,
         )
 
-    tau = _f(tau_assist)
-    _require_finite(tau, "tau_assist")
+    tau = _number(tau_assist, "tau_assist")
 
     if abs(tau) <= tol.residual_Nm:
         return solution(
@@ -133,6 +140,8 @@ def solve_single_joint(
         raise GripLabError(
             Reason.NON_FINITE, "required force is not finite (overflow)", "force_N"
         )
+    # force is never 0 here (rule 2 removed |tau| <= tol, rule 3 removed tiny R), so the
+    # direction is push or pull only; "none" is produced only by rule 2.
     direction = "push" if force > 0 else "pull"
     allowed = allowed_direction == "both" or allowed_direction == direction
     return solution(
