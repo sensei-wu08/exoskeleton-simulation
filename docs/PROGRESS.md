@@ -1,5 +1,21 @@
 # griplab progress
 
+## 2026-11-25 - S3 (Tasks 10-11) done; CP2 passed; M0 done
+- Tasks done in S3:
+  - 10: `results.py` (`CandidateResult`, `PoseResult`, `RunResult`; `partial`/`n_failed_poses` derived from failed poses) and `report.py` (`build_report`, `to_jsonable` with no NaN/inf and -0.0 written as 0, `input_sha256`, `write_bundle`). A bundle is built in `.tmp-<run_id>` and renamed into place. `COMPLETE.json` is written last and only for completed runs. An existing run folder or temp folder is never touched. An unknown CSV value must carry a status and a reason.
+  - 11: `pipeline.py` (preflight of every name before any pose; per-pose errors kept; every pose failing = failed run) and `cli.py` (`griplab smoke | audit | run`; exit codes 0/1/2/3/4/5; `PARTIAL: n of m poses failed`). Also `docs/deployment-scope.md`.
+- **M0 done:** `griplab run cases/first_case_load_only.json` on the local model gives holding torques 0.0739 / 0.0542 / 0.0230 N·m (MCP / PIP / DIP). These are bit-identical to the preserved reference (difference 0.0), labelled `computed`, model hash `match`.
+- CP2 (fresh reviewer, most capable model, spec + plan + `cp-1..HEAD` only): passed. All four CP2 criteria were checked by running, not just reading. One Important finding is fixed: a reference mismatch was visible only inside `report.json`. Now it gets a CSV row, a summary line, and a first line `REFERENCE MISMATCH: ...`. Minors fixed: the declared `model.reference_sha256` must equal the original model hash in `reference/first-case/wrist-model-manifest.json` (otherwise exit 2), and a run with no load no longer says "computed".
+- Tests: 696 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: see `git log --oneline -1`; tag `cp-2`.
+- Next: S4 = Tasks 12-14 (geometry/leverage, force solver, limit checks; pure maths).
+- Decisions for Michael (change if you disagree):
+  - **A reference mismatch still exits 0.** The plan defines no exit code for it. It is now impossible to miss in the output. Should it exit non-zero (for example 1)?
+  - Cancelling a run (Ctrl-C) is recorded as `execution: failed` with the log line `cancelled`. There is no separate state.
+  - Candidates in a case are not evaluated yet (Tasks 15/17/19 add that). The report logs `<n> candidate(s) not evaluated`.
+  - `griplab` console script now points at `cli.entry`, which sets UTF-8 output (so `N·m` prints correctly) and then calls `main`. `python -m griplab.cli` works the same way.
+  - `input_sha256` turns -0.0 into 0.0 before hashing, so the hash can be recomputed from the report's `input_snapshot`.
+
 ## 2026-11-25 - S2 (Tasks 6-9) done; M0 reference reproduced
 - S1 (Tasks 1-5) closed with checkpoint CP1: tag `cp-1` at `e36495c`.
 - Tasks done in S2:
