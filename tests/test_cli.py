@@ -1,0 +1,395 @@
+"""The griplab CLI (G10.1, G10.2, G10.4): exit codes, bundles, smoke and audit."""
+import json
+import re
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from griplab import cli
+from griplab.core.analytic import PlanarFinger
+from griplab.core.states import GripLabError, Reason
+
+REPO = Path(__file__).resolve().parent.parent
+FIXTURE = REPO / "tests" / "fixtures" / "analytic_case.json"
+FIRST_CASE = REPO / "cases" / "first_case_load_only.json"
+ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
+GOOD_SHA = "ab" * 32
+
+
+def write_case(tmp_path: Path, poses=None, name="case.json", **overrides) -> Path:
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if poses is not None:
+        raw["poses"] = [
+            {"id": f"p{i}", "unit": "deg", "time_s": None, "values": v} for i, v in enumerate(poses)
+        ]
+    for dotted, value in overrides.items():
+        node = raw
+        *parents, last = dotted.split(".")
+        for key in parents:
+            node = node[key]
+        node[last] = value
+    p = tmp_path / name
+    p.write_text(json.dumps(raw), encoding="utf-8")
+    return p
+
+
+def run_analytic(case: Path, out: Path) -> int:
+    return cli.main(["run", str(case), "--out", str(out), "--backend", "analytic"])
+
+
+def bundles(out: Path) -> list[Path]:
+    return [p for p in out.iterdir() if not p.name.startswith(".")] if out.exists() else []
+
+
+def only_bundle(out: Path) -> Path:
+    (d,) = bundles(out)
+    return d
+
+
+def report_of(out: Path) -> dict:
+    return json.loads((only_bundle(out) / "report.json").read_text(encoding="utf-8"))
+
+
+TWO_POSES = [dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}]  # the 2nd is missing DIP
+
+
+# ------------------------------------------------------------------ the brief's tests
+
+
+def test_cli_partial_run_exit_5(tmp_path, capsys):
+    case = write_case(tmp_path, TWO_POSES)
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 5
+    d = only_bundle(out)
+    done = json.loads((d / "COMPLETE.json").read_text())
+    assert done["partial"] is True and done["n_failed_poses"] == 1
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == "PARTIAL: 1 of 2 poses failed"
+    assert report_of(out)["partial"] is True
+
+
+def test_cli_all_poses_failed_exit_1(tmp_path):
+    bad = {"MCP2_flex": 0, "PIP_flex": 0}
+    case = write_case(tmp_path, [bad, dict(bad)])
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 1
+    d = only_bundle(out)
+    assert not (d / "COMPLETE.json").exists()
+    rep = json.loads((d / "report.json").read_text())
+    assert rep["execution"] == "failed" and rep["n_failed_poses"] == 2
+
+
+def test_cli_output_exists_exit_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "make_run_id", lambda: "fixed-run")
+    out = tmp_path / "out"
+    existing = out / "fixed-run"
+    existing.mkdir(parents=True)
+    (existing / "keep.txt").write_text("mine")
+    assert run_analytic(write_case(tmp_path), out) == 2
+    assert [p.name for p in existing.iterdir()] == ["keep.txt"]
+    assert (existing / "keep.txt").read_text() == "mine"
+    assert "error: output_exists:" in capsys.readouterr().err
+
+
+def test_cli_preflight_typo_exit_2(tmp_path, capsys):
+    case = write_case(tmp_path, **{"load.force_frame": "iphalanx3"})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 2
+    assert not out.exists() or list(out.iterdir()) == []
+    err = capsys.readouterr().err
+    assert err.startswith("error: body_not_found:") and "iphalanx3" in err
+
+
+def test_cli_hash_mismatch_exit_3(tmp_path, capsys):
+    dummy = tmp_path / "dummy.osim"
+    dummy.write_text("<not really a model/>")
+    case = write_case(tmp_path, **{"model.sha256": GOOD_SHA})
+    out = tmp_path / "out"
+    code = cli.main(["run", str(case), "--out", str(out), "--model", str(dummy)])
+    assert code == 3
+    assert "error: model_hash_mismatch:" in capsys.readouterr().err
+    assert bundles(out) == []
+
+
+def test_cli_version_mismatch_exit_4(tmp_path, monkeypatch, capsys):
+    fake = types.ModuleType("opensim")
+    fake.GetVersion = lambda: "4.5-fake"
+    monkeypatch.setitem(sys.modules, "opensim", fake)
+    dummy = tmp_path / "dummy.osim"
+    dummy.write_text("<not really a model/>")
+    out = tmp_path / "out"
+    code = cli.main(["run", str(write_case(tmp_path)), "--out", str(out), "--model", str(dummy)])
+    assert code == 4
+    assert "error: opensim_version_mismatch:" in capsys.readouterr().err
+    assert bundles(out) == []
+
+
+@pytest.mark.opensim
+def test_allow_hash_mismatch_records_status(tmp_path, model_path):
+    case = write_case(
+        tmp_path,
+        poses=[{
+            "elbow_flexion": 0, "pro_sup": 0, "MCP2_lateral": 0, "MCP2_flex": 30, "PIP_flex": 45,
+            "DIP_flex": 20, "thumb_abd": 0, "thumb_flex": 0, "deviation": 0, "flexion": 0,
+        }],
+        **{"model.sha256": GOOD_SHA, "model.allow_hash_mismatch": True,
+           "scope.demand_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flex"], "candidates": []},
+    )
+    out = tmp_path / "out"
+    assert cli.main(["run", str(case), "--out", str(out), "--model", str(model_path)]) == 0
+    rep = report_of(out)
+    assert rep["model"]["hash_status"] == "mismatch"
+    assert any(w.startswith("model_hash_mismatch") for w in rep["model"]["warnings"])
+
+
+def test_cli_run_analytic_writes_complete_bundle(tmp_path):
+    assert cli.main(["run", str(FIXTURE), "--out", str(tmp_path), "--backend", "analytic"]) == 0
+    (d,) = [p for p in tmp_path.iterdir() if not p.name.startswith(".")]
+    rep = json.loads((d / "report.json").read_text())
+    assert rep["source"] == "synthetic_fixture" and (d / "COMPLETE.json").exists()
+    assert rep["physical_validation"] == "unassessed" and rep["input_snapshot"]["case_id"]
+
+
+def test_cli_invalid_case_exit_2(tmp_path, capsys):
+    bad = tmp_path / "nan.json"
+    bad.write_text(FIXTURE.read_text(encoding="utf-8").replace('"force": [0.0, -1.0, 0.0]',
+                                                               '"force": [NaN, -1.0, 0.0]'))
+    out = tmp_path / "out"
+    assert run_analytic(bad, out) == 2
+    assert not out.exists() or list(out.iterdir()) == []
+    assert "error: invalid_input:" in capsys.readouterr().err
+
+
+def test_cli_missing_model_exit_2(tmp_path, capsys):
+    out = tmp_path / "out"
+    code = cli.main(["run", str(FIXTURE), "--out", str(out), "--backend", "opensim",
+                     "--model", str(tmp_path / "missing.osim")])
+    assert code == 2
+    assert "error: model_not_found:" in capsys.readouterr().err
+
+
+@pytest.mark.opensim
+def test_cli_first_case_load_only(tmp_path, model_path):
+    assert cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path),
+                     "--model", str(model_path)]) == 0
+    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert rep["source"] == "computed" and rep["reference_comparison"]["check"]["outcome"] == "pass"
+    assert rep["model"]["hash_status"] == "match"
+
+
+# ------------------------------------------------------------------ extra cases
+
+
+def test_make_run_id_format():
+    assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", cli.make_run_id())
+    assert cli.make_run_id() != cli.make_run_id()
+
+
+def test_report_records_run_id_and_utc_timestamps(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "make_run_id", lambda: "rid-1")
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
+    rep = json.loads((out / "rid-1" / "report.json").read_text())
+    assert rep["run_id"] == "rid-1"
+    for key in ("started_utc", "finished_utc"):
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", rep[key])
+    assert rep["started_utc"] <= rep["finished_utc"]
+    assert rep["model"] == {"backend": "analytic", "sha256": None}
+    assert rep["reference_comparison"] is None
+
+
+def test_summary_is_answer_first_with_values_units_status_and_path(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "PARTIAL" not in lines[0]
+    text = "\n".join(lines)
+    assert "holding_torque:PIP_flex" in text and "N·m" in text and "[ok]" in text
+    assert "0.035" in text
+    assert lines[-1].endswith(str(only_bundle(out)))
+    assert any("candidate(s) not evaluated" in line for line in lines)
+
+
+def test_per_pose_csv_is_written_with_rows(tmp_path):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, TWO_POSES), out) == 5
+    text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
+    assert text.splitlines()[0].startswith("case_id,candidate_id,pose_id,output,value,unit,status")
+    assert "failed,missing_field" in text
+
+
+def test_candidates_never_reported_as_assessed(tmp_path):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
+    rep = report_of(out)
+    assert rep["summaries"] == [] and rep["comparison"] is None
+    assert any("not evaluated" in line for line in rep["logs"])
+    assert all(p["candidates"] == [] for p in rep["poses"])
+
+
+def test_unexpected_pipeline_error_exit_1_with_bundle(tmp_path, monkeypatch):
+    class Broken(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(cli, "PlanarFinger", Broken)
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 1
+    rep = report_of(out)
+    assert rep["execution"] == "failed" and any("kaboom" in line for line in rep["logs"])
+    assert not (only_bundle(out) / "COMPLETE.json").exists()
+
+
+def test_cancel_exit_1_and_logged(tmp_path, monkeypatch):
+    class Cancelling(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "PlanarFinger", Cancelling)
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 1
+    rep = report_of(out)
+    assert rep["execution"] == "failed" and "cancelled" in rep["logs"]
+
+
+def test_model_must_end_in_osim(tmp_path, capsys):
+    odd = tmp_path / "model.txt"
+    odd.write_text("x")
+    code = cli.main(["run", str(FIXTURE), "--out", str(tmp_path / "o"), "--model", str(odd)])
+    assert code == 2 and "error: invalid_input:" in capsys.readouterr().err
+
+
+def test_no_model_anywhere_exit_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GRIPLAB_MODEL", raising=False)
+    code = cli.main(["run", str(FIXTURE), "--out", str(tmp_path / "o")])
+    assert code == 2 and "error: model_not_found:" in capsys.readouterr().err
+
+
+def test_model_path_order_flag_then_case_then_env(tmp_path, monkeypatch):
+    env_model = tmp_path / "env.osim"
+    case_model = tmp_path / "case.osim"
+    flag_model = tmp_path / "flag.osim"
+    for p in (env_model, case_model, flag_model):
+        p.write_text("x")
+    monkeypatch.setenv("GRIPLAB_MODEL", str(env_model))
+    from griplab.core.case import parse_case
+
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    raw["model"]["path"] = str(case_model)
+    with_path = parse_case(raw)
+    without = parse_case(json.loads(FIXTURE.read_text(encoding="utf-8")))
+    assert cli.resolve_model_path(with_path, str(flag_model)) == flag_model.resolve()
+    assert cli.resolve_model_path(with_path, None) == case_model.resolve()
+    assert cli.resolve_model_path(without, None) == env_model.resolve()
+
+
+@pytest.mark.parametrize(
+    "reason, code",
+    [
+        (Reason.MODEL_HASH_MISMATCH, 3),
+        (Reason.OPENSIM_VERSION_MISMATCH, 4),
+        (Reason.INVALID_INPUT, 2), (Reason.MISSING_FIELD, 2), (Reason.NON_FINITE, 2),
+        (Reason.UNIT_UNKNOWN, 2), (Reason.FRAME_UNSUPPORTED, 2), (Reason.MODEL_NOT_FOUND, 2),
+        (Reason.MODEL_PARSE_ERROR, 2), (Reason.BODY_NOT_FOUND, 2),
+        (Reason.COORDINATE_NOT_FOUND, 2), (Reason.DEPENDENT_COORDINATE, 2),
+        (Reason.OUTPUT_EXISTS, 2), (Reason.UNSUPPORTED_SCOPE, 2),
+        (Reason.ASSEMBLY_MISMATCH, 1), (Reason.STEP_CHECK_FAILED, 1), (Reason.CANCELLED, 1),
+    ],
+)
+def test_exit_code_for_reason(reason, code):
+    assert cli.exit_code_for(reason) == code
+
+
+def test_error_line_includes_field(capsys):
+    cli._print_error(GripLabError(Reason.INVALID_INPUT, "bad thing", "load.body"))
+    assert capsys.readouterr().err == "error: invalid_input: bad thing (field: load.body)\n"
+
+
+def test_error_line_without_field(capsys):
+    cli._print_error(GripLabError(Reason.INVALID_INPUT, "bad thing"))
+    assert capsys.readouterr().err == "error: invalid_input: bad thing\n"
+
+
+def test_unknown_subcommand_is_exit_2(capsys):
+    assert cli.main(["nonsense"]) == 2
+
+
+def test_python_m_griplab_cli_runs(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(tmp_path),
+         "--backend", "analytic"],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(bundles(tmp_path)) == 1
+
+
+def test_cli_module_does_not_import_opensim_for_analytic_runs(tmp_path):
+    code = (
+        "import sys; from griplab import cli; "
+        f"rc = cli.main(['run', r'{FIXTURE}', '--out', r'{tmp_path}', '--backend', 'analytic']); "
+        "bad = [m for m in sys.modules if m == 'opensim' or m.startswith('griplab.osim')]; "
+        "print(rc, bad)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO)
+    assert done.stdout.strip().endswith("0 []"), done.stdout + done.stderr
+
+
+# ------------------------------------------------------------------ smoke and audit
+
+
+def test_smoke_missing_model_exit_2(tmp_path, capsys):
+    assert cli.main(["smoke", str(tmp_path / "nope.osim")]) == 2
+    assert "error: model_not_found:" in capsys.readouterr().err
+
+
+def test_smoke_hash_mismatch_exit_3(tmp_path):
+    dummy = tmp_path / "d.osim"
+    dummy.write_text("x")
+    assert cli.main(["smoke", str(dummy), "--expected-sha256", GOOD_SHA]) == 3
+
+
+def test_audit_missing_model_exit_2(tmp_path):
+    assert cli.main(["audit", str(tmp_path / "nope.osim"), "--out", str(tmp_path / "a.json")]) == 2
+    assert not (tmp_path / "a.json").exists()
+
+
+def test_audit_refuses_to_overwrite_the_model(tmp_path, capsys):
+    dummy = tmp_path / "d.osim"
+    dummy.write_text("x")
+    assert cli.main(["audit", str(dummy), "--out", str(dummy)]) == 2
+    assert dummy.read_text() == "x"
+
+
+@pytest.mark.opensim
+def test_smoke_prints_identity_and_counts(model_path, tmp_path, capsys):
+    out = tmp_path / "smoke.json"
+    assert cli.main(["smoke", str(model_path), "--json-out", str(out)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert printed == written
+    assert printed["opensim_version"].startswith("4.6")
+    assert printed["hash_status"] == "unchecked" and len(printed["sha256"]) == 64
+    assert printed["n_bodies"] > 0 and printed["n_independent_coordinates"] > 0
+    assert printed["n_coordinates"] >= printed["n_independent_coordinates"]
+    assert "PIP_flex" in printed["independent_coordinates"]
+
+
+@pytest.mark.opensim
+def test_smoke_expected_hash_match(model_path, capsys):
+    from griplab.osim.environment import sha256_of_file
+
+    assert cli.main(["smoke", str(model_path), "--expected-sha256", sha256_of_file(model_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["hash_status"] == "match"
+
+
+@pytest.mark.opensim
+def test_audit_writes_json(model_path, tmp_path):
+    out = tmp_path / "sub" / "audit.json"
+    assert cli.main(["audit", str(model_path), "--out", str(out)]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["suitability"]["static_external_load"] == "supported"
+    assert any(c["name"] == "PIP_flex" for c in data["coordinates"])

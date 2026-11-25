@@ -1,0 +1,325 @@
+"""The ``griplab`` command line: smoke, audit and run.
+
+Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
+(OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
+partial (at least one pose failed). ``griplab.osim`` is imported lazily, only in the branches
+that need OpenSim, so ``run --backend analytic`` never imports it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+from griplab import REPO_ROOT, __version__
+from griplab.core.analytic import PlanarFinger
+from griplab.core.case import Case, load_case
+from griplab.core.states import Execution, GripLabError, Reason
+from griplab.pipeline import per_pose_rows, resolve_reference, run_pipeline
+from griplab.report import build_report, input_sha256, to_jsonable, write_bundle
+
+EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
+
+_INPUT_ERRORS = frozenset(
+    {
+        Reason.INVALID_INPUT,
+        Reason.MISSING_FIELD,
+        Reason.NON_FINITE,
+        Reason.UNIT_UNKNOWN,
+        Reason.FRAME_UNSUPPORTED,
+        Reason.MODEL_NOT_FOUND,
+        Reason.MODEL_PARSE_ERROR,
+        Reason.BODY_NOT_FOUND,
+        Reason.COORDINATE_NOT_FOUND,
+        Reason.DEPENDENT_COORDINATE,
+        Reason.OUTPUT_EXISTS,
+        Reason.UNSUPPORTED_SCOPE,
+    }
+)
+
+
+def exit_code_for(reason: Reason) -> int:
+    """Process exit code for a GripLabError reason."""
+    if reason is Reason.MODEL_HASH_MISMATCH:
+        return EXIT_HASH
+    if reason is Reason.OPENSIM_VERSION_MISMATCH:
+        return EXIT_VERSION
+    if reason in _INPUT_ERRORS:
+        return EXIT_INPUT
+    return EXIT_FAILED
+
+
+def _print_error(exc: GripLabError) -> None:
+    suffix = "" if exc.field is None else f" (field: {exc.field})"
+    print(f"error: {exc.reason.value}: {exc.message}{suffix}", file=sys.stderr)
+
+
+def make_run_id() -> str:
+    """``<UTC yyyymmddTHHMMSSZ>-<8 hex of uuid4>``. Module-level so tests can replace it."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{uuid.uuid4().hex[:8]}"
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _model_file(raw: str | Path) -> Path:
+    path = Path(raw)
+    if path.suffix.lower() != ".osim":
+        raise GripLabError(Reason.INVALID_INPUT, f"model file must end in .osim: {path}", "model")
+    path = path.resolve()
+    if not path.is_file():
+        raise GripLabError(Reason.MODEL_NOT_FOUND, f"model file not found: {path}", "model")
+    return path
+
+
+def resolve_model_path(case: Case, flag: str | None) -> Path:
+    """Model path order: ``--model`` flag, then the case's ``model.path``, then GRIPLAB_MODEL."""
+    for candidate in (flag, case.model.path, os.environ.get("GRIPLAB_MODEL")):
+        if candidate:
+            return _model_file(candidate)
+    raise GripLabError(
+        Reason.MODEL_NOT_FOUND,
+        "no model given: use --model, the case's model.path or the GRIPLAB_MODEL variable",
+        "model",
+    )
+
+
+def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
+    path = Path(path).resolve()
+    if protect is not None and path == protect.resolve():
+        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {path}", "out")
+    text = json.dumps(to_jsonable(data), ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise GripLabError(Reason.INVALID_INPUT, f"cannot write {path}: {exc}", "out") from None
+    return path
+
+
+def _git(*args: str) -> str | None:
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
+        )
+    except Exception:
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _module_version(name: str) -> str | None:
+    try:
+        return str(__import__(name).__version__)
+    except Exception:
+        return None
+
+
+def _analytic_environment() -> dict:
+    """Environment identity for a run that does not use OpenSim (so opensim is not imported)."""
+    commit = _git("rev-parse", "HEAD")
+    status = _git("status", "--porcelain")
+    commit = commit.strip() if commit and commit.strip() else None
+    return {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "opensim": None,
+        "numpy": _module_version("numpy"),
+        "scipy": _module_version("scipy"),
+        "griplab": __version__,
+        "git_commit": commit,
+        "git_dirty": None if commit is None or status is None else bool(status.strip()),
+    }
+
+
+# ------------------------------------------------------------------ smoke and audit
+
+
+def _cmd_smoke(args: argparse.Namespace) -> int:
+    from griplab.osim.backend import OpenSimBackend
+    from griplab.osim.model import load_model
+
+    model = _model_file(args.model)
+    lm = load_model(model, args.expected_sha256, args.allow_hash_mismatch)
+    backend = OpenSimBackend(lm)
+    info = {
+        "backend": "opensim",
+        "path": str(lm.path.resolve()),
+        "model_name": str(lm.model.getName()),
+        "sha256": lm.sha256,
+        "expected_sha256": lm.expected_sha256,
+        "hash_status": lm.hash_status,
+        "opensim_version": lm.opensim_version,
+        "warnings": list(lm.warnings),
+        "n_bodies": len(backend.body_names()),
+        "n_coordinates": int(lm.model.getCoordinateSet().getSize()),
+        "n_independent_coordinates": len(backend.independent_coordinates()),
+        "independent_coordinates": list(backend.independent_coordinates()),
+    }
+    if args.json_out:
+        _write_json(Path(args.json_out), info, protect=model)
+    print(json.dumps(to_jsonable(info), ensure_ascii=False, allow_nan=False, indent=2))
+    return EXIT_OK
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    from griplab.osim.audit import audit_model
+    from griplab.osim.model import load_model
+
+    model = _model_file(args.model)
+    out = Path(args.out).resolve()
+    if out == model:  # check before loading: never risk the source model file
+        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
+    lm = load_model(model, None)
+    written = _write_json(out, audit_model(lm), protect=model)
+    print(f"audit written: {written}")
+    return EXIT_OK
+
+
+# ------------------------------------------------------------------ run
+
+
+def _format_value(value: float) -> str:
+    return f"{value:.6g}"
+
+
+def _summary_lines(run, rows: list[dict]) -> list[str]:
+    n, total = run.n_failed_poses, len(run.poses)
+    if run.execution is Execution.FAILED:
+        head = f"FAILED: run did not complete ({n} of {total} poses failed)"
+    elif run.partial:
+        head = f"PARTIAL: {n} of {total} poses failed"
+    else:
+        head = f"OK: {total} pose(s) computed"
+    lines = [head]
+    for r in rows:
+        if r["value"] is None:
+            shown = f"unknown ({r['reason']})"
+        else:
+            shown = f"{_format_value(r['value'])} {r['unit']}"
+        lines.append(f"{r['pose_id']}  {r['output']}: {shown} [{r['status']}]")
+    lines.extend(f"note: {line}" for line in run.logs)
+    return lines
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    case = load_case(Path(args.case).resolve())
+    reference = resolve_reference(case)
+    out_root = Path(args.out).resolve()
+
+    if args.backend == "analytic":
+        backend = PlanarFinger()
+        model_identity = {"backend": "analytic", "sha256": None}
+        environment = _analytic_environment()
+    else:
+        from griplab.osim.backend import OpenSimBackend
+        from griplab.osim.environment import environment_identity
+        from griplab.osim.model import load_model
+
+        model_path = resolve_model_path(case, args.model)
+        lm = load_model(model_path, case.model.sha256, case.model.allow_hash_mismatch)
+        backend = OpenSimBackend(lm)
+        model_identity = {
+            "backend": "opensim",
+            "path": str(lm.path.resolve()),
+            "sha256": lm.sha256,
+            "expected_sha256": lm.expected_sha256,
+            "hash_status": lm.hash_status,
+            "opensim_version": lm.opensim_version,
+            "warnings": list(lm.warnings),
+        }
+        environment = environment_identity()
+
+    run_id = make_run_id()
+    started = _utc_now()
+    run = run_pipeline(case, backend, reference)
+    finished = _utc_now()
+
+    has_check = any(p.reference_check is not None for p in run.poses)
+    report = build_report(
+        run,
+        run_id=run_id,
+        started_utc=started,
+        finished_utc=finished,
+        model_identity=model_identity,
+        environment=environment,
+        reference=reference if has_check else None,
+    )
+    rows = per_pose_rows(run, input_sha256(case.raw))
+    bundle = write_bundle(report, out_root, rows, [])
+
+    for line in _summary_lines(run, rows):
+        print(line)
+    print(f"bundle: {bundle}")
+    if run.execution is not Execution.COMPLETED:
+        return EXIT_FAILED
+    return EXIT_PARTIAL if run.partial else EXIT_OK
+
+
+# ------------------------------------------------------------------ entry point
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="griplab",
+        description="Static finger-actuator calculator (load-only pipeline). Not a validated simulation.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    smoke = sub.add_parser("smoke", help="load a model, initialise it, print identity and counts")
+    smoke.add_argument("model")
+    smoke.add_argument("--expected-sha256", default=None, metavar="HEX")
+    smoke.add_argument("--allow-hash-mismatch", action="store_true")
+    smoke.add_argument("--json-out", default=None, metavar="PATH")
+    smoke.set_defaults(func=_cmd_smoke)
+
+    audit = sub.add_parser("audit", help="write a machine-readable audit of a model")
+    audit.add_argument("model")
+    audit.add_argument("--out", required=True, metavar="PATH")
+    audit.set_defaults(func=_cmd_audit)
+
+    run = sub.add_parser("run", help="run a case and write a result bundle")
+    run.add_argument("case")
+    run.add_argument("--out", required=True, metavar="DIR")
+    run.add_argument("--model", default=None, metavar="PATH")
+    run.add_argument("--backend", choices=("opensim", "analytic"), default="opensim")
+    run.set_defaults(func=_cmd_run)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:  # a console that cannot show a character must not crash the summary
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except Exception:
+        pass
+    try:
+        args = _build_parser().parse_args(argv)
+    except SystemExit as exc:  # argparse: 0 for --help, 2 for a usage error
+        return exc.code if isinstance(exc.code, int) else EXIT_INPUT
+    try:
+        return args.func(args)
+    except GripLabError as exc:
+        _print_error(exc)
+        return exit_code_for(exc.reason)
+    except KeyboardInterrupt:
+        print(f"error: {Reason.CANCELLED.value}: interrupted", file=sys.stderr)
+        return EXIT_FAILED
+    except Exception as exc:
+        print(f"error: unexpected: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

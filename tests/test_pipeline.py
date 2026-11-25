@@ -1,0 +1,289 @@
+"""Load-only pipeline (G10.1, G10.2): preflight, per-pose isolation, execution states, rows."""
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from griplab.core.analytic import PlanarFinger
+from griplab.core.case import parse_case
+from griplab.core.states import Check, Execution, GripLabError, Outcome, Reason, Source
+from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
+from griplab.report import PER_POSE_COLUMNS, input_sha256
+from griplab.results import RunResult
+
+FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
+ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
+
+
+def raw_case() -> dict:
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def analytic_case_with_poses(poses: list[dict], **overrides):
+    raw = raw_case()
+    raw["poses"] = [
+        {"id": f"p{i}", "unit": "deg", "time_s": None, "values": v} for i, v in enumerate(poses)
+    ]
+    for dotted, value in overrides.items():
+        node = raw
+        *parents, last = dotted.split(".")
+        for key in parents:
+            node = node[key]
+        node[last] = value
+    return parse_case(raw)
+
+
+def two_pose_case():
+    return analytic_case_with_poses([dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}])  # 2nd missing DIP
+
+
+# ------------------------------------------------------------------ the brief's test
+
+
+def test_pipeline_partial_failure_keeps_other_poses():
+    run = run_pipeline(two_pose_case(), PlanarFinger())
+    assert run.execution is Execution.COMPLETED
+    assert run.poses[0].demand.holding_Nm == pytest.approx((0.080, 0.035, 0.010), abs=1e-9)
+    assert run.poses[1].error is Reason.MISSING_FIELD and run.poses[1].demand is None
+    assert run.partial is True and run.n_failed_poses == 1
+
+
+# ------------------------------------------------------------------ run states
+
+
+def test_clean_run_is_completed_and_not_partial():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    assert run.execution is Execution.COMPLETED and not run.partial
+    assert run.source is Source.SYNTHETIC_FIXTURE
+    assert run.poses[0].error is None and run.poses[0].message is None
+    assert run.poses[0].actual_rad == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
+    assert run.summaries == [] and run.comparison is None
+
+
+def test_failed_pose_message_is_recorded():
+    run = run_pipeline(two_pose_case(), PlanarFinger())
+    assert "DIP_flex" in run.poses[1].message
+
+
+def test_every_pose_failing_is_failed_not_partial_completed():
+    bad = {"MCP2_flex": 0, "PIP_flex": 0}
+    run = run_pipeline(analytic_case_with_poses([bad, dict(bad)]), PlanarFinger())
+    assert run.execution is Execution.FAILED
+    assert run.n_failed_poses == 2
+    assert all(p.error is Reason.MISSING_FIELD for p in run.poses)
+    assert any("every pose failed" in line for line in run.logs)
+
+
+def test_each_pose_starts_from_its_own_values():
+    # The failed pose must not inherit the previous pose's DIP value.
+    run = run_pipeline(
+        analytic_case_with_poses(
+            [{"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 30}, {"MCP2_flex": 0, "PIP_flex": 0}]
+        ),
+        PlanarFinger(),
+    )
+    assert run.poses[0].error is None
+    assert run.poses[1].error is Reason.MISSING_FIELD and run.poses[1].demand is None
+
+
+def test_candidates_are_not_evaluated_and_the_log_says_so():
+    case = analytic_case_with_poses([dict(ZERO)])
+    assert len(case.candidates) == 1
+    run = run_pipeline(case, PlanarFinger())
+    assert all(p.candidates == [] and p.coupled is None for p in run.poses)
+    assert "1 candidate(s) not evaluated: candidate evaluation arrives in a later version" in run.logs
+
+
+def test_no_candidate_log_line_without_candidates():
+    case = analytic_case_with_poses([dict(ZERO)], candidates=[])
+    run = run_pipeline(case, PlanarFinger())
+    assert not any("not evaluated" in line for line in run.logs)
+
+
+def test_load_unknown_is_a_demand_not_an_error():
+    case = analytic_case_with_poses([dict(ZERO)], load=None)
+    run = run_pipeline(case, PlanarFinger())
+    assert run.execution is Execution.COMPLETED and run.poses[0].error is None
+    assert run.poses[0].demand.holding_Nm is None
+    assert run.poses[0].demand.reason is Reason.LOAD_UNKNOWN
+
+
+class _Boom(PlanarFinger):
+    def __init__(self, exc, on_call):
+        super().__init__()
+        self._exc, self._on_call, self._calls = exc, on_call, 0
+
+    def set_pose(self, values_rad, *, check_range=True):
+        if check_range:  # only the pipeline's own pose calls, not finite-difference ones
+            self._calls += 1
+            if self._calls == self._on_call:
+                raise self._exc
+        return super().set_pose(values_rad, check_range=check_range)
+
+
+def test_unexpected_exception_is_failed_with_text_in_logs():
+    case = analytic_case_with_poses([dict(ZERO), dict(ZERO)])
+    run = run_pipeline(case, _Boom(RuntimeError("kaboom"), 2))
+    assert run.execution is Execution.FAILED
+    assert any("RuntimeError" in line and "kaboom" in line for line in run.logs)
+    assert len(run.poses) == 1  # the first pose is kept
+
+
+def test_keyboard_interrupt_is_failed_and_cancelled():
+    case = analytic_case_with_poses([dict(ZERO), dict(ZERO)])
+    run = run_pipeline(case, _Boom(KeyboardInterrupt(), 2))
+    assert run.execution is Execution.FAILED
+    assert Reason.CANCELLED.value in run.logs and len(run.poses) == 1
+
+
+# ------------------------------------------------------------------ preflight
+
+
+def test_preflight_ok():
+    preflight(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+
+
+@pytest.mark.parametrize(
+    "overrides, reason",
+    [
+        ({"load.body": "Iphalanx9"}, Reason.BODY_NOT_FOUND),
+        ({"load.force_frame": "iphalanx3"}, Reason.BODY_NOT_FOUND),
+        ({"scope.demand_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flexx"]},
+         Reason.COORDINATE_NOT_FOUND),
+    ],
+)
+def test_preflight_name_typos(overrides, reason):
+    case = analytic_case_with_poses([dict(ZERO)], **overrides)
+    with pytest.raises(GripLabError) as e:
+        preflight(case, PlanarFinger())
+    assert e.value.reason is reason
+
+
+def test_preflight_candidate_body():
+    raw = raw_case()
+    raw["candidates"][0]["b"]["body"] = "Iphalanx7"
+    with pytest.raises(GripLabError) as e:
+        preflight(parse_case(raw), PlanarFinger())
+    assert e.value.reason is Reason.BODY_NOT_FOUND and e.value.field == "candidates[0].b.body"
+
+
+def test_preflight_dependent_coordinate():
+    class TwoIndependent(PlanarFinger):
+        def independent_coordinates(self):
+            return ("MCP2_flex", "PIP_flex")
+
+    with pytest.raises(GripLabError) as e:
+        preflight(analytic_case_with_poses([dict(ZERO)]), TwoIndependent())
+    assert e.value.reason is Reason.DEPENDENT_COORDINATE
+
+
+def test_preflight_runs_before_any_pose():
+    case = analytic_case_with_poses([dict(ZERO)], **{"load.force_frame": "iphalanx3"})
+    with pytest.raises(GripLabError) as e:
+        run_pipeline(case, _Boom(RuntimeError("never"), 1))  # would fail the run if a pose ran
+    assert e.value.reason is Reason.BODY_NOT_FOUND
+
+
+def test_preflight_skips_load_checks_without_a_load():
+    preflight(analytic_case_with_poses([dict(ZERO)], load=None), PlanarFinger())
+
+
+# ------------------------------------------------------------------ reference
+
+
+def test_resolve_reference_none_when_not_declared():
+    assert resolve_reference(analytic_case_with_poses([dict(ZERO)])) is None
+
+
+def test_resolve_reference_loads_record_when_declared():
+    # model.reference_sha256 is the hash of the model the reference came from (the lead's
+    # original wrist.osim), not of the reference file, so it is not compared with the record.
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": "66" * 32})
+    ref = resolve_reference(case)
+    assert ref.case_id == "wrist-pip-static-001" and ref.file_sha256 != "66" * 32
+
+
+def test_analytic_run_never_gets_a_reference_check():
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": "66" * 32})
+    run = run_pipeline(case, PlanarFinger())
+    assert run.poses[0].reference_check is None
+
+
+@pytest.mark.opensim
+def test_first_case_gets_a_passing_reference_check(fresh_backend, first_case):
+    run = run_pipeline(first_case, fresh_backend)
+    assert run.execution is Execution.COMPLETED and run.source is Source.COMPUTED
+    chk = run.poses[0].reference_check
+    assert isinstance(chk, Check) and chk.outcome is Outcome.PASS
+
+
+# ------------------------------------------------------------------ rows
+
+
+def rows_for(run: RunResult):
+    return per_pose_rows(run, input_sha256(run.case.raw))
+
+
+def test_per_pose_rows_columns_and_values():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    rows = rows_for(run)
+    assert all(tuple(r) == PER_POSE_COLUMNS for r in rows)
+    by_output = {r["output"]: r for r in rows}
+    assert set(by_output) == {
+        "holding_torque:MCP2_flex", "holding_torque:PIP_flex", "holding_torque:DIP_flex",
+        "assistance_target:PIP_flex",
+    }
+    hold = by_output["holding_torque:PIP_flex"]
+    assert hold["value"] == pytest.approx(0.035, abs=1e-9)
+    assert hold["unit"] == "N·m" and hold["status"] == "ok" and hold["reason"] == ""
+    assert hold["case_id"] == run.case.case_id and hold["pose_id"] == "p0"
+    assert hold["candidate_id"] == "" and hold["source"] == "synthetic_fixture"
+    assert hold["input_sha256"] == input_sha256(run.case.raw)
+    assert by_output["assistance_target:PIP_flex"]["value"] == pytest.approx(0.035, abs=1e-9)
+
+
+def test_per_pose_rows_unknown_is_null_with_reason():
+    case = analytic_case_with_poses([dict(ZERO)], load=None)
+    rows = rows_for(run_pipeline(case, PlanarFinger()))
+    assert rows and all(r["value"] is None for r in rows)
+    assert all(r["status"] == "unassessed" and r["reason"] == "load_unknown" for r in rows)
+
+
+def test_per_pose_rows_unresolved_assistance_only_target_row_is_null():
+    case = analytic_case_with_poses(
+        [dict(ZERO)], **{"scope.human_contribution_Nm": {"PIP_flex": None}}
+    )
+    rows = {r["output"]: r for r in rows_for(run_pipeline(case, PlanarFinger()))}
+    assert rows["holding_torque:PIP_flex"]["value"] == pytest.approx(0.035, abs=1e-9)
+    t = rows["assistance_target:PIP_flex"]
+    assert t["value"] is None and t["status"] == "unassessed"
+    assert t["reason"] == "assistance_unresolved"
+
+
+def test_per_pose_rows_failed_pose_has_one_failed_row():
+    rows = rows_for(run_pipeline(two_pose_case(), PlanarFinger()))
+    failed = [r for r in rows if r["pose_id"] == "p1"]
+    assert len(failed) == 1
+    (r,) = failed
+    assert r["value"] is None and r["status"] == "failed" and r["reason"] == "missing_field"
+    assert r["output"] == "pose" and r["candidate_id"] == ""
+
+
+def test_pipeline_module_does_not_import_opensim():
+    code = (
+        "import sys, griplab.pipeline; "
+        "bad = [m for m in sys.modules if m == 'opensim' or m.startswith('griplab.osim')]; "
+        "print(bad)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.strip() == "[]", done.stdout + done.stderr
+
+
+def test_case_is_not_mutated():
+    case = two_pose_case()
+    before = copy.deepcopy(case.raw)
+    run_pipeline(case, PlanarFinger())
+    assert case.raw == before
