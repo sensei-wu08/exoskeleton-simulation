@@ -1,0 +1,23 @@
+{
+  "schema": "griplab-case/0.1",
+  "case_id": "analytic-planar-001",
+  "model": {"path": null, "sha256": null, "allow_hash_mismatch": false, "reference_sha256": null},
+  "poses": [{"id": "ref", "unit": "deg", "time_s": null, "values": {
+      "MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}}],
+  "load": {"body": "Iphalanx3", "point_local": [0.01, 0.0, 0.0], "point_unit": "m",
+           "force": [0.0, -1.0, 0.0], "force_unit": "N", "force_frame": "ground", "source": "synthetic fixture load"},
+  "scope": {"demand_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flex"], "target_coordinates": ["PIP_flex"],
+            "human_contribution_Nm": {"PIP_flex": 0.0}, "assist_fraction": 1.0,
+            "supports": "ideal fixed supports on all non-target coordinates", "solver": "single",
+            "exclusions": ["hand weight", "inertia", "muscle force", "passive force", "cup contact solver"]},
+  "candidates": [
+    {"id": "planar-1",
+     "a": {"body": "Iphalanx1", "point_local": [0.025, 0.01, 0.0], "unit": "m"},
+     "b": {"body": "Iphalanx2", "point_local": [0.02, 0.01, 0.0], "unit": "m"},
+     "allowed_direction": "both", "source": "synthetic_fixture"}
+  ],
+  "hardware": {"id": "synthetic-actuator-v0", "max_push": 20, "max_pull": 20, "force_unit": "N",
+               "min_length": 20, "max_length": 70, "stroke": 50, "length_unit": "mm",
+               "speed": null, "source": "synthetic_test_only"},
+  "tolerances": {}
+}
