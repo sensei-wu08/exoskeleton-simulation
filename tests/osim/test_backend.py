@@ -24,6 +24,12 @@ def _model_copy(lm):
     return osim.Model(lm.model)
 
 
+def _q(b):
+    """The backend's full generalised-coordinate vector (independent and dependent)."""
+    q = b._state.getQ()
+    return [q.get(i) for i in range(q.size())]
+
+
 def _backend_for(lm, model):
     from griplab.osim.backend import OpenSimBackend
 
@@ -67,14 +73,17 @@ def test_dependent_coordinate_rejected(backend):
 
 def test_state_restored_and_order_independent(backend, first_case):
     pose = first_case.poses[0].values_rad
-    backend.set_pose(pose)
+    held = backend.set_pose(pose)
+    q0 = _q(backend)
     a = backend.point_jacobian("Iphalanx3", CONTACT, ["PIP_flex"], 1e-5)
+    assert _q(backend) == q0                 # exact Q restore, dependent coordinates included
+    assert backend.point_jacobian("Iphalanx3", CONTACT, ["PIP_flex"], 1e-5).tolist() == a.tolist()
     backend.point_jacobian("Iphalanx2", (0.0, 0.0, 0.0), ["MCP2_flex", "flexion"], 1e-5)
-    after = backend.current_pose()
-    assert set(after) == set(pose)
-    for name, v in pose.items():
-        assert after[name] == pytest.approx(v, abs=1e-12), name
-    assert backend.point_jacobian("Iphalanx3", CONTACT, ["PIP_flex"], 1e-5) == pytest.approx(a, abs=1e-9)
+    assert backend.current_pose() == held and _q(backend) == q0
+    # Q is identical, but after perturbing the coupled wrist coordinate OpenSim's assembler keeps
+    # internal state that shifts later assemblies within its 1e-12 accuracy. Divided by the 2e-5
+    # difference span that bounds the Jacobian change by ~1e-7; observed 2.4e-9 on OpenSim 4.6.
+    assert backend.point_jacobian("Iphalanx3", CONTACT, ["PIP_flex"], 1e-5) == pytest.approx(a, abs=1e-8)
 
 
 def test_vector_rotates_point_translates(backend, first_case):  # G2.3 on the real model
@@ -89,8 +98,9 @@ def test_vector_rotates_point_translates(backend, first_case):  # G2.3 on the re
 
 def test_jacobian_at_pip_90_real_model(backend, first_case):   # range-limit perturbation (review B1)
     backend.set_pose(dict(first_case.poses[0].values_rad, PIP_flex=math.radians(90)))
+    q0 = _q(backend)
     assert np.all(np.isfinite(backend.point_jacobian("Iphalanx3", (0.001614, -0.023009, 0.004969), ["PIP_flex"], 1e-5)))
-    assert backend.current_pose()["PIP_flex"] == pytest.approx(math.radians(90), abs=1e-12)
+    assert _q(backend) == q0
 
 
 def test_unknown_body_real_model(backend):
@@ -282,6 +292,7 @@ def test_malformed_vectors_rejected(backend, bad):
 
 def test_pose_restored_after_failure_mid_perturbation(backend, first_case, monkeypatch):
     pose = backend.set_pose(dict(first_case.poses[0].values_rad, flexion=0.1))
+    q0 = _q(backend)
     real = backend.point_in_ground
     calls = []
 
@@ -296,9 +307,87 @@ def test_pose_restored_after_failure_mid_perturbation(backend, first_case, monke
         backend.point_jacobian("Iphalanx3", CONTACT, ["PIP_flex"], 1e-5)
     monkeypatch.undo()
     assert len(calls) == 2
-    after = backend.current_pose()
-    for name, v in pose.items():
-        assert after[name] == pytest.approx(v, abs=1e-12), name
+    assert backend.current_pose() == pose and _q(backend) == q0
+
+
+def test_failed_restore_does_not_mask_the_original_error(lm, first_case, monkeypatch):
+    b = _backend_for(lm, _model_copy(lm))
+    b.set_pose(first_case.poses[0].values_rad)
+
+    def broken_restore(saved_q):
+        raise GripLabError(Reason.ASSEMBLY_MISMATCH, "cannot restore the previous pose: test")
+
+    real_pig = b.point_in_ground
+    calls = []
+
+    def flaky(body, local):
+        calls.append(body)
+        if len(calls) == 2:
+            raise RuntimeError("boom")
+        return real_pig(body, local)
+
+    monkeypatch.setattr(b, "_restore_q", broken_restore)
+    monkeypatch.setattr(b, "point_in_ground", flaky)
+    with pytest.raises(RuntimeError, match="boom") as e:      # point_jacobian: original kept
+        b.point_jacobian("Iphalanx3", CONTACT, ["PIP_flex"], 1e-5)
+    assert any("restoring the previous pose failed" in n for n in e.value.__notes__)
+
+    monkeypatch.undo()
+    b.set_pose(first_case.poses[0].values_rad)
+    real_model = b._model
+
+    class Exploding:                                          # set_pose: assembly and restore both fail
+        def __getattr__(self, name):
+            return getattr(real_model, name)
+
+        def assemble(self, state):
+            raise RuntimeError("SimTK Exception thrown: Failed to assemble")
+
+        def realizePosition(self, state):
+            raise RuntimeError("SimTK Exception thrown: stage error")
+
+    b._model = Exploding()
+    try:
+        with pytest.raises(GripLabError) as e:
+            b.set_pose(dict(first_case.poses[0].values_rad, PIP_flex=0.3))
+    finally:
+        b._model = real_model
+    assert e.value.reason is Reason.ASSEMBLY_MISMATCH and "Failed to assemble" in str(e.value)
+    assert any("restoring the previous pose failed" in n and "stage error" in n for n in e.value.__notes__)
+
+
+def test_point_queries_never_leak_raw_opensim_errors(lm, first_case):
+    b = _backend_for(lm, _model_copy(lm))
+    b.set_pose(first_case.poses[0].values_rad)
+    real_body = b._bodies["Iphalanx3"]
+
+    class BrokenBody:
+        def findStationLocationInGround(self, state, v):
+            raise RuntimeError("SimTK Exception thrown: stage too low")
+
+        def expressVectorInGround(self, state, v):
+            raise RuntimeError("SimTK Exception thrown: stage too low")
+
+    b._bodies["Iphalanx3"] = BrokenBody()
+    try:
+        for call in (lambda: b.point_in_ground("Iphalanx3", CONTACT),
+                     lambda: b.vector_to_ground("Iphalanx3", (1, 0, 0))):
+            with pytest.raises(GripLabError) as e:
+                call()
+            assert e.value.reason is Reason.ASSEMBLY_MISMATCH and "stage too low" in str(e.value)
+    finally:
+        b._bodies["Iphalanx3"] = real_body
+
+
+def test_point_queries_re_realise_an_invalidated_state(lm, first_case):
+    b = _backend_for(lm, _model_copy(lm))
+    b.set_pose(first_case.poses[0].values_rad)
+    p = b.point_in_ground("Iphalanx3", CONTACT)
+    v = b.vector_to_ground("Iphalanx3", (1, 0, 0))
+    b._state.setQ(b._state.getQ())       # external write: the state drops below Position
+    assert b.point_in_ground("Iphalanx3", CONTACT).tolist() == p.tolist()
+    b._state.setQ(b._state.getQ())
+    assert b.vector_to_ground("Iphalanx3", (1, 0, 0)).tolist() == v.tolist()
 
 
 def test_locked_coordinate_rule_on_copy(lm, first_case):   # G2.5

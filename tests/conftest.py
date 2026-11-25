@@ -90,6 +90,9 @@ def lm(request):
     Under --require-opensim with OpenSim/model unavailable it returns None: every test using
     it has had its body replaced by a failure at collection, so it reports FAILED, not ERROR
     (a session fixture cannot see the per-test stash).
+    That None is only safe for direct fixture requests (a test parameter or another fixture's
+    argument), which the collection gate sees. `request.getfixturevalue("lm")` is invisible to
+    the gate, so under --require-opensim it would get None: do not use it.
     Treat it as read-only: a test that changes the model must load its own copy.
     """
     problem = _opensim_problem()
@@ -115,7 +118,11 @@ def _backend_session(lm):
 
 @pytest.fixture
 def backend(_backend_session):
-    """The session OpenSimBackend; its pose is reset to the model defaults after each test."""
+    """The session OpenSimBackend; its pose is reset to the model defaults before and after each test.
+
+    Like `lm`, it yields None under --require-opensim when OpenSim or the model is missing; only
+    request it directly (never via `request.getfixturevalue`), so the gate replaces the test body.
+    """
     if _backend_session is None:
         yield None  # gated under --require-opensim: the test body is already a failure
         return

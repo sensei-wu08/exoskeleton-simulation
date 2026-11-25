@@ -154,7 +154,7 @@ class OpenSimBackend:
         except Exception as exc:
             raise self._wrap(exc) from exc
 
-        saved_q = self._osim.Vector(state.getQ())
+        saved_q = self._save_q()
         try:
             for name, v in requested.items():
                 c = self._coords[name]
@@ -165,25 +165,52 @@ class OpenSimBackend:
             verify_readback(expected, actual)
             self._model.realizePosition(state)
         except Exception as exc:
-            self._restore_q(saved_q)
-            if isinstance(exc, GripLabError):
+            err = exc if isinstance(exc, GripLabError) else self._wrap(exc)
+            self._restore_q_after(err, saved_q)
+            if err is exc:
                 raise
-            raise self._wrap(exc) from exc
+            raise err from exc
         return actual
 
     @staticmethod
-    def _wrap(exc: Exception) -> GripLabError:
-        return GripLabError(
-            Reason.ASSEMBLY_MISMATCH, f"pose could not be assembled: {type(exc).__name__}: {exc}"
-        )
+    def _wrap(exc: Exception, what: str = "pose could not be assembled") -> GripLabError:
+        return GripLabError(Reason.ASSEMBLY_MISMATCH, f"{what}: {type(exc).__name__}: {exc}")
+
+    def _save_q(self):
+        """An exact copy of the generalised coordinates (independent and dependent)."""
+        try:
+            return self._osim.Vector(self._state.getQ())
+        except Exception as exc:
+            raise self._wrap(exc, "cannot read the current pose") from exc
 
     def _restore_q(self, saved_q) -> None:
-        """Put back the generalised coordinates exactly as they were before a rejected pose."""
-        self._state.setQ(saved_q)
-        self._model.realizePosition(self._state)
+        """Put back the generalised coordinates exactly as saved (no re-assembly)."""
+        try:
+            self._state.setQ(saved_q)
+            self._model.realizePosition(self._state)
+        except Exception as exc:
+            raise self._wrap(exc, "cannot restore the previous pose") from exc
+
+    def _restore_q_after(self, original: BaseException, saved_q) -> None:
+        """Restore while `original` is being raised; a failing restore never masks it."""
+        try:
+            self._restore_q(saved_q)
+        except GripLabError as restore_err:
+            original.add_note(f"additionally, restoring the previous pose failed: {restore_err}")
+
+    def _query(self, what: str, fn):
+        """Run an OpenSim geometry query on a Position-realised state; failures become GripLabError."""
+        try:
+            self._model.realizePosition(self._state)  # no-op if already realised
+            return fn()
+        except Exception as exc:
+            raise self._wrap(exc, f"OpenSim could not evaluate {what} at the current pose") from exc
 
     def current_pose(self) -> dict[str, float]:
-        return {n: float(self._coords[n].getValue(self._state)) for n in self._independent}
+        try:
+            return {n: float(self._coords[n].getValue(self._state)) for n in self._independent}
+        except Exception as exc:
+            raise self._wrap(exc, "cannot read the current pose") from exc
 
     # -- geometry -------------------------------------------------------------
     @staticmethod
@@ -195,19 +222,27 @@ class OpenSimBackend:
         loc = vec3_arg(local, "local")
         if b is None:
             return loc
-        return self._np(b.findStationLocationInGround(self._state, self._osim.Vec3(*loc.tolist())))
+        return self._query(
+            f"a point on {body!r}",
+            lambda: self._np(b.findStationLocationInGround(self._state, self._osim.Vec3(*loc.tolist()))),
+        )
 
     def vector_to_ground(self, frame: str, vec: Vec3) -> np.ndarray:
         b = self._body(frame)
         v = vec3_arg(vec, "vec")
         if b is None:
             return v
-        return self._np(b.expressVectorInGround(self._state, self._osim.Vec3(*v.tolist())))
+        return self._query(
+            f"a vector in {frame!r}",
+            lambda: self._np(b.expressVectorInGround(self._state, self._osim.Vec3(*v.tolist()))),
+        )
 
     # -- jacobians ---------------------------------------------------------------
     def point_jacobian(
         self, body: str, local: Vec3, coordinates: Sequence[str], step: float
     ) -> np.ndarray:
+        """Central differences over set_pose perturbations. The exact generalised coordinates
+        (Q) are restored afterwards, also on error, without re-assembly."""
         self._body(body)
         local = vec3_arg(local, "local")
         coordinates = list(coordinates)
@@ -220,12 +255,16 @@ class OpenSimBackend:
                 Reason.INVALID_INPUT, f"duplicate coordinate names in {coordinates!r}"
             )
         saved = self.current_pose()
+        saved_q = self._save_q()
 
         def point_fn(values: Sequence[float]) -> np.ndarray:
             self.set_pose({**saved, **dict(zip(coordinates, values))}, check_range=False)
             return self.point_in_ground(body, local)
 
         try:
-            return jacobian_columns(point_fn, [saved[c] for c in coordinates], step)
-        finally:
-            self.set_pose(saved, check_range=False)
+            J = jacobian_columns(point_fn, [saved[c] for c in coordinates], step)
+        except BaseException as exc:
+            self._restore_q_after(exc, saved_q)
+            raise
+        self._restore_q(saved_q)
+        return J
