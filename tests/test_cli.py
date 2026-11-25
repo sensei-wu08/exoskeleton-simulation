@@ -517,7 +517,8 @@ def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path
         "REFERENCE MISMATCH: 1 pose(s) differ from the preserved reference (tolerance 1e-09 N·m)"
     )
     assert any(x.startswith("ref  reference_regression: 0.0123 N·m [fail]") for x in lines)
-    assert any(x.startswith("OK:") for x in lines[1:])
+    assert not any(x.startswith("OK:") for x in lines)
+    assert lines[1] == "COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) run [synthetic_fixture]"
     assert code == 0  # exit codes are unchanged
     csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
     assert "reference_regression" in csv_text
@@ -546,13 +547,65 @@ def test_wrong_reference_model_hash_exit_2_before_any_pose(tmp_path, capsys):
 def test_run_without_a_load_does_not_say_computed(tmp_path, capsys):
     assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
     first = capsys.readouterr().out.splitlines()[0]
-    assert first == "OK: 1 pose(s) run, 4 output(s) unknown"
+    assert first == "OK: 1 pose(s) run, 4 output(s) unknown [synthetic_fixture]"
     assert "computed" not in first
 
 
-def test_run_with_everything_known_still_says_computed(tmp_path, capsys):
+def test_analytic_run_with_everything_known_is_labelled_not_computed(tmp_path, capsys):
     assert run_analytic(write_case(tmp_path), tmp_path / "out") == 0
-    assert capsys.readouterr().out.splitlines()[0] == "OK: 1 pose(s) computed"
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == "OK: 1 pose(s) run [synthetic_fixture]"
+    assert "computed" not in first
+
+
+def _summary_run(source):
+    from griplab.core.case import parse_case
+    from griplab.core.states import Source
+    from griplab.pipeline import run_pipeline
+
+    case = parse_case(json.loads(FIXTURE.read_text(encoding="utf-8")))
+    run = run_pipeline(case, PlanarFinger())
+    run.source = Source(source)
+    return run
+
+
+def test_computed_source_with_everything_known_says_computed():
+    run = _summary_run("computed")
+    assert cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0] == "OK: 1 pose(s) computed"
+
+
+def test_computed_source_with_unknowns_has_no_source_suffix():
+    run = _summary_run("computed")
+    rows = [dict(r, value=None, status="unassessed") for r in cli.per_pose_rows(run, "h")]
+    head = cli._summary_lines(run, rows)[0]
+    assert head == f"OK: 1 pose(s) run, {len(rows)} output(s) unknown"
+
+
+def test_reference_source_is_labelled_not_computed():
+    run = _summary_run("reference")
+    head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
+    assert head == "OK: 1 pose(s) run [reference]"
+
+
+def test_failed_head_line_counts_every_pose_in_the_case_and_logs_the_unrun(tmp_path, monkeypatch, capsys):
+    class Boom(PlanarFinger):
+        calls = 0
+
+        def set_pose(self, values_rad, *, check_range=True):
+            if check_range:
+                Boom.calls += 1
+                if Boom.calls == 2:
+                    raise RuntimeError("kaboom")
+            return super().set_pose(values_rad, check_range=check_range)
+
+    monkeypatch.setattr(cli, "PlanarFinger", Boom)
+    case = write_case(tmp_path, [dict(ZERO), dict(ZERO), dict(ZERO)])
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "FAILED: run did not complete (0 of 3 poses failed)"
+    assert "note: poses not run: p1, p2" in lines
+    assert "poses not run: p1, p2" in report_of(out)["logs"]
 
 
 @pytest.mark.opensim
@@ -580,4 +633,75 @@ def test_real_reference_regression_is_visible_in_the_cli(tmp_path, model_path, m
     lines = capsys.readouterr().out.splitlines()
     assert code == 0
     assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
+    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) computed")
+    assert not any(x.startswith("OK:") for x in lines)
     assert any("reference_regression" in x and "[fail]" in x for x in lines)
+
+
+# ------------------------------------------------------------------ review 4
+
+
+def test_declared_reference_on_the_analytic_backend_says_why_it_was_not_compared(tmp_path, capsys):
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 0
+    reason = "reference declared but not compared: backend source is synthetic_fixture, not computed"
+    assert reason in report_of(out)["logs"]
+    assert f"note: {reason}" in capsys.readouterr().out.splitlines()
+
+
+@pytest.fixture
+def fake_reference_dir(tmp_path, monkeypatch):
+    from griplab import reference
+
+    ref = tmp_path / "repo" / "reference"
+    (ref / "first-case").mkdir(parents=True)
+    monkeypatch.setattr(reference, "DEFAULT_REFERENCE_PATH", ref / "first-case" / "first_case_results.json")
+    return ref
+
+
+def test_default_reference_dir_is_the_repo_reference_dir():
+    from griplab import reference
+
+    assert reference.DEFAULT_REFERENCE_PATH.parent.parent == REPO / "reference"
+
+
+@pytest.mark.parametrize("sub", ["", "first-case"])
+def test_audit_refuses_a_target_inside_the_reference_dir(tmp_path, fake_reference_dir, capsys, sub):
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    target = fake_reference_dir / sub / "audit.json"
+    assert cli.main(["audit", str(model), "--out", str(target)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: out)" in err and "reference" in err
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("sub", ["", "first-case"])
+def test_smoke_refuses_a_json_out_inside_the_reference_dir(tmp_path, fake_reference_dir, capsys, sub):
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    target = fake_reference_dir / sub / "smoke.json"
+    assert cli.main(["smoke", str(model), "--json-out", str(target)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: json-out)" in err and "reference" in err
+    assert not target.exists()
+
+
+def test_reference_dir_check_resolves_dotdot_paths(tmp_path, fake_reference_dir, capsys):
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    sneaky = tmp_path / "elsewhere" / ".." / "repo" / "reference" / "audit.json"
+    assert cli.main(["audit", str(model), "--out", str(sneaky)]) == 2
+    assert "(field: out)" in capsys.readouterr().err
+    assert not (fake_reference_dir / "audit.json").exists()
+
+
+@pytest.mark.opensim
+def test_declared_reference_hash_is_recorded_normalised(tmp_path, model_path):
+    raw = json.loads((REPO / "cases" / "first_case_load_only.json").read_text(encoding="utf-8"))
+    raw["model"]["reference_sha256"] = "  " + ORIGINAL_MODEL_SHA.upper() + " "
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps(raw), encoding="utf-8")
+    assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
+    assert report_of(tmp_path / "o")["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA

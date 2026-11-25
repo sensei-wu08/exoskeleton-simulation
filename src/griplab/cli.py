@@ -19,9 +19,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from griplab import REPO_ROOT, __version__
+from griplab import reference as _reference
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
-from griplab.core.states import Execution, GripLabError, Outcome, Reason
+from griplab.core.hashing import normalise_sha256
+from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
 from griplab.pipeline import per_pose_rows, resolve_reference, run_pipeline
 from griplab.report import build_report, input_sha256, to_jsonable, write_bundle
 
@@ -109,6 +111,18 @@ def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
     return path
 
 
+def _refuse_reference_dir(path: Path, field: str) -> None:
+    """Never write into the repo's ``reference/`` directory (preserved evidence, hard rule 6)."""
+    reference_dir = Path(_reference.DEFAULT_REFERENCE_PATH).parent.parent.resolve()
+    target = Path(path).resolve()
+    if target == reference_dir or reference_dir in target.parents:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"refusing to write inside the preserved reference directory: {target}",
+            field,
+        )
+
+
 def _git(*args: str) -> str | None:
     try:
         done = subprocess.run(
@@ -147,6 +161,8 @@ def _analytic_environment() -> dict:
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
+    if args.json_out:  # before any OpenSim work: nothing is written on a refusal
+        _refuse_reference_dir(Path(args.json_out), "json-out")
     from griplab.osim.backend import OpenSimBackend
     from griplab.osim.model import load_model
 
@@ -174,6 +190,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
+    _refuse_reference_dir(Path(args.out), "out")
     from griplab.osim.audit import audit_model
     from griplab.osim.model import load_model
 
@@ -195,24 +212,28 @@ def _format_value(value: float) -> str:
 
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
-    n, total = run.n_failed_poses, len(run.poses)
+    n, total = run.n_failed_poses, len(run.case.poses)
     if run.execution is Execution.FAILED:
         head = f"FAILED: run did not complete ({n} of {total} poses failed)"
     elif run.partial:
         head = f"PARTIAL: {n} of {total} poses failed"
     else:
         unknown = sum(1 for r in rows if r["status"] == "unassessed" and r["value"] is None)
-        head = (
-            f"OK: {total} pose(s) run, {unknown} output(s) unknown"
-            if unknown
-            else f"OK: {total} pose(s) computed"
-        )
-    lines = [head]
+        label = "" if run.source is Source.COMPUTED else f" [{run.source.value}]"
+        if unknown:
+            head = f"OK: {total} pose(s) run, {unknown} output(s) unknown{label}"
+        elif run.source is Source.COMPUTED:
+            head = f"OK: {total} pose(s) computed"
+        else:
+            head = f"OK: {total} pose(s) run{label}"
     mismatched = [
         p.reference_check
         for p in run.poses
         if p.reference_check is not None and p.reference_check.outcome is Outcome.FAIL
     ]
+    if mismatched and head.startswith("OK:"):
+        head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len("OK:"):]
+    lines = [head]
     if mismatched:
         tolerance = next((c.threshold for c in mismatched if c.threshold is not None), None)
         shown = "unknown" if tolerance is None else f"{_format_value(tolerance)} N·m"
@@ -275,7 +296,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             "hash_status": lm.hash_status,
             "opensim_version": lm.opensim_version,
             "warnings": list(lm.warnings),
-            "reference_model_sha256": case.model.reference_sha256,
+            "reference_model_sha256": normalise_sha256(case.model.reference_sha256),
         }
         environment = environment_identity()
 

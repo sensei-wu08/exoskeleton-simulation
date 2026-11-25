@@ -133,6 +133,23 @@ def test_unexpected_exception_is_failed_with_text_in_logs():
     assert len(run.poses) == 1  # the first pose is kept
 
 
+def test_poses_not_run_are_named_in_the_logs_after_an_unexpected_exception():
+    case = analytic_case_with_poses([dict(ZERO), dict(ZERO), dict(ZERO)])
+    run = run_pipeline(case, _Boom(RuntimeError("kaboom"), 2))
+    assert "poses not run: p1, p2" in run.logs
+
+
+def test_poses_not_run_are_named_in_the_logs_after_a_cancel():
+    case = analytic_case_with_poses([dict(ZERO), dict(ZERO), dict(ZERO)])
+    run = run_pipeline(case, _Boom(KeyboardInterrupt(), 3))
+    assert "poses not run: p2" in run.logs
+
+
+def test_no_poses_not_run_line_when_every_pose_ran():
+    run = run_pipeline(two_pose_case(), PlanarFinger())
+    assert not any("not run" in line for line in run.logs)
+
+
 def test_keyboard_interrupt_is_failed_and_cancelled():
     case = analytic_case_with_poses([dict(ZERO), dict(ZERO)])
     run = run_pipeline(case, _Boom(KeyboardInterrupt(), 2))
@@ -229,6 +246,31 @@ def test_analytic_run_never_gets_a_reference_check():
     assert run.poses[0].reference_check is None
 
 
+def test_declared_reference_not_compared_on_analytic_says_why():
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    run = run_pipeline(case, PlanarFinger())
+    assert (
+        "reference declared but not compared: backend source is synthetic_fixture, not computed"
+        in run.logs
+    )
+
+
+def test_no_reference_line_when_no_reference_is_declared():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    assert not any("reference declared" in line for line in run.logs)
+
+
+class _ComputedFinger(PlanarFinger):
+    source = Source.COMPUTED
+
+
+def test_declared_reference_not_compared_when_no_pose_matches_says_why():
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    run = run_pipeline(case, _ComputedFinger())
+    assert run.poses[0].reference_check is None
+    assert "reference declared but not compared: no pose matches the reference case exactly" in run.logs
+
+
 @pytest.mark.opensim
 def test_first_case_gets_a_passing_reference_check(fresh_backend, first_case):
     run = run_pipeline(first_case, fresh_backend)
@@ -290,14 +332,20 @@ def test_per_pose_rows_pass_reference_check_has_a_row():
     (r,) = _with_check(Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m"))
     assert r["candidate_id"] == "" and r["pose_id"] == "p0"
     assert r["value"] == 0.0 and r["unit"] == "N·m" and r["status"] == "pass"
-    assert r["reason"] == "" and r["source"] == "reference"
+    assert r["reason"] == "" and r["source"] == "synthetic_fixture"
 
 
 def test_per_pose_rows_failed_reference_check_row_carries_the_difference():
     chk = Check("reference_regression", Outcome.FAIL, 0.02, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
     (r,) = _with_check(chk)
     assert r["value"] == 0.02 and r["status"] == "fail" and r["reason"] == "reference_mismatch"
-    assert r["source"] == "reference"
+    assert r["source"] == "synthetic_fixture"
+
+
+def test_per_pose_rows_regression_row_takes_the_runs_source_not_reference():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _ComputedFinger())
+    run.poses[0].reference_check = Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m")
+    assert {r["source"] for r in rows_for(run)} == {"computed"}
 
 
 def test_per_pose_rows_unknown_reference_check_value_is_null():

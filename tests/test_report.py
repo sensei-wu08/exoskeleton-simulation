@@ -501,6 +501,23 @@ def test_failure_leaves_no_tmp_dir(tmp_path, rep, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_target_created_concurrently_is_output_exists_not_an_os_error(tmp_path, rep, monkeypatch):
+    import griplab.report as report_mod
+
+    def racing(src, dst):
+        Path(dst).mkdir()
+        (Path(dst) / "theirs.txt").write_text("another process")
+        raise PermissionError("target appeared")
+
+    monkeypatch.setattr(report_mod.os, "replace", racing)
+    with pytest.raises(GripLabError) as e:
+        write_bundle(rep, tmp_path, [], [])
+    assert e.value.reason is Reason.OUTPUT_EXISTS and e.value.field == "run_id"
+    assert isinstance(e.value.__cause__, PermissionError)
+    assert [x.name for x in (tmp_path / "r1").iterdir()] == ["theirs.txt"]
+    assert not (tmp_path / ".tmp-r1").exists()
+
+
 def test_report_with_nan_fails_cleanly(tmp_path, rep):
     with pytest.raises(ValueError):
         write_bundle(dict(rep, bad=float("nan")), tmp_path, [], [])

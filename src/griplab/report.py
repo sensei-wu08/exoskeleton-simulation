@@ -283,7 +283,14 @@ def write_bundle(
             _write_text(tmp / "COMPLETE.json", _dumps(manifest, indent=2) + "\n")
         if os.path.lexists(target):  # re-check just before the rename
             raise GripLabError(Reason.OUTPUT_EXISTS, f"result directory already exists: {target}")
-        os.replace(tmp, target)
+        try:
+            os.replace(tmp, target)
+        except OSError as exc:
+            if os.path.lexists(target):  # another process created the target after our check
+                raise GripLabError(
+                    Reason.OUTPUT_EXISTS, f"result directory already exists: {target}", "run_id"
+                ) from exc
+            raise
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
         raise

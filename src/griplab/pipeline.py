@@ -146,6 +146,7 @@ def run_pipeline(
             )
         for pose in case.poses:
             run.poses.append(_run_pose(case, backend, pose, reference))
+        _log_uncompared_reference(case, backend, run)
         if run.poses and run.n_failed_poses == len(run.poses):
             run.execution = Execution.FAILED
             run.logs.append(f"every pose failed ({run.n_failed_poses} of {len(run.poses)})")
@@ -156,10 +157,30 @@ def run_pipeline(
     except KeyboardInterrupt:
         run.execution = Execution.FAILED
         run.logs.append(Reason.CANCELLED.value)
+        _log_poses_not_run(case, run)
     except Exception as exc:
         run.execution = Execution.FAILED
         run.logs.append(f"unexpected error: {type(exc).__name__}: {exc}")
+        _log_poses_not_run(case, run)
     return run
+
+
+def _log_poses_not_run(case: Case, run: RunResult) -> None:
+    """Name the poses that have no result because the run stopped early."""
+    missing = [p.id for p in case.poses[len(run.poses):]]
+    if missing:
+        run.logs.append(f"poses not run: {', '.join(missing)}")
+
+
+def _log_uncompared_reference(case: Case, backend: KinematicsBackend, run: RunResult) -> None:
+    """Say why a declared reference produced no check on any pose."""
+    if case.model.reference_sha256 is None or any(p.reference_check is not None for p in run.poses):
+        return
+    if backend.source is not Source.COMPUTED:
+        why = f"backend source is {backend.source.value}, not computed"
+    else:
+        why = "no pose matches the reference case exactly"
+    run.logs.append(f"reference declared but not compared: {why}")
 
 
 def _run_pose(case, backend, pose, reference: ReferenceRecord | None) -> PoseResult:
@@ -194,8 +215,9 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
     Load-only rows have ``candidate_id`` empty. A failed pose gets a single ``pose`` row with a
     null value, status ``failed`` and its reason. An unknown value is null with status
     ``unassessed`` and a reason (never 0). A pose with a reference check also gets one
-    ``reference_regression`` row (max abs difference, source ``reference``) so a mismatch is
-    visible in the CSV.
+    ``reference_regression`` row (max abs difference) so a mismatch is visible in the CSV. The
+    difference is computed by this run, so the row carries the run's source; the report's
+    ``reference_comparison`` block keeps ``source: "reference"`` for the reference record.
     """
     case_id = run.case.case_id
     source = run.source.value
@@ -243,10 +265,7 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
         check = pose.reference_check
         if check is not None:
             rows.append(
-                {
-                    **row(pose.pose_id, REFERENCE_CHECK_NAME, check.value, TORQUE_UNIT,
-                          check.outcome.value, check.reason.value if check.reason else ""),
-                    "source": Source.REFERENCE.value,
-                }
+                row(pose.pose_id, REFERENCE_CHECK_NAME, check.value, TORQUE_UNIT,
+                    check.outcome.value, check.reason.value if check.reason else "")
             )
     return rows
