@@ -80,8 +80,7 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
     allowance, and the check passes exactly when value <= threshold.
     Non-finite input fails with value=None, threshold=None and Reason.NON_FINITE.
     Raises ValueError if the arrays are not 1-D of equal length, or a tolerance is not a
-    finite number >= 0 (bool and non-numeric
-    values are rejected too).
+    finite number >= 0 (bool and non-numeric values are rejected too).
     """
     fine = np.asarray(tau_fine, dtype=np.float64)
     coarse = np.asarray(tau_coarse, dtype=np.float64)

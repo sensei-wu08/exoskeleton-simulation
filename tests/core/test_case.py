@@ -708,3 +708,18 @@ def test_tolerances_defaults_and_small_positive_construct():
     assert Tolerances().steps_rad == (1e-5, 5e-6)
     t = Tolerances(step_abs_Nm=1e-300, step_rel=1e-300, steps_rad=(2e-5, 1e-5))
     assert t.step_abs_Nm == 1e-300 and t.steps_rad == (2e-5, 1e-5)
+
+
+@pytest.mark.parametrize("t", [0, 0.0, 2.5, None])
+def test_pose_time_s_zero_positive_and_null_accepted(t):
+    d = edited(first(), lambda d: d["poses"][0].update(time_s=t))
+    assert parse_case(d).poses[0].time_s == t
+
+
+@pytest.mark.parametrize("t", [-1.0, -1e-9, -3])
+def test_pose_time_s_negative_rejected(t):
+    d = edited(first(), lambda d: d["poses"][0].update(time_s=t))
+    with pytest.raises(GripLabError) as e:
+        parse_case(d)
+    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.field == "poses[0].time_s"

@@ -271,3 +271,52 @@ def test_assumptions_copied_verbatim(finger_at_zero, load, scope):
         "assist_fraction": 1.0,
         "exclusions": ("grip force",),
     }
+
+
+def test_unresolved_assistance_carries_reason_null_human(finger_at_zero, load, scope):
+    s = replace(scope, human_contribution_Nm={"PIP_flex": None})
+    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    assert d.assistance_Nm == (None,)
+    assert d.reason is Reason.ASSISTANCE_UNRESOLVED
+
+
+def test_unresolved_assistance_carries_reason_missing_human(finger_at_zero, load, scope):
+    s = replace(scope, human_contribution_Nm={})
+    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    assert d.assistance_Nm == (None,)
+    assert d.reason is Reason.ASSISTANCE_UNRESOLVED
+
+
+def test_partially_unresolved_assistance_carries_reason(finger_at_zero, load, scope):
+    s = replace(
+        scope,
+        target_coordinates=("MCP2_flex", "PIP_flex"),
+        human_contribution_Nm={"MCP2_flex": 0.0, "PIP_flex": None},
+    )
+    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    assert d.assistance_Nm[0] is not None and d.assistance_Nm[1] is None
+    assert d.reason is Reason.ASSISTANCE_UNRESOLVED
+
+
+def test_resolved_assistance_has_no_reason(finger_at_zero, load, scope):
+    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+    assert None not in d.assistance_Nm
+    assert d.reason is None
+
+
+def test_load_unknown_wins_over_assistance_unresolved(finger_at_zero, scope):
+    s = replace(scope, human_contribution_Nm={"PIP_flex": None})
+    d = compute_demand(finger_at_zero, None, s, Tolerances())
+    assert d.reason is Reason.LOAD_UNKNOWN
+
+
+@pytest.mark.parametrize("load_is_none", [False, True])
+def test_target_outside_demand_coordinates_is_invalid_input(
+    finger_at_zero, load, scope, load_is_none
+):
+    s = replace(scope, target_coordinates=("PIP_flex", "WRIST_flex"))
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, None if load_is_none else load, s, Tolerances())
+    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.field == "scope.target_coordinates"
+    assert "WRIST_flex" in str(e.value)

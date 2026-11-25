@@ -27,6 +27,21 @@ _RANGES_RAD = {
 _EZ = np.array([0.0, 0.0, 1.0])
 
 
+def _vec3(value, name: str) -> np.ndarray:
+    """Finite float64 array of shape (3,), else GripLabError(INVALID_INPUT) naming `name`."""
+    try:
+        arr = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be three numbers") from None
+    if arr.shape != (3,):
+        raise GripLabError(
+            Reason.INVALID_INPUT, f"{name} must have exactly 3 components, got shape {arr.shape}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be finite, got {arr.tolist()}")
+    return arr
+
+
 class PlanarFinger:
     source = Source.SYNTHETIC_FIXTURE
 
@@ -134,17 +149,19 @@ class PlanarFinger:
 
     def point_in_ground(self, body: str, local: Vec3) -> np.ndarray:
         idx = self._body_index(body)
+        loc = _vec3(local, "local")
         if idx < 0:
-            return np.asarray(local, dtype=np.float64)
+            return loc
         R, origin = self._frame(idx)
-        return origin + R @ np.asarray(local, dtype=np.float64)
+        return origin + R @ loc
 
     def vector_to_ground(self, frame: str, vec: Vec3) -> np.ndarray:
         idx = self._body_index(frame)
+        v = _vec3(vec, "vec")
         if idx < 0:
-            return np.asarray(vec, dtype=np.float64)
+            return v
         R, _ = self._frame(idx)
-        return R @ np.asarray(vec, dtype=np.float64)
+        return R @ v
 
     # -- jacobians ---------------------------------------------------------------
     def _check_coordinates(self, coordinates: Sequence[str]) -> None:
@@ -160,6 +177,7 @@ class PlanarFinger:
         self, body: str, local: Vec3, coordinates: Sequence[str], step: float
     ) -> np.ndarray:
         self._body_index(body)
+        local = _vec3(local, "local")
         self._check_coordinates(coordinates)
         saved = self.current_pose()
         coordinates = list(coordinates)
@@ -178,6 +196,7 @@ class PlanarFinger:
     ) -> np.ndarray:
         """Exact: ez x (p - joint_k) for coordinates proximal to the body, 0 otherwise."""
         idx = self._body_index(body)
+        local = _vec3(local, "local")
         self._check_coordinates(coordinates)
         p = self.point_in_ground(body, local)
         joints = self._joint_positions()

@@ -310,6 +310,8 @@ def _parse_poses(raw: Any) -> tuple[NamedPose, ...]:
         unit = o["unit"]
         _check_unit(to_rad, unit, f"{p}.unit")
         time_s = _num(o["time_s"], f"{p}.time_s", allow_null=True)
+        if time_s is not None and time_s < 0:
+            raise _fail(Reason.INVALID_INPUT, f"time must be >= 0, got {time_s!r}", f"{p}.time_s")
         values = o["values"]
         if not isinstance(values, dict):
             raise _fail(Reason.INVALID_INPUT, "expected an object", f"{p}.values")

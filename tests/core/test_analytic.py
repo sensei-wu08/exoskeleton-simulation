@@ -213,3 +213,55 @@ def test_set_pose_returns_readback_and_rejects_non_finite():
         with pytest.raises(GripLabError) as e:
             f.set_pose({**pose, "PIP_flex": float("nan")}, check_range=check_range)
         assert e.value.reason is Reason.NON_FINITE
+
+
+_BAD_VECTORS = [(1.0, 2.0), (1.0, 2.0, 3.0, 4.0), ("a", "b", "c"), (0.0, float("nan"), 0.0), None,
+                (0.0, float("inf"), 0.0), ((1.0, 2.0), (3.0, 4.0), (5.0, 6.0))]
+
+
+@pytest.fixture
+def posed_finger():
+    f = PlanarFinger()
+    f.set_pose({"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0})
+    return f
+
+
+@pytest.mark.parametrize("bad", _BAD_VECTORS)
+@pytest.mark.parametrize("body", ["Iphalanx1", "ground"])
+def test_point_in_ground_rejects_malformed_vector(posed_finger, bad, body):
+    with pytest.raises(GripLabError) as e:
+        posed_finger.point_in_ground(body, bad)
+    assert e.value.reason is Reason.INVALID_INPUT
+    assert "local" in str(e.value)
+
+
+@pytest.mark.parametrize("bad", _BAD_VECTORS)
+@pytest.mark.parametrize("frame", ["Iphalanx1", "ground"])
+def test_vector_to_ground_rejects_malformed_vector(posed_finger, bad, frame):
+    with pytest.raises(GripLabError) as e:
+        posed_finger.vector_to_ground(frame, bad)
+    assert e.value.reason is Reason.INVALID_INPUT
+    assert "vec" in str(e.value)
+
+
+@pytest.mark.parametrize("bad", _BAD_VECTORS)
+def test_jacobians_reject_malformed_local(posed_finger, bad):
+    with pytest.raises(GripLabError) as e:
+        posed_finger.point_jacobian("Iphalanx3", bad, ["PIP_flex"], 1e-5)
+    assert e.value.reason is Reason.INVALID_INPUT
+    with pytest.raises(GripLabError) as e:
+        posed_finger.analytic_point_jacobian("Iphalanx3", bad, ["PIP_flex"])
+    assert e.value.reason is Reason.INVALID_INPUT
+
+
+def test_jacobian_malformed_local_leaves_pose_unchanged(posed_finger):
+    before = posed_finger.current_pose()
+    with pytest.raises(GripLabError):
+        posed_finger.point_jacobian("Iphalanx3", (1.0, 2.0), ["PIP_flex"], 1e-5)
+    assert posed_finger.current_pose() == before
+
+
+def test_well_formed_list_and_array_vectors_still_work(posed_finger):
+    a = posed_finger.point_in_ground("Iphalanx1", [0.01, 0.0, 0.0])
+    b = posed_finger.point_in_ground("Iphalanx1", np.array([0.01, 0.0, 0.0]))
+    assert np.allclose(a, b)

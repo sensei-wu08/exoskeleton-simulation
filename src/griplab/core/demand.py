@@ -51,6 +51,14 @@ def compute_demand(
     coords = tuple(scope.demand_coordinates)
     targets = tuple(scope.target_coordinates)
 
+    missing = [c for c in targets if c not in coords]
+    if missing:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"target coordinates {missing!r} are not in demand coordinates {list(coords)!r}",
+            "scope.target_coordinates",
+        )
+
     if load is None:
         return Demand(
             force_frame=None,
@@ -101,6 +109,7 @@ def compute_demand(
             assistance.append(None)
         else:
             assistance.append(_f(scope.assist_fraction * (by_coord[c] - human)))
+    unresolved = any(a is None for a in assistance)
 
     return Demand(
         force_frame=load.force_frame,
@@ -112,6 +121,6 @@ def compute_demand(
         force_ground_N=_vec3(force),
         jacobian_m_per_rad=tuple(_vec3(row) for row in J_fine),
         step_check=check,
-        reason=None,
+        reason=Reason.ASSISTANCE_UNRESOLVED if unresolved else None,
         assumptions=assumptions,
     )
