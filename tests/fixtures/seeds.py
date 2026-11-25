@@ -1,4 +1,5 @@
-"""Shared test seeds. Numbers live in case files; this module only reads or names them.
+"""Shared test seeds. The analytic planar candidate is read from analytic_case.json; the
+synthetic hardware and the real-model dorsal mounts are defined here (see below).
 
 The real-model dorsal seeds (PIP_DORSAL, DIP_DORSAL, MCP_DORSAL and the `seed_candidate`
 alias) are built here from the plan's Global Constraints numbers (metres, dorsal = local -x

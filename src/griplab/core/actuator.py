@@ -135,7 +135,12 @@ def actuator_geometry(
 
     `coordinates` should be every independent coordinate of the backend, not only the
     demand coordinates, so torque on coordinates outside the scope is seen (NON_TARGET_TORQUE).
-    `pose_id` only labels warning messages. The pose is unchanged on return.
+    `pose_id` only labels warning messages.
+
+    The pose is restored on return (also after an error), but not bit-exactly: dL/dq is
+    measured by moving each coordinate, and the restore goes through `set_pose`, which
+    reassembles, so dependent coordinates can drift by about 1e-16. A caller that needs
+    bit-identical state re-sets the pose before each candidate.
     """
     coordinates = list(coordinates)
     targets = list(target_coordinates)
@@ -149,6 +154,8 @@ def actuator_geometry(
         )
     if not coordinates:
         raise GripLabError(Reason.INVALID_INPUT, "coordinates must not be empty")
+    if not targets:
+        raise GripLabError(Reason.INVALID_INPUT, "target_coordinates must not be empty")
     missing = [t for t in targets if t not in coordinates]
     if missing:
         raise GripLabError(
@@ -182,9 +189,19 @@ def actuator_geometry(
             f"non-finite transmission or dL/dq for candidate {candidate.id!r} at {pose_id}",
         )
 
+    # By plan decision this reuses tol.step_abs_Nm and tol.step_rel (N·m tolerances) as the
+    # m/rad tolerance for R versus dL/dq.
     check = step_check(r, dl_dq, tol.step_abs_Nm, tol.step_rel)
     if check.outcome is Outcome.PASS:
-        check = replace(check, name="transmission_vs_dLdq", unit="m/rad")
+        check = replace(
+            check,
+            name="transmission_vs_dLdq",
+            unit="m/rad",
+            message=(
+                f"transmission R and dL/dq agree: largest difference {check.value:g} m/rad, "
+                f"within tolerance {check.threshold:g} m/rad"
+            ),
+        )
     else:
         check = replace(
             check,

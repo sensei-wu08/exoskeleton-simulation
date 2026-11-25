@@ -20,7 +20,13 @@
     - Unknown limits are never `pass`, and every unknown check carries a reason.
 - How the work ran: Tasks 12 and 13 were built at the same time in separate git worktrees; Task 14 followed once 13 landed. Each task had its own review and fix round; all re-reviews approved.
 - The placeholder real-model mounts (`pip-dorsal`, `dip-dorsal`, `mcp-dorsal`) now live in `tests/fixtures/seeds.py` with the plan's numbers. Tasks 15/19 move them into case files unchanged.
-- Tests: 852 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- S4 review fixes:
+  - Zero leverage keeps its cause. `check_direction` now FAILs with `zero_leverage` when the solver reports it, so the overall verdict names it (before, only `residual_exceeds_tolerance` showed). `unknown_reason` is now keyword-only and required on every limit check (force, length, stroke, residual): the caller must name the upstream cause, with no default. Tests build Task 15's exact check list for zero leverage, forbidden direction, unknown load and the feasible case.
+  - Decision Michael can change: in a forbidden direction (for example a pull needed from a push-only actuator) the force stays at the full required value, but produced torque is 0 and the residual is the whole demand. The actuator cannot supply any of it, so the residual check fails too. The verdict is still `infeasible` / `direction_not_allowed`.
+  - `solve_single_joint` takes a keyword-only `unknown_reason` (default `assistance_unresolved`) for an unknown demand, so Task 15 can pass `load_unknown`.
+  - Pose restore after `actuator_geometry` is not bit-exact: restoring reassembles the model, and dependent coordinates can drift by about 1e-16. Callers that need bit-identity re-set the pose before each candidate; Task 15 will do so.
+  - Smaller fixes: the cross-check has a PASS message; a single pose is `not_applicable` for stroke even when its length is unknown; empty `target_coordinates` is `invalid_input`; zero ratings and limits are tested; real-model lengths are asserted (dip-dorsal 25.34 mm, mcp-dorsal 38.79 mm).
+- Tests: 865 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
 - Last commit: see `git log --oneline -1`.
 - Next: S5 = Tasks 15-16 (end-to-end mounting run, OpenSim actuator cross-check), then CP3 and tag `cp-3`.
 - Decisions made in S4 (change if you disagree):

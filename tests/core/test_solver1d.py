@@ -31,7 +31,10 @@ def test_push_only_cannot_pull_and_is_not_clamped():
     assert s.feasibility is Feasibility.INFEASIBLE
     assert s.reason is Reason.DIRECTION_NOT_ALLOWED
     assert s.force_N == pytest.approx(-3.5) and s.direction == "pull"
-    assert s.produced_Nm == pytest.approx(0.035)
+    # Rule 4: the actuator supplies none of the forbidden torque, so all of it is residual.
+    assert s.produced_Nm == 0.0
+    assert s.residual_Nm == 0.035
+    assert s.required_assist_Nm == 0.035
 
 
 def test_pull_only_cannot_push_and_is_not_clamped():
@@ -39,6 +42,7 @@ def test_pull_only_cannot_push_and_is_not_clamped():
     assert s.feasibility is Feasibility.INFEASIBLE
     assert s.reason is Reason.DIRECTION_NOT_ALLOWED
     assert s.force_N == pytest.approx(3.5) and s.direction == "push"
+    assert s.produced_Nm == 0.0 and s.residual_Nm == 0.035
 
 
 @pytest.mark.parametrize(
@@ -217,3 +221,30 @@ def test_result_is_frozen_plain_floats():
         s.residual_Nm,
     ):
         assert type(v) is float and math.isfinite(v)
+
+
+def test_unknown_reason_is_keyword_only_and_defaults_to_assistance_unresolved():
+    s = solve_single_joint(None, 0.010, "both", T, "c", "s")
+    assert s.reason is Reason.ASSISTANCE_UNRESOLVED
+    with pytest.raises(TypeError):
+        args = (None, 0.010, "both", T, "c", "s", Reason.LOAD_UNKNOWN)
+        solve_single_joint(*args)  # type: ignore[misc]
+
+
+def test_unknown_reason_is_used_for_an_unknown_demand():
+    s = solve_single_joint(
+        None, 0.010, "both", T, "c", "s", unknown_reason=Reason.LOAD_UNKNOWN
+    )
+    assert s.feasibility is Feasibility.UNASSESSED and s.reason is Reason.LOAD_UNKNOWN
+    assert s.force_N is None and s.produced_Nm is None and s.residual_Nm is None
+
+
+def test_unknown_reason_does_not_change_a_known_demand():
+    s = solve_single_joint(
+        0.035, 0.0, "both", T, "c", "s", unknown_reason=Reason.LOAD_UNKNOWN
+    )
+    assert s.reason is Reason.ZERO_LEVERAGE
+    ok = solve_single_joint(
+        0.035, 0.010, "both", T, "c", "s", unknown_reason=Reason.LOAD_UNKNOWN
+    )
+    assert ok.reason is None and ok.feasibility is Feasibility.FEASIBLE

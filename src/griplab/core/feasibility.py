@@ -61,15 +61,16 @@ def check_force_limit(
     force_N: float | None,
     hw: Hardware | None,
     *,
-    unknown_reason: Reason = Reason.ASSISTANCE_UNRESOLVED,
+    unknown_reason: Reason,
 ) -> Check:
     """Compare the required axial force with the push or pull rating (positive = push).
 
     Push compares `f` with `max_push_N`; pull compares `|f|` with `max_pull_N`. A zero force
     passes whatever the ratings are, because no rating can be exceeded by no force.
 
-    `unknown_reason` is the reason recorded when the force itself is unknown (the upstream
-    cause); an unknown rating always gives LIMIT_UNKNOWN.
+    `unknown_reason` (keyword-only, required) is the reason recorded when the force itself is
+    unknown: the caller must name the upstream cause. An unknown rating always gives
+    LIMIT_UNKNOWN.
     """
     name, unit = "force_limit", "N"
     push_limit = _rating(hw, "max_push_N")
@@ -102,13 +103,13 @@ def check_length_range(
     length_m: float | None,
     hw: Hardware | None,
     *,
-    unknown_reason: Reason = Reason.MISSING_FIELD,
+    unknown_reason: Reason,
 ) -> Check:
     """Check the actuator length against `min_length_m <= L <= max_length_m`.
 
     With one bound known, a value that violates it FAILS; otherwise the unknown bound could
     still be violated, so the result is UNASSESSED with LIMIT_UNKNOWN. An unknown length is
-    UNASSESSED with `unknown_reason`.
+    UNASSESSED with `unknown_reason` (keyword-only, required: name the upstream cause).
     """
     name, unit = "length_range", "m"
     lo = _rating(hw, "min_length_m")
@@ -146,17 +147,26 @@ def check_stroke(
     lengths_m: Sequence[float | None],
     hw: Hardware | None,
     *,
-    unknown_reason: Reason = Reason.MISSING_FIELD,
+    unknown_reason: Reason,
 ) -> Check:
     """Check `max(L) - min(L)` over the poses against the stroke rating.
 
-    An unknown length is never dropped: the check is UNASSESSED with `unknown_reason` and names
-    the pose index.
-    Fewer than two lengths is NOT_APPLICABLE (SINGLE_POSE).
+    Fewer than two lengths is NOT_APPLICABLE (SINGLE_POSE), decided before any unknown is
+    looked at: one pose has no stroke, known or not. Otherwise an unknown length is never
+    dropped: the check is UNASSESSED with `unknown_reason` (keyword-only, required: name the
+    upstream cause) and names the pose index.
     """
     name, unit = "stroke", "m"
     limit = _rating(hw, "stroke_m")
     lengths = list(lengths_m)
+    if len(lengths) < 2:
+        for i, x in enumerate(lengths):
+            if x is not None:
+                _finite(x, f"lengths_m[{i}]")
+        return Check(
+            name, Outcome.NOT_APPLICABLE, None, None, unit, Reason.SINGLE_POSE,
+            "stroke needs at least two poses",
+        )
     unknown = [i for i, x in enumerate(lengths) if x is None]
     if unknown:
         which = ", ".join(str(i) for i in unknown)
@@ -165,11 +175,6 @@ def check_stroke(
             f"length unknown at pose index {which}; stroke cannot be assessed",
         )
     vals = [_finite(x, f"lengths_m[{i}]") for i, x in enumerate(lengths)]
-    if len(vals) < 2:
-        return Check(
-            name, Outcome.NOT_APPLICABLE, None, None, unit, Reason.SINGLE_POSE,
-            "stroke needs at least two poses",
-        )
     span = max(vals) - min(vals)
     if limit is None:
         return Check(
@@ -192,11 +197,12 @@ def check_residual(
     residual_Nm: float | None,
     tol_Nm: float,
     *,
-    unknown_reason: Reason = Reason.ASSISTANCE_UNRESOLVED,
+    unknown_reason: Reason,
 ) -> Check:
     """`|residual| <= tol` passes; a larger residual fails (the assistance is not delivered).
 
-    An unknown residual is UNASSESSED with `unknown_reason`.
+    An unknown residual is UNASSESSED with `unknown_reason` (keyword-only, required: name the
+    upstream cause).
     """
     name, unit = f"residual:{coordinate}", "N·m"
     tol = _finite(tol_Nm, "tol_Nm")
@@ -220,9 +226,18 @@ def check_residual(
 
 
 def check_direction(sol: ForceSolution) -> Check:
-    """PASS when the required force is in a direction the actuator can supply."""
+    """PASS when the required force is in a direction the actuator can supply.
+
+    FAIL when it cannot: DIRECTION_NOT_ALLOWED, or ZERO_LEVERAGE (the actuator has no leverage
+    on the target, so it can supply no force in any direction). Both causes reach the verdict.
+    """
     name, unit = "direction", "N"
     value = None if sol.force_N is None else _finite(sol.force_N, "force_N")
+    if sol.reason is Reason.ZERO_LEVERAGE and sol.feasibility is Feasibility.INFEASIBLE:
+        return Check(
+            name, Outcome.FAIL, value, None, unit, Reason.ZERO_LEVERAGE,
+            "actuator has no leverage on the target coordinate; no force direction exists",
+        )
     if sol.direction is None:
         return Check(
             name, Outcome.UNASSESSED, value, None, unit, sol.reason,

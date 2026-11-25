@@ -59,13 +59,16 @@ def solve_single_joint(
     tol: Tolerances,
     coordinate: str,
     support_assumption: str,
+    *,
+    unknown_reason: Reason = Reason.ASSISTANCE_UNRESOLVED,
 ) -> ForceSolution:
     """Solve `R f = tau_assist` for one coordinate.
 
     Rules, in order:
 
     1. `tau_assist is None`: nothing can be said. Force, produced torque and residual are None;
-       the result is UNASSESSED with ASSISTANCE_UNRESOLVED.
+       the result is UNASSESSED with `unknown_reason` (default ASSISTANCE_UNRESOLVED; the
+       caller passes the real upstream cause, e.g. LOAD_UNKNOWN).
     2. `|tau_assist| <= tol.residual_Nm`: no assistance is needed. Force 0, direction "none",
        produced 0, residual = `tau_assist`; FEASIBLE (whatever `R` is, and whichever
        direction is allowed).
@@ -73,8 +76,11 @@ def solve_single_joint(
        produced 0, residual = `tau_assist`; INFEASIBLE with ZERO_LEVERAGE.
     4. Otherwise `f = tau_assist / R`, produced `R f`, residual `tau_assist - R f`, and the
        direction comes from the sign of `f`. If `allowed_direction` does not include it the
-       result is INFEASIBLE with DIRECTION_NOT_ALLOWED and the force is still the required
-       value, never clamped. Otherwise FEASIBLE. FEASIBLE here covers direction only:
+       actuator cannot supply any of the torque: the result is INFEASIBLE with
+       DIRECTION_NOT_ALLOWED, `force_N` is still the full required value (never clamped), the
+       direction is as computed, but `produced_Nm` is 0 and `residual_Nm` is `tau_assist`.
+       (A decision Michael can change: it makes the residual check fail for this case.)
+       Otherwise `produced = R f` and FEASIBLE. FEASIBLE here covers direction only:
        force-magnitude limits are checked separately (Task 14), not by this solver.
 
     Raises GripLabError: INVALID_INPUT for an unknown `allowed_direction` or a `tau_assist`
@@ -106,7 +112,7 @@ def solve_single_joint(
             produced_Nm=None,
             residual_Nm=None,
             feasibility=Feasibility.UNASSESSED,
-            reason=Reason.ASSISTANCE_UNRESOLVED,
+            reason=unknown_reason,
         )
 
     tau = _number(tau_assist, "tau_assist")
@@ -134,9 +140,7 @@ def solve_single_joint(
         )
 
     force = _f(tau / R)
-    produced = _f(R * force)
-    residual = _f(tau - produced)
-    if not all(math.isfinite(v) for v in (force, produced, residual)):
+    if not math.isfinite(force):
         raise GripLabError(
             Reason.NON_FINITE, "required force is not finite (overflow)", "force_N"
         )
@@ -144,12 +148,29 @@ def solve_single_joint(
     # direction is push or pull only; "none" is produced only by rule 2.
     direction = "push" if force > 0 else "pull"
     allowed = allowed_direction == "both" or allowed_direction == direction
+    if not allowed:
+        # The actuator cannot push (or pull) at all, so none of the torque is supplied.
+        return solution(
+            required_assist_Nm=tau,
+            force_N=force,
+            direction=direction,
+            produced_Nm=0.0,
+            residual_Nm=tau,
+            feasibility=Feasibility.INFEASIBLE,
+            reason=Reason.DIRECTION_NOT_ALLOWED,
+        )
+    produced = _f(R * force)
+    residual = _f(tau - produced)
+    if not (math.isfinite(produced) and math.isfinite(residual)):
+        raise GripLabError(
+            Reason.NON_FINITE, "required force is not finite (overflow)", "force_N"
+        )
     return solution(
         required_assist_Nm=tau,
         force_N=force,
         direction=direction,
         produced_Nm=produced,
         residual_Nm=residual,
-        feasibility=Feasibility.FEASIBLE if allowed else Feasibility.INFEASIBLE,
-        reason=None if allowed else Reason.DIRECTION_NOT_ALLOWED,
+        feasibility=Feasibility.FEASIBLE,
+        reason=None,
     )

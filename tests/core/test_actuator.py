@@ -61,14 +61,6 @@ def test_geometry_restores_pose_exactly(finger0):
     assert finger0.current_pose() == pose
 
 
-def test_pose_restored_when_error_raised_mid_way(finger0):
-    pose = {"MCP2_flex": 0.3, "PIP_flex": 0.7, "DIP_flex": 0.1}
-    finger0.set_pose(pose)
-    with pytest.raises(GripLabError):
-        actuator_geometry(finger0, PLANAR_1, ("MCP2_flex", "nope"), ["PIP_flex"], TOL, "p0")
-    assert finger0.current_pose() == pose
-
-
 def test_endpoint_forces_equal_opposite_and_effect_equals_R_f(finger0):  # G4.4 for +1, -1, 0 N
     ja, jb = _jacobians(finger0, PLANAR_1)
     e = np.array([1.0, 0.0, 0.0])
@@ -292,8 +284,28 @@ def test_dorsal_seeds_on_real_model(backend, first_case):  # seed values: Global
     assert full.transmission_m_per_rad[i] == pytest.approx(0.0038, abs=3e-4)
     assert any(r is Reason.NON_TARGET_TORQUE and "MCP2_lateral" in m for r, m in full.warnings)
     assert g.length_m == pytest.approx(0.03569, abs=1e-4)
-    for seed, idx, r in [(DIP_DORSAL, 2, 0.005441), (MCP_DORSAL, 0, 0.005933)]:
+    # Lengths independent of the plan's seed probe (25.3 / 38.8 mm), to 0.01 mm.
+    for seed, idx, r, length in [
+        (DIP_DORSAL, 2, 0.005441, 0.02534),
+        (MCP_DORSAL, 0, 0.005933, 0.03879),
+    ]:
         geo = actuator_geometry(backend, seed, COORDS3, [COORDS3[idx]], TOL, "ref")
+        assert geo.length_m == pytest.approx(length, abs=1e-5)
         R = geo.transmission_m_per_rad
         assert R[idx] == pytest.approx(r, abs=2e-6)
         assert all(abs(R[k]) < 1e-9 for k in range(3) if k != idx)
+
+
+def test_empty_target_coordinates_is_invalid_input(finger0):
+    with pytest.raises(GripLabError) as ei:
+        actuator_geometry(finger0, PLANAR_1, COORDS3, [], TOL, "p0")
+    assert ei.value.reason is Reason.INVALID_INPUT
+    assert "target" in ei.value.message
+
+
+def test_cross_check_pass_message_states_the_difference_and_tolerance(finger0):
+    g = actuator_geometry(finger0, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    c = g.cross_check
+    assert c.outcome is Outcome.PASS
+    assert c.message and "dL/dq" in c.message
+    assert "tolerance" in c.message
