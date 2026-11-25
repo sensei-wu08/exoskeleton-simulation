@@ -43,8 +43,14 @@ def _seed(cid, a_body, a_pt, b_body, b_pt) -> Candidate:
 
 
 # Placeholder dorsal mounts on the real Wrist_Model (plan Global Constraints).
-PIP_DORSAL = _seed("pip-dorsal", "Iphalanx1", (-0.0095, -0.030, 0.008), "Iphalanx2", (-0.010, -0.012, 0.0))
-DIP_DORSAL = _seed("dip-dorsal", "Iphalanx2", (-0.008, -0.018, 0.004), "Iphalanx3", (-0.006, -0.008, 0.0))
-MCP_DORSAL = _seed("mcp-dorsal", "metacarpal2", (-0.014, -0.050, 0.045), "Iphalanx1", (-0.010, -0.015, 0.008))
+PIP_DORSAL = _seed(
+    "pip-dorsal", "Iphalanx1", (-0.0095, -0.030, 0.008), "Iphalanx2", (-0.010, -0.012, 0.0)
+)
+DIP_DORSAL = _seed(
+    "dip-dorsal", "Iphalanx2", (-0.008, -0.018, 0.004), "Iphalanx3", (-0.006, -0.008, 0.0)
+)
+MCP_DORSAL = _seed(
+    "mcp-dorsal", "metacarpal2", (-0.014, -0.050, 0.045), "Iphalanx1", (-0.010, -0.015, 0.008)
+)
 
 seed_candidate = PIP_DORSAL

@@ -46,7 +46,10 @@ def test_planar_geometry_and_signed_transmission(finger0):
     assert g.source is Source.SYNTHETIC_FIXTURE
     assert g.warnings == ()
     # plain floats, no numpy types, in every geometry field
-    for field in (g.p_a_ground_m, g.p_b_ground_m, g.unit_e, g.transmission_m_per_rad, g.dl_dq_m_per_rad):
+    fields = (
+        g.p_a_ground_m, g.p_b_ground_m, g.unit_e, g.transmission_m_per_rad, g.dl_dq_m_per_rad
+    )
+    for field in fields:
         assert all(type(x) is float for x in field)
     assert type(g.length_m) is float
 
@@ -73,11 +76,13 @@ def test_endpoint_forces_equal_opposite_and_effect_equals_R_f(finger0):  # G4.4 
         fa, fb = endpoint_forces(f, e)
         assert fa + fb == pytest.approx([0, 0, 0], abs=0)
         assert fb == pytest.approx(f * e, abs=0)
-        assert generalized_effect(ja, jb, fa, fb) == pytest.approx(transmission(ja, jb, e) * f, abs=1e-15)
+        expected = transmission(ja, jb, e) * f
+        assert generalized_effect(ja, jb, fa, fb) == pytest.approx(expected, abs=1e-15)
     assert transmission(ja, jb, e) == pytest.approx([0.0, -0.010, 0.0], abs=1e-9)
 
 
-def test_planar_moment_about_pip_matches(finger0):  # G4.6: (B - joint2) x F_B, z-component = R_PIP f
+def test_planar_moment_about_pip_matches(finger0):
+    # G4.6: (B - joint2) x F_B, z-component = R_PIP f
     g = actuator_geometry(finger0, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
     joint2 = finger0.point_in_ground("Iphalanx2", (0.0, 0.0, 0.0))
     r_pip = g.transmission_m_per_rad[1]
@@ -176,12 +181,109 @@ def test_cross_check_fails_when_transmission_disagrees(finger0, monkeypatch):
     assert g.cross_check.name == "transmission_vs_dLdq"
 
 
+class _FlakyBackend:
+    """Delegates to a real backend, with injectable failures for the error paths."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.point_calls = 0
+        self.fail_on_point_call: int | None = None
+        self.nan_on_point_call: int | None = None
+        self.nan_jacobian = False
+        self.fail_restore_to: dict | None = None
+        self.restore_calls = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def point_in_ground(self, body, local):
+        self.point_calls += 1
+        if self.point_calls == self.fail_on_point_call:
+            raise RuntimeError("point query failed")
+        if self.point_calls == self.nan_on_point_call:
+            return np.array([np.nan, 0.0, 0.0])
+        return self._inner.point_in_ground(body, local)
+
+    def point_jacobian(self, body, local, coordinates, step):
+        jac = self._inner.point_jacobian(body, local, coordinates, step)
+        if self.nan_jacobian:
+            jac = jac.copy()
+            jac[0, 0] = np.nan
+        return jac
+
+    def set_pose(self, values, *, check_range=True):
+        if self.fail_restore_to is not None and dict(values) == self.fail_restore_to:
+            self.restore_calls += 1
+            raise GripLabError(Reason.ASSEMBLY_MISMATCH, "restore failed")
+        return self._inner.set_pose(values, check_range=check_range)
+
+
+POSE = {"MCP2_flex": 0.3, "PIP_flex": 0.7, "DIP_flex": 0.1}
+
+
+def test_pose_restored_exactly_when_error_inside_dl_dq_loop(finger0):
+    finger0.set_pose(POSE)
+    flaky = _FlakyBackend(finger0)
+    flaky.fail_on_point_call = 7  # 2 endpoint queries, then the third coordinate's length
+    with pytest.raises(RuntimeError, match="point query failed"):
+        actuator_geometry(flaky, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    assert flaky.point_calls == 7  # the failure really happened inside the loop
+    assert finger0.current_pose() == POSE
+
+
+def test_failing_restore_does_not_mask_original_error(finger0):
+    finger0.set_pose(POSE)
+    flaky = _FlakyBackend(finger0)
+    flaky.fail_on_point_call = 7
+    flaky.fail_restore_to = dict(POSE)
+    with pytest.raises(RuntimeError, match="point query failed") as ei:
+        actuator_geometry(flaky, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    assert flaky.restore_calls == 1
+    assert any("restoring the previous pose failed" in n for n in ei.value.__notes__)
+
+
+def test_failing_restore_propagates_when_nothing_else_failed(finger0):
+    finger0.set_pose(POSE)
+    flaky = _FlakyBackend(finger0)
+    flaky.fail_restore_to = dict(POSE)
+    with pytest.raises(GripLabError) as ei:
+        actuator_geometry(flaky, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    assert ei.value.reason is Reason.ASSEMBLY_MISMATCH and "restore failed" in ei.value.message
+
+
+def test_non_finite_jacobian_raises_not_nan(finger0):
+    flaky = _FlakyBackend(finger0)
+    flaky.nan_jacobian = True
+    with pytest.raises(GripLabError) as ei:
+        actuator_geometry(flaky, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    assert ei.value.reason is Reason.NON_FINITE
+
+
+def test_non_finite_length_in_dl_dq_raises_and_restores_pose(finger0):
+    finger0.set_pose(POSE)
+    flaky = _FlakyBackend(finger0)
+    flaky.nan_on_point_call = 4  # p_b of the first perturbed length -> NaN length
+    with pytest.raises(GripLabError) as ei:
+        actuator_geometry(flaky, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    assert ei.value.reason is Reason.NON_FINITE
+    assert finger0.current_pose() == POSE
+
+
+def test_non_finite_endpoint_raises(finger0):
+    flaky = _FlakyBackend(finger0)
+    flaky.nan_on_point_call = 1
+    with pytest.raises(GripLabError) as ei:
+        actuator_geometry(flaky, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
+    assert ei.value.reason is Reason.NON_FINITE
+
+
 @pytest.mark.opensim
 def test_dorsal_seeds_on_real_model(backend, first_case):  # seed values: Global Constraints
     backend.set_pose(first_case.poses[0].values_rad)
     g = actuator_geometry(backend, PIP_DORSAL, COORDS3, ["PIP_flex"], TOL, "ref")
     assert g.cross_check.outcome is Outcome.PASS and g.source is Source.SYNTHETIC_FIXTURE
-    assert g.transmission_m_per_rad == pytest.approx((0.0, 0.003635, 0.0), abs=2e-6)  # PIP only; dorsal -> flexion lengthens
+    # PIP only; dorsal -> flexion lengthens
+    assert g.transmission_m_per_rad == pytest.approx((0.0, 0.003635, 0.0), abs=2e-6)
     full = actuator_geometry(
         backend, MCP_DORSAL, backend.independent_coordinates(), ["MCP2_flex"], TOL, "ref"
     )
@@ -191,5 +293,7 @@ def test_dorsal_seeds_on_real_model(backend, first_case):  # seed values: Global
     assert any(r is Reason.NON_TARGET_TORQUE and "MCP2_lateral" in m for r, m in full.warnings)
     assert g.length_m == pytest.approx(0.03569, abs=1e-4)
     for seed, idx, r in [(DIP_DORSAL, 2, 0.005441), (MCP_DORSAL, 0, 0.005933)]:
-        R = actuator_geometry(backend, seed, COORDS3, [COORDS3[idx]], TOL, "ref").transmission_m_per_rad
-        assert R[idx] == pytest.approx(r, abs=2e-6) and all(abs(R[k]) < 1e-9 for k in range(3) if k != idx)
+        geo = actuator_geometry(backend, seed, COORDS3, [COORDS3[idx]], TOL, "ref")
+        R = geo.transmission_m_per_rad
+        assert R[idx] == pytest.approx(r, abs=2e-6)
+        assert all(abs(R[k]) < 1e-9 for k in range(3) if k != idx)

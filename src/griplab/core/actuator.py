@@ -111,8 +111,14 @@ def _length_derivative(
             plus = length_at({**saved, c: saved[c] + step})
             minus = length_at({**saved, c: saved[c] - step})
             out[i] = (plus - minus) / (2.0 * step)
-    finally:
-        backend.set_pose(saved, check_range=False)
+    except BaseException as original:
+        # A failing restore must never mask the error being raised.
+        try:
+            backend.set_pose(saved, check_range=False)
+        except Exception as restore_err:
+            original.add_note(f"additionally, restoring the previous pose failed: {restore_err}")
+        raise
+    backend.set_pose(saved, check_range=False)  # if this fails there is nothing to mask
     return out
 
 
@@ -163,8 +169,18 @@ def actuator_geometry(
         backend.point_jacobian(candidate.b.body, candidate.b.point_local_m, coordinates, fine),
         dtype=np.float64,
     )
+    if not (np.all(np.isfinite(j_a)) and np.all(np.isfinite(j_b))):
+        raise GripLabError(
+            Reason.NON_FINITE,
+            f"non-finite point Jacobian for candidate {candidate.id!r} at {pose_id}",
+        )
     r = transmission(j_a, j_b, e)
     dl_dq = _length_derivative(backend, candidate, coordinates, fine)
+    if not (np.all(np.isfinite(r)) and np.all(np.isfinite(dl_dq))):
+        raise GripLabError(
+            Reason.NON_FINITE,
+            f"non-finite transmission or dL/dq for candidate {candidate.id!r} at {pose_id}",
+        )
 
     check = step_check(r, dl_dq, tol.step_abs_Nm, tol.step_rel)
     if check.outcome is Outcome.PASS:
@@ -186,7 +202,10 @@ def actuator_geometry(
     warnings: list[tuple[Reason, str]] = []
     if bool(np.all(np.abs(r) < near_zero)):
         warnings.append(
-            (Reason.NO_TRANSMISSION, f"every |R| < {near_zero:g} m/rad at {pose_id}: the actuator moves no coordinate")
+            (
+                Reason.NO_TRANSMISSION,
+                f"every |R| < {near_zero:g} m/rad at {pose_id}: the actuator moves no coordinate",
+            )
         )
     for name, value in zip(coordinates, r, strict=True):
         small = abs(float(value)) < near_zero
