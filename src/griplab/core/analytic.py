@@ -31,9 +31,18 @@ class PlanarFinger:
     source = Source.SYNTHETIC_FIXTURE
 
     def __init__(self, lengths_m: Sequence[float] = (0.045, 0.025, 0.020)):
-        if len(lengths_m) != 3:
-            raise GripLabError(Reason.INVALID_INPUT, "lengths_m needs three link lengths")
-        self._lengths = tuple(float(x) for x in lengths_m)
+        """lengths_m: proximal, middle and distal link lengths (m), three finite positive
+        numbers. The distal length is accepted for completeness but is not used by the
+        geometry (Iphalanx3's frame sits at the DIP joint; tip points are given locally)."""
+        try:
+            lengths = tuple(float(x) for x in lengths_m)
+        except (TypeError, ValueError):
+            raise GripLabError(Reason.INVALID_INPUT, "lengths_m must be three numbers") from None
+        if len(lengths) != 3 or not all(math.isfinite(x) and x > 0 for x in lengths):
+            raise GripLabError(
+                Reason.INVALID_INPUT, "lengths_m needs three finite positive link lengths"
+            )
+        self._lengths = lengths
         self._pose = {n: 0.0 for n in _COORDS}
 
     # -- structure ---------------------------------------------------------
@@ -63,9 +72,16 @@ class PlanarFinger:
                 )
         requested: dict[str, float] = {}
         for name in _COORDS:
-            v = float(values_rad[name])
+            try:
+                v = float(values_rad[name])
+            except (TypeError, ValueError):
+                raise GripLabError(
+                    Reason.INVALID_INPUT, f"{name} must be a number", field=name
+                ) from None
             if not math.isfinite(v):
                 raise GripLabError(Reason.NON_FINITE, f"{name} is not finite", field=name)
+            requested[name] = v
+        for name, v in requested.items():
             if check_range:
                 lo, hi = _RANGES_RAD[name]
                 if not (lo - RANGE_SLACK_RAD <= v <= hi + RANGE_SLACK_RAD):
@@ -74,7 +90,6 @@ class PlanarFinger:
                         f"{name}={math.degrees(v):g}° outside [{math.degrees(lo):g}°, {math.degrees(hi):g}°]",
                         field=name,
                     )
-            requested[name] = v
         previous = self._pose
         self._pose = dict(requested)
         actual = self.current_pose()
@@ -136,6 +151,10 @@ class PlanarFinger:
         for c in coordinates:
             if c not in _RANGES_RAD:
                 raise unknown_name_error(Reason.COORDINATE_NOT_FOUND, "coordinate", c, _COORDS)
+        if len(set(coordinates)) != len(coordinates):
+            raise GripLabError(
+                Reason.INVALID_INPUT, f"duplicate coordinate names in {list(coordinates)!r}"
+            )
 
     def point_jacobian(
         self, body: str, local: Vec3, coordinates: Sequence[str], step: float

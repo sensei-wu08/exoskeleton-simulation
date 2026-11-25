@@ -77,3 +77,26 @@ def test_step_check_is_elementwise():
     # diff 1.5e-4 on a large element passes (allowance 1e-6 + 1e-4*10), but on a zero element it fails
     assert step_check([10.0, 0.0], [10.00015, 0.0], 1e-6, 1e-4).outcome is Outcome.PASS
     assert step_check([10.0, 0.0], [10.0, 1.5e-4], 1e-6, 1e-4).outcome is Outcome.FAIL
+
+
+def test_step_check_value_and_threshold_describe_same_element():
+    # passing input from review: diff 1.5e-4 on the large element, allowance 1e-6 + 1e-4*10
+    c = step_check([10.0, 0.0], [10.00015, 0.0], 1e-6, 1e-4)
+    assert c.outcome is Outcome.PASS
+    assert c.value == pytest.approx(1.5e-4)
+    assert c.threshold == pytest.approx(1e-6 + 1e-4*10.0)
+    assert c.value <= c.threshold
+    # failing input: the zero element is the offender
+    c = step_check([10.0, 0.0], [10.0, 1.5e-4], 1e-6, 1e-4)
+    assert c.outcome is Outcome.FAIL
+    assert c.value == pytest.approx(1.5e-4)
+    assert c.threshold == pytest.approx(1e-6)
+    assert c.value > c.threshold
+
+
+def test_step_check_non_finite_fails_without_nan_in_output():
+    for fine, coarse in (([1.0, float("nan")], [1.0, 1.0]), ([1.0], [float("inf")])):
+        c = step_check(fine, coarse, 1e-6, 1e-4)
+        assert c.outcome is Outcome.FAIL and c.reason is Reason.NON_FINITE
+        assert c.value is None and c.threshold is None
+        assert c.message == "non-finite torque"

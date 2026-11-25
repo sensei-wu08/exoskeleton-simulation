@@ -68,20 +68,29 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
     """Compare torques from the fine and coarse derivative steps.
 
     Passes when every element satisfies |d_i| <= abs_tol + rel_tol * |tau_fine_i|.
-    `value` is the largest absolute difference. `threshold` is the allowance at the
-    element with the smallest margin, so value <= threshold holds exactly when it passes.
+    `value` and `threshold` describe the same element: the one using the largest share of
+    its allowance (largest |d_i| / allowance_i). So `value` is that element's absolute
+    difference (not necessarily the global maximum difference) and `threshold` is its
+    allowance, and the check passes exactly when value <= threshold.
+    Non-finite input fails with value=None, threshold=None and Reason.NON_FINITE.
     """
     fine = np.asarray(tau_fine, dtype=np.float64)
     coarse = np.asarray(tau_coarse, dtype=np.float64)
+    if not (np.all(np.isfinite(fine)) and np.all(np.isfinite(coarse))):
+        return Check(
+            "derivative_step", Outcome.FAIL, None, None, "N·m",
+            Reason.NON_FINITE, "non-finite torque",
+        )
     diff = np.abs(fine - coarse)
     allow = abs_tol + rel_tol * np.abs(fine)
     if diff.size == 0:
         return Check("derivative_step", Outcome.PASS, 0.0, float(abs_tol), "N·m")
-    worst = int(np.argmin(allow - diff))
-    value = float(diff.max())
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = np.where(allow > 0, diff / allow, np.where(diff == 0, 0.0, np.inf))
+    worst = int(np.argmax(ratio))
+    value = float(diff[worst])
     threshold = float(allow[worst])
-    passed = bool(np.all(diff <= allow))
-    if passed:
+    if value <= threshold:
         return Check("derivative_step", Outcome.PASS, value, threshold, "N·m")
     return Check(
         "derivative_step",
@@ -90,5 +99,5 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
         threshold,
         "N·m",
         Reason.STEP_CHECK_FAILED,
-        f"torque changed by {diff[worst]:g} N·m between derivative steps (allowed {threshold:g})",
+        f"torque changed by {value:g} N·m between derivative steps (allowed {threshold:g})",
     )

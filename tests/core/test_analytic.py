@@ -78,11 +78,64 @@ def test_pose_restored_and_order_independent():
     assert f.point_jacobian("Iphalanx3", (0.01, 0, 0), ["PIP_flex"], 1e-5) == pytest.approx(a, abs=0)
 
 
-def test_pose_restored_after_failed_jacobian():
-    f = PlanarFinger(); pose = {"MCP2_flex": 0.3, "PIP_flex": 0.6, "DIP_flex": 0.2}; f.set_pose(pose)
-    with pytest.raises(ValueError):
-        f.point_jacobian("Iphalanx3", (0.01, 0, 0), ["PIP_flex"], 0)
+def test_pose_restored_after_failure_mid_perturbation():
+    class Flaky(PlanarFinger):
+        calls = 0
+
+        def point_in_ground(self, body, local):
+            Flaky.calls += 1
+            if Flaky.calls == 2:
+                raise RuntimeError("boom")
+            return super().point_in_ground(body, local)
+
+    f = Flaky(); pose = {"MCP2_flex": 0.3, "PIP_flex": 0.6, "DIP_flex": 0.2}; f.set_pose(pose)
+    with pytest.raises(RuntimeError):
+        f.point_jacobian("Iphalanx3", (0.01, 0, 0), ["PIP_flex"], 1e-5)
+    assert Flaky.calls == 2          # the failure really happened after the first perturbation
     assert f.current_pose() == pose
+
+
+def test_jacobian_to_ground_is_zero():
+    f = PlanarFinger(); f.set_pose({"MCP2_flex": 0.3, "PIP_flex": 0.6, "DIP_flex": 0.2})
+    assert not f.point_jacobian("ground", (0.01, 0, 0), NAMES, 5e-6).any()
+    assert not f.analytic_point_jacobian("ground", (0.01, 0, 0), NAMES).any()
+
+
+def test_analytic_jacobian_rejects_unknown_body_or_coordinate_and_duplicates():
+    f = PlanarFinger()
+    with pytest.raises(GripLabError) as e:
+        f.analytic_point_jacobian("nope", (0, 0, 0), ["PIP_flex"])
+    assert e.value.reason is Reason.BODY_NOT_FOUND
+    with pytest.raises(GripLabError) as e:
+        f.analytic_point_jacobian("Iphalanx1", (0, 0, 0), ["nope"])
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    for fn in (f.analytic_point_jacobian, lambda b, l, c: f.point_jacobian(b, l, c, 1e-5)):
+        with pytest.raises(GripLabError) as e:
+            fn("Iphalanx1", (0, 0, 0), ["PIP_flex", "PIP_flex"])
+        assert e.value.reason is Reason.INVALID_INPUT
+
+
+def test_set_pose_non_numeric_is_invalid_input_and_finiteness_checked_before_range():
+    f = PlanarFinger()
+    with pytest.raises(GripLabError) as e:
+        f.set_pose({"MCP2_flex": 0, "PIP_flex": "abc", "DIP_flex": 0})
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "PIP_flex"
+    with pytest.raises(GripLabError) as e:
+        f.set_pose({"MCP2_flex": 0, "PIP_flex": None, "DIP_flex": 0})
+    assert e.value.reason is Reason.INVALID_INPUT
+    # out-of-range MCP listed before a NaN DIP: the NaN is still reported as NON_FINITE
+    with pytest.raises(GripLabError) as e:
+        f.set_pose({"MCP2_flex": 5.0, "PIP_flex": 0, "DIP_flex": float("nan")})
+    assert e.value.reason is Reason.NON_FINITE
+
+
+def test_constructor_validates_lengths():
+    for bad in ((0.045, 0.025), (0.045, 0.025, 0.0), (0.045, -0.025, 0.02),
+                (0.045, float("nan"), 0.02), (0.045, float("inf"), 0.02), (0.045, "x", 0.02)):
+        with pytest.raises(GripLabError) as e:
+            PlanarFinger(bad)
+        assert e.value.reason is Reason.INVALID_INPUT
+    PlanarFinger((0.05, 0.03, 0.02))
 
 
 def test_jacobian_at_range_limit():   # PIP exactly 90° (the range max): perturbation must not be rejected
