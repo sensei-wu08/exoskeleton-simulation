@@ -5,7 +5,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+try:
+    import opensim  # noqa: F401
+
+    _OPENSIM_OK = True
+except Exception:
+    _OPENSIM_OK = False
+
+needs_opensim_import = pytest.mark.skipif(
+    not _OPENSIM_OK,
+    reason="opensim is not importable here, so the 'opensim present, model unset/present' scenarios cannot be exercised",
+)
+
 CONFTEST = Path(__file__).with_name("conftest.py")
+
+PYTEST_INI = "[pytest]\nmarkers =\n    opensim: needs opensim\n"
 
 DUMMY = """
 import pytest
@@ -36,6 +52,7 @@ def _run(tmp_path, *args, model=None):
     )
 
 
+@needs_opensim_import
 def test_opensim_tests_skip_when_model_unset(tmp_path):
     r = _run(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -55,6 +72,7 @@ def test_require_opensim_turns_skips_into_failures(tmp_path):
     assert "2 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
 
 
+@needs_opensim_import
 def test_marked_tests_run_when_opensim_and_model_present(tmp_path):
     model = tmp_path / "fake.osim"
     model.write_text("<x/>")
@@ -69,3 +87,36 @@ def test_marked_tests_run_when_opensim_and_model_present(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True,
     )
     assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout
+
+
+UNMARKED_DUMMY = """
+def test_unmarked_uses_model_path(model_path):
+    assert False, "must never run in these scenarios"
+
+def test_plain():
+    pass
+"""
+
+
+def _run_unmarked(tmp_path, *args):
+    shutil.copy(CONFTEST, tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text(PYTEST_INI)
+    (tmp_path / "test_unmarked.py").write_text(UNMARKED_DUMMY)
+    env = {k: v for k, v in os.environ.items() if k != "GRIPLAB_MODEL"}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+
+
+def test_unmarked_model_path_user_skips_without_flag(tmp_path):
+    r = _run_unmarked(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "1 skipped" in r.stdout and "1 passed" in r.stdout and "1 error" not in r.stdout, r.stdout
+
+
+def test_unmarked_model_path_user_fails_not_errors_under_require_opensim(tmp_path):
+    r = _run_unmarked(tmp_path, "--require-opensim")
+    assert r.returncode != 0
+    assert "1 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
+    assert "error" not in r.stdout.strip().splitlines()[-1], r.stdout

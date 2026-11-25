@@ -1,4 +1,6 @@
+import dataclasses
 import math
+import pickle
 
 import pytest
 
@@ -61,7 +63,7 @@ def test_reason_members_exact_and_lowercase_values():
 def test_check_defaults_and_frozen():
     c = Check("residual", Outcome.UNASSESSED, reason=Reason.LIMIT_UNKNOWN)
     assert c.value is None and c.threshold is None and c.unit is None and c.message is None
-    with pytest.raises(Exception):
+    with pytest.raises(dataclasses.FrozenInstanceError):
         c.name = "x"  # type: ignore[misc]
 
 
@@ -70,3 +72,22 @@ def test_griplab_error_carries_reason_and_field():
     assert err.reason is Reason.MISSING_FIELD and err.field == "pose.mcp"
     assert "pose.mcp missing" in str(err)
     assert GripLabError(Reason.INVALID_INPUT, "bad").field is None
+
+
+def test_griplab_error_round_trips_through_pickle():
+    err = GripLabError(Reason.MISSING_FIELD, "pose.mcp missing", field="pose.mcp")
+    back = pickle.loads(pickle.dumps(err))
+    assert isinstance(back, GripLabError)
+    assert back.reason is Reason.MISSING_FIELD and back.field == "pose.mcp"
+    assert str(back) == "pose.mcp missing"
+    none_field = pickle.loads(pickle.dumps(GripLabError(Reason.INVALID_INPUT, "bad")))
+    assert none_field.field is None and str(none_field) == "bad"
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("fn,unit", [(to_rad, "deg"), (to_rad, "rad"), (to_m, "mm"), (to_m, "m")])
+def test_non_finite_values_rejected(fn, unit, bad):
+    with pytest.raises(GripLabError) as e:
+        fn(bad, unit)
+    assert e.value.reason is Reason.NON_FINITE
+    assert str(bad) in str(e.value)

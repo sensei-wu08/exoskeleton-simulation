@@ -7,7 +7,13 @@ import math
 from griplab.core.states import GripLabError, Reason
 
 
+def _require_finite(value: float, kind: str) -> None:
+    if not math.isfinite(value):
+        raise GripLabError(Reason.NON_FINITE, f"{kind} value {value!r} is not finite")
+
+
 def to_rad(value: float, unit: str) -> float:
+    _require_finite(value, "angle")
     if unit == "rad":
         return value
     if unit == "deg":
@@ -16,6 +22,7 @@ def to_rad(value: float, unit: str) -> float:
 
 
 def to_m(value: float, unit: str) -> float:
+    _require_finite(value, "length")
     if unit == "m":
         return value
     if unit == "mm":

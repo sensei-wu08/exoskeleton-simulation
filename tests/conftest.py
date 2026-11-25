@@ -1,8 +1,9 @@
 """Shared pytest setup: the `opensim` marker gate and the `model_path` fixture.
 
-Every test marked `@pytest.mark.opensim` is skipped when `import opensim` fails or
-GRIPLAB_MODEL is unset / not a file. Under `--require-opensim` the same condition
-fails the test instead, so a skip can never pass as "verified on the real model".
+Every test marked `@pytest.mark.opensim`, or using the `model_path` fixture, is
+skipped when `import opensim` fails or GRIPLAB_MODEL is unset / not a file. Under
+`--require-opensim` the same condition fails the test instead, so a skip can never
+pass as "verified on the real model".
 """
 import os
 from pathlib import Path
@@ -39,7 +40,9 @@ _REQUIRE_FAIL = pytest.StashKey[str]()
 def pytest_collection_modifyitems(config, items):
     problem = None
     for item in items:
-        if item.get_closest_marker("opensim") is None:
+        # A test that asks for `model_path` needs the model whether or not it is marked.
+        uses_model = "model_path" in getattr(item, "fixturenames", ())
+        if item.get_closest_marker("opensim") is None and not uses_model:
             continue
         if problem is None:
             problem = _opensim_problem() or ""
@@ -65,7 +68,7 @@ def model_path(request) -> Path:
     """Path of the Wrist_Model from GRIPLAB_MODEL; skip (or fail under --require-opensim) if unavailable."""
     problem = _opensim_problem()
     if problem and request.node.stash.get(_REQUIRE_FAIL, None):
-        # Marked test under --require-opensim: its body is already replaced by a failure.
+        # Gated test under --require-opensim: its body is already replaced by a failure.
         return Path(os.environ.get("GRIPLAB_MODEL", ""))
     if problem:
         if request.config.getoption("--require-opensim"):
