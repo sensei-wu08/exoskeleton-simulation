@@ -1,0 +1,58 @@
+"""Run-result dataclasses shared by the pipeline (Task 11) and the report (Task 10).
+
+Pure Python; no opensim. Types from later tasks are string annotations only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from griplab.core.case import Case
+from griplab.core.demand import Demand
+from griplab.core.states import Check, Execution, Feasibility, Reason, Source
+
+
+@dataclass
+class CandidateResult:
+    candidate_id: str
+    pose_id: str
+    geometry: "ActuatorGeometry | None" = None  # noqa: F821
+    solution: "ForceSolution | None" = None  # noqa: F821
+    checks: list[Check] = field(default_factory=list)
+    feasibility: Feasibility = Feasibility.UNASSESSED
+    error: Reason | None = None
+    message: str | None = None
+
+
+@dataclass
+class PoseResult:
+    pose_id: str
+    requested_rad: dict[str, float]
+    actual_rad: dict[str, float] | None
+    demand: Demand | None
+    candidates: list[CandidateResult]
+    coupled: "CoupledSolution | None"  # noqa: F821
+    reference_check: Check | None
+    error: Reason | None
+    message: str | None
+
+
+@dataclass
+class RunResult:
+    case: Case
+    source: Source
+    execution: Execution
+    poses: list[PoseResult]
+    summaries: list  # list[CandidateSummary]
+    comparison: "Comparison | None"  # noqa: F821
+    logs: list[str]
+
+    @property
+    def n_failed_poses(self) -> int:
+        """Poses that recorded an error (derived from ``poses``)."""
+        return sum(1 for p in self.poses if p.error is not None)
+
+    @property
+    def partial(self) -> bool:
+        """True when at least one pose failed (derived from ``poses``)."""
+        return self.n_failed_poses > 0

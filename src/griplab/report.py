@@ -1,0 +1,263 @@
+"""Provenance-complete reports and atomic result bundles (G0.7, G10.3, G10.5, G10.6).
+
+Pure Python; never imports opensim or griplab.osim. The environment and model identity are
+passed in by the caller. NaN/inf never reach the output, ``-0.0`` is written as ``0.0``, and
+an unknown value stays ``None`` (``null`` in JSON, an empty cell in CSV).
+"""
+
+from __future__ import annotations
+
+import csv
+import dataclasses
+import enum
+import hashlib
+import json
+import math
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from griplab.core.states import GripLabError, Outcome, Reason, Source
+from griplab.reference import ReferenceRecord
+from griplab.results import RunResult
+
+REPORT_SCHEMA = "griplab-report/0.1"
+
+UNITS = {"angle": "rad", "length": "m", "force": "N", "torque": "N·m", "transmission": "m/rad"}
+
+PER_POSE_COLUMNS = (
+    "case_id", "candidate_id", "pose_id", "output", "value", "unit", "status", "reason", "source",
+    "input_sha256",
+)
+_BUNDLE_FILES = ("report.json", "per_pose.csv", "series.csv")
+
+
+# ------------------------------------------------------------------ JSON conversion
+
+
+def _float(x: float) -> float:
+    if not math.isfinite(x):
+        raise ValueError(f"non-finite number {x!r} cannot be written to the output")
+    return x + 0.0  # -0.0 -> 0.0
+
+
+def to_jsonable(obj: Any) -> Any:
+    """Convert dataclasses, enums, numpy values, tuples and containers to plain JSON types.
+
+    NaN or inf anywhere raises ValueError; ``-0.0`` becomes ``0.0``; an unsupported type
+    raises TypeError. The input is never mutated.
+    """
+    if obj is None or isinstance(obj, str) and not isinstance(obj, enum.Enum):
+        return obj
+    if isinstance(obj, enum.Enum):
+        return to_jsonable(obj.value)
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        return _float(float(obj))
+    if isinstance(obj, np.ndarray):
+        return to_jsonable(obj.tolist())
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return {f.name: to_jsonable(getattr(obj, f.name)) for f in dataclasses.fields(obj)}
+    if isinstance(obj, dict):
+        out = {}
+        for key, value in obj.items():
+            if isinstance(key, enum.Enum):
+                key = key.value
+            if not isinstance(key, str):
+                raise TypeError(f"JSON object keys must be strings, got {type(key).__name__}")
+            out[key] = to_jsonable(value)
+        return out
+    if isinstance(obj, (list, tuple)):
+        return [to_jsonable(v) for v in obj]
+    if isinstance(obj, Path):
+        return str(obj)
+    raise TypeError(f"cannot convert {type(obj).__name__} to JSON")
+
+
+def _dumps(obj: Any, **kw) -> str:
+    return json.dumps(to_jsonable(obj), ensure_ascii=False, allow_nan=False, **kw)
+
+
+def input_sha256(raw: dict) -> str:
+    """SHA-256 of the canonical JSON of the case's source dict.
+
+    Canonical form: ``json.dumps(raw, sort_keys=True, separators=(",", ":"),
+    ensure_ascii=False, allow_nan=False)`` in UTF-8, after the same ``-0.0`` -> ``0.0``
+    normalisation the report applies to its snapshot, so the hash can be reproduced from the
+    ``input_snapshot`` stored in the report.
+    """
+    text = json.dumps(
+        to_jsonable(raw), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ------------------------------------------------------------------ report
+
+
+def build_report(
+    run: RunResult,
+    *,
+    run_id: str,
+    started_utc: str,
+    finished_utc: str,
+    model_identity: dict,
+    environment: dict,
+    reference: ReferenceRecord | None = None,
+) -> dict:
+    """Assemble the plain-JSON report for one run.
+
+    ``reference`` is the optional preserved reference record; it is used only when some pose
+    carries a ``reference_check``.
+    """
+    case = run.case
+    load = case.load
+    ref_check = next((p.reference_check for p in run.poses if p.reference_check is not None), None)
+    report = {
+        "schema": REPORT_SCHEMA,
+        "run_id": run_id,
+        "started_utc": started_utc,
+        "finished_utc": finished_utc,
+        "execution": run.execution,
+        "partial": run.partial,
+        "n_failed_poses": run.n_failed_poses,
+        "source": run.source,
+        "hardware_source": case.hardware.source if case.hardware is not None else None,
+        "input_snapshot": case.raw,
+        "input_sha256": input_sha256(case.raw),
+        "load": None
+        if load is None
+        else {
+            "body": load.body,
+            "point_local_m": load.point_local_m,
+            "force_frame": load.force_frame,
+            "force_input_N": load.force_N,
+        },
+        "units": dict(UNITS),
+        "coordinate_order": list(case.scope.demand_coordinates),
+        "model": model_identity,
+        "code_environment": environment,
+        "poses": run.poses,
+        "summaries": run.summaries,
+        "comparison": run.comparison,
+        "reference_comparison": None
+        if ref_check is None
+        else {"source": Source.REFERENCE, "record": reference, "check": ref_check},
+        "physical_validation": "unassessed",
+        "unmodelled_checks": [
+            {"name": item, "outcome": Outcome.UNASSESSED, "reason": Reason.NOT_MODELLED}
+            for item in case.scope.exclusions
+        ],
+        "logs": list(run.logs),
+    }
+    return to_jsonable(report)
+
+
+# ------------------------------------------------------------------ CSV
+
+
+def _cell(value: Any) -> str:
+    value = to_jsonable(value)
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float):
+        return "0" if value == 0.0 else repr(value)
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    return str(value)
+
+
+def _write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
+    if not fieldnames:
+        path.write_bytes(b"")
+        return
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, restval="", extrasaction="raise", lineterminator="\n")
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({k: _cell(v) for k, v in r.items()})
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _union_keys(rows: list[dict]) -> list[str]:
+    keys: dict[str, None] = {}
+    for r in rows:
+        for k in r:
+            keys.setdefault(k, None)
+    return list(keys)
+
+
+# ------------------------------------------------------------------ bundle
+
+
+def _write_text(path: Path, text: str) -> None:
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _remove(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def write_bundle(report: dict, out_root: Path, csv_rows: list[dict], series_rows: list[dict]) -> Path:
+    """Write ``out_root/<run_id>`` atomically and return it.
+
+    Files go to ``out_root/.tmp-<run_id>`` first (report.json, per_pose.csv, series.csv, and
+    COMPLETE.json last, only when the run completed), then the directory is renamed into
+    place. An existing target is never touched (OUTPUT_EXISTS); a failure leaves no temp dir.
+    """
+    run_id = report.get("run_id")
+    if (
+        not isinstance(run_id, str)
+        or run_id in ("", ".", "..")
+        or any(c in run_id for c in "/\\:")
+        or Path(run_id).name != run_id
+    ):
+        raise GripLabError(Reason.INVALID_INPUT, f"unsafe run_id {run_id!r}", "run_id")
+    out_root = Path(out_root)
+    target = out_root / run_id
+    if os.path.lexists(target):
+        raise GripLabError(Reason.OUTPUT_EXISTS, f"result directory already exists: {target}")
+
+    # Serialise everything in memory first so a bad value fails before anything is written.
+    report_text = _dumps(report, indent=2) + "\n"
+    out_root.mkdir(parents=True, exist_ok=True)
+    tmp = out_root / f".tmp-{run_id}"
+    if os.path.lexists(tmp):
+        _remove(tmp)
+    tmp.mkdir()
+    try:
+        _write_text(tmp / "report.json", report_text)
+        _write_csv(tmp / "per_pose.csv", list(PER_POSE_COLUMNS), csv_rows)
+        _write_csv(tmp / "series.csv", _union_keys(series_rows), series_rows)
+        if report.get("execution") == "completed":
+            manifest = {
+                "run_id": run_id,
+                "partial": report.get("partial"),
+                "n_failed_poses": report.get("n_failed_poses"),
+                "files": {
+                    name: hashlib.sha256((tmp / name).read_bytes()).hexdigest() for name in _BUNDLE_FILES
+                },
+            }
+            _write_text(tmp / "COMPLETE.json", _dumps(manifest, indent=2) + "\n")
+        if os.path.lexists(target):  # re-check just before the rename
+            raise GripLabError(Reason.OUTPUT_EXISTS, f"result directory already exists: {target}")
+        os.replace(tmp, target)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return target
