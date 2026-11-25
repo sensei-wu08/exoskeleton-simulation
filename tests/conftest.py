@@ -1,8 +1,9 @@
 """Shared pytest setup: the `opensim` marker gate and the `model_path` fixture.
 
-Every test marked `@pytest.mark.opensim`, or using the `model_path` fixture, is skipped when `import opensim` fails or
-GRIPLAB_MODEL is unset / not a file. Under `--require-opensim` the same condition
-fails the test instead, so a skip can never pass as "verified on the real model".
+Every test marked `@pytest.mark.opensim`, or using the `model_path` fixture, is
+skipped when `import opensim` fails or GRIPLAB_MODEL is unset / not a file. Under
+`--require-opensim` the same condition fails the test instead, so a skip can never
+pass as "verified on the real model".
 """
 import os
 from pathlib import Path

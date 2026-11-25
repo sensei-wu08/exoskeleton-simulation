@@ -119,4 +119,4 @@ def test_unmarked_model_path_user_fails_not_errors_under_require_opensim(tmp_pat
     r = _run_unmarked(tmp_path, "--require-opensim")
     assert r.returncode != 0
     assert "1 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
-    assert " error" not in r.stdout.split("short test summary")[-1].lower() and "1 error" not in r.stdout, r.stdout
+    assert "error" not in r.stdout.strip().splitlines()[-1], r.stdout
