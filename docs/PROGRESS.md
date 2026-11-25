@@ -33,7 +33,7 @@
   - A force of exactly 0 counts as `pass` on the force limit even when the actuator's ratings are unknown, because no force cannot exceed any rating.
   - Stroke allows 1e-12 m of floating-point slack (0.07 − 0.01 is slightly more than 0.06 in floating-point arithmetic).
   - With no modelled checks at all, overall feasibility is `unassessed` (reason `not_modelled`), never `feasible`.
-  - An unknown input value gets a reason: force or residual unknown gives `assistance_unresolved`, and length or stroke unknown gives `missing_field`. The pipeline can pass the real upstream cause instead.
+  - Every limit check that can see an unknown value takes a required `unknown_reason`: the caller always passes the real upstream cause (for example `zero_leverage` or `load_unknown`); there is no default.
 
 ## 2026-11-25 - S3 (Tasks 10-11) done; CP2 passed; M0 done
 - Tasks done in S3:

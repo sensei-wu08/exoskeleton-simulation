@@ -79,7 +79,6 @@ def solve_single_joint(
        actuator cannot supply any of the torque: the result is INFEASIBLE with
        DIRECTION_NOT_ALLOWED, `force_N` is still the full required value (never clamped), the
        direction is as computed, but `produced_Nm` is 0 and `residual_Nm` is `tau_assist`.
-       (A decision Michael can change: it makes the residual check fail for this case.)
        Otherwise `produced = R f` and FEASIBLE. FEASIBLE here covers direction only:
        force-magnitude limits are checked separately (Task 14), not by this solver.
 

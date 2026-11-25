@@ -55,6 +55,8 @@ def test_planar_geometry_and_signed_transmission(finger0):
 
 
 def test_geometry_restores_pose_exactly(finger0):
+    # Exact here because the analytic backend restores exactly; on OpenSim the restore
+    # re-assembles and dependent coordinates may move ~1e-16 (see actuator_geometry docstring).
     pose = {"MCP2_flex": 0.3, "PIP_flex": 0.7, "DIP_flex": 0.1}
     finger0.set_pose(pose)
     actuator_geometry(finger0, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")

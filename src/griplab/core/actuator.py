@@ -189,8 +189,8 @@ def actuator_geometry(
             f"non-finite transmission or dL/dq for candidate {candidate.id!r} at {pose_id}",
         )
 
-    # By plan decision this reuses tol.step_abs_Nm and tol.step_rel (N·m tolerances) as the
-    # m/rad tolerance for R versus dL/dq.
+    # By plan decision this reuses the step-check tolerances (tol.step_abs_Nm, an N·m absolute
+    # tolerance, and tol.step_rel, dimensionless) as the tolerance for R versus dL/dq in m/rad.
     check = step_check(r, dl_dq, tol.step_abs_Nm, tol.step_rel)
     if check.outcome is Outcome.PASS:
         check = replace(
