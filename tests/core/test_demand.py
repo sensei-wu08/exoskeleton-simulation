@@ -8,6 +8,7 @@ import pytest
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import PointLoad, Scope, Tolerances
 from griplab.core.demand import Demand, compute_demand
+from griplab.core.kinematics import holding_torques, step_check
 from griplab.core.states import GripLabError, Outcome, Reason
 
 COORDS = ("MCP2_flex", "PIP_flex", "DIP_flex")
@@ -84,7 +85,8 @@ def test_zero_double_reverse_load_scaling(finger_at_zero, load, scope):
 
 
 def test_unknown_human_contribution_stays_unresolved(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, replace(scope, human_contribution_Nm={"PIP_flex": None}), Tolerances())
+    s = replace(scope, human_contribution_Nm={"PIP_flex": None})
+    d = compute_demand(finger_at_zero, load, s, Tolerances())
     assert d.assistance_Nm == (None,) and d.holding_Nm is not None
 
 
@@ -168,11 +170,59 @@ class _SkewedJacobian:
         return J * (1.0 + step * 1e3)
 
 
+class _StepTagged:
+    """Delegates to a real backend; records each step and scales J by (1 + 10 * step), so the
+    Jacobians from the two steps differ by ~5e-5 relative (inside the step-check allowance)."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.calls = []  # (step, returned J)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def point_jacobian(self, body, local, coordinates, step):
+        J = self._inner.point_jacobian(body, local, coordinates, step) * (1.0 + 10.0 * step)
+        self.calls.append((step, J))
+        return J
+
+
+def test_result_uses_fine_step_not_coarse(finger_at_zero, load, scope):
+    tol = Tolerances()
+    coarse, fine = tol.steps_rad
+    assert fine < coarse
+    b = _StepTagged(finger_at_zero)
+    d = compute_demand(b, load, scope, tol)
+    assert sorted(st for st, _ in b.calls) == sorted([coarse, fine])
+    J_fine = next(J for st, J in b.calls if st == fine)
+    J_coarse = next(J for st, J in b.calls if st == coarse)
+    assert not np.allclose(J_fine, J_coarse, rtol=1e-6, atol=0.0)  # the tags are distinguishable
+    assert np.array(d.jacobian_m_per_rad) == pytest.approx(J_fine, rel=1e-12, abs=1e-15)
+    assert not np.array(d.jacobian_m_per_rad) == pytest.approx(J_coarse, rel=1e-6, abs=1e-15)
+    force = np.array(d.force_ground_N)
+    expected = tuple(holding_torques(J_fine, force))
+    assert d.holding_Nm == pytest.approx(expected, rel=1e-12, abs=1e-15)
+    assert d.step_check.outcome is Outcome.PASS
+
+
 def test_step_check_failure_raises(finger_at_zero, load, scope):
     with pytest.raises(GripLabError) as e:
         compute_demand(_SkewedJacobian(finger_at_zero), load, scope, Tolerances())
     assert e.value.reason is Reason.STEP_CHECK_FAILED
     assert "allowed" in e.value.message
+    # The message carries the failing check's own value and threshold.
+    tol = Tolerances()
+    skewed = _SkewedJacobian(finger_at_zero)
+    force = finger_at_zero.vector_to_ground(load.force_frame, load.force_N)
+    coarse, fine = tol.steps_rad
+    tau = [
+        holding_torques(skewed.point_jacobian(load.body, load.point_local_m, COORDS, st), force)
+        for st in (fine, coarse)
+    ]
+    chk = step_check(tau[0], tau[1], tol.step_abs_Nm, tol.step_rel)
+    assert chk.outcome is Outcome.FAIL
+    assert f"{chk.value!r}" in e.value.message
+    assert f"{chk.threshold!r}" in e.value.message
 
 
 def test_step_check_failure_with_tight_tolerance(load, scope):
@@ -180,6 +230,12 @@ def test_step_check_failure_with_tight_tolerance(load, scope):
     tight = Tolerances(step_abs_Nm=0.0, step_rel=0.0)
     f = PlanarFinger(LENGTHS)
     f.set_pose({"MCP2_flex": 0.3, "PIP_flex": 0.5, "DIP_flex": 0.4})
+    # Premise: the torques from the two steps genuinely differ (non-zero difference).
+    force = f.vector_to_ground(load.force_frame, load.force_N)
+    coarse, fine = tight.steps_rad
+    tau_c = holding_torques(f.point_jacobian(load.body, load.point_local_m, COORDS, coarse), force)
+    tau_f = holding_torques(f.point_jacobian(load.body, load.point_local_m, COORDS, fine), force)
+    assert np.max(np.abs(tau_f - tau_c)) > 0.0
     with pytest.raises(GripLabError) as e:
         compute_demand(f, load, scope, tight)
     assert e.value.reason is Reason.STEP_CHECK_FAILED
@@ -195,7 +251,9 @@ def test_pose_unchanged_after_compute_demand(load, scope):
 
 def test_assumptions_copied_verbatim(finger_at_zero, load, scope):
     d = compute_demand(finger_at_zero, load, scope, Tolerances())
-    assert set(d.assumptions) == {"supports", "human_contribution_Nm", "assist_fraction", "exclusions"}
+    assert set(d.assumptions) == {
+        "supports", "human_contribution_Nm", "assist_fraction", "exclusions",
+    }
     assert d.assumptions["supports"] == "test support"
     assert d.assumptions["human_contribution_Nm"] == {"PIP_flex": 0.0}
     assert d.assumptions["assist_fraction"] == 1.0
