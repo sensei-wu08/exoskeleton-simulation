@@ -380,9 +380,21 @@ def test_dependent_demand_coordinate_reports_scope_path(load, scope):
     assert e.value.field == "scope.demand_coordinates"
 
 
+def test_misspelled_demand_coordinate_is_reported_even_without_load(finger_at_zero, scope):
+    s = replace(scope, demand_coordinates=("PIP_flx",), target_coordinates=("PIP_flx",))
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, None, s, Tolerances())
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "scope.demand_coordinates"
+
+
+def test_load_none_with_valid_scope_still_returns_unresolved_demand(finger_at_zero, scope):
+    assert compute_demand(finger_at_zero, None, scope, Tolerances()).reason is Reason.LOAD_UNKNOWN
+
+
 def test_load_on_ground_is_rejected_explicitly(finger_at_zero, load, scope):
     with pytest.raises(GripLabError) as e:
         compute_demand(finger_at_zero, replace(load, body="ground"), scope, Tolerances())
-    assert e.value.reason is Reason.BODY_NOT_FOUND
+    assert e.value.reason is Reason.INVALID_INPUT
     assert e.value.field == "load.body"
     assert "load.body must be a body, not 'ground'" in str(e.value)

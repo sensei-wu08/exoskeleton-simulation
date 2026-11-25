@@ -28,3 +28,12 @@ def to_m(value: float, unit: str) -> float:
     if unit == "mm":
         return value / 1000.0
     raise GripLabError(Reason.UNIT_UNKNOWN, f"unknown length unit {unit!r}; expected 'mm' or 'm'")
+
+
+def to_m_per_s(value: float, unit: str) -> float:
+    _require_finite(value, "speed")
+    if unit == "m/s":
+        return value
+    if unit == "mm/s":
+        return value / 1000.0
+    raise GripLabError(Reason.UNIT_UNKNOWN, f"unknown speed unit {unit!r}; expected 'mm/s' or 'm/s'")

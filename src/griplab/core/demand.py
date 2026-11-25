@@ -39,11 +39,11 @@ def _vec3(v) -> tuple[float, float, float]:
     return (_f(v[0]), _f(v[1]), _f(v[2]))
 
 
-def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad, coords: tuple[str, ...]) -> None:
+def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
     """Fail with the case-file path of the bad input, not the bad name (the backends only know the name)."""
     if load.body == "ground":
         raise GripLabError(
-            Reason.BODY_NOT_FOUND,
+            Reason.INVALID_INPUT,
             "load.body must be a body, not 'ground': a load applied to ground does nothing",
             "load.body",
         )
@@ -54,6 +54,10 @@ def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad, coords: t
         known = ("ground", *backend.body_names())
         err = unknown_name_error(Reason.BODY_NOT_FOUND, "force frame", load.force_frame, known)
         raise GripLabError(err.reason, err.message, "load.force_frame")
+
+
+def _validate_demand_coordinates(backend: KinematicsBackend, coords: tuple[str, ...]) -> None:
+    """Every demand coordinate must be a known, independent coordinate (checked with or without a load)."""
     independent = set(backend.independent_coordinates())
     for c in coords:
         if c in independent:
@@ -76,10 +80,11 @@ def compute_demand(
     """Holding torques and assistance target for ``load`` at the backend's current pose.
 
     Inputs are checked first, and each error carries the input path as its ``field``:
-    ``load.body`` must be a body of the model (``"ground"`` is rejected on purpose: a load
-    applied to ground produces no torque, so it is almost certainly an input mistake),
-    ``load.force_frame`` is ``"ground"`` or a body, and ``scope.demand_coordinates`` must be
-    independent coordinates. ``load=None`` returns an unresolved demand (LOAD_UNKNOWN).
+    ``scope.demand_coordinates`` must be independent coordinates (checked even when
+    ``load`` is None), ``load.body`` must be a body of the model (``"ground"`` is rejected
+    with INVALID_INPUT on purpose: a load applied to ground produces no torque, so it is
+    almost certainly an input mistake), and ``load.force_frame`` is ``"ground"`` or a body.
+    ``load=None`` with valid scope returns an unresolved demand (LOAD_UNKNOWN).
     """
     assumptions = {
         "supports": scope.supports,
@@ -98,6 +103,7 @@ def compute_demand(
             "scope.target_coordinates",
         )
 
+    _validate_demand_coordinates(backend, coords)
     if load is None:
         return Demand(
             force_frame=None,
@@ -113,7 +119,7 @@ def compute_demand(
             assumptions=assumptions,
         )
 
-    _validate_load_inputs(backend, load, coords)
+    _validate_load_inputs(backend, load)
     force = np.asarray(backend.vector_to_ground(load.force_frame, load.force_N), dtype=np.float64)
     point = np.asarray(backend.point_in_ground(load.body, load.point_local_m), dtype=np.float64)
     coarse_step, fine_step = tol.steps_rad

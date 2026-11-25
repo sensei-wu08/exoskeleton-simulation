@@ -13,7 +13,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
-from griplab.core.units import to_m, to_rad
+from griplab.core.units import to_m, to_m_per_s, to_rad
 
 
 def test_deg_to_rad_and_mm_to_m():
@@ -85,9 +85,25 @@ def test_griplab_error_round_trips_through_pickle():
 
 
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
-@pytest.mark.parametrize("fn,unit", [(to_rad, "deg"), (to_rad, "rad"), (to_m, "mm"), (to_m, "m")])
+@pytest.mark.parametrize(
+    "fn,unit",
+    [(to_rad, "deg"), (to_rad, "rad"), (to_m, "mm"), (to_m, "m"), (to_m_per_s, "mm/s"), (to_m_per_s, "m/s")],
+)
 def test_non_finite_values_rejected(fn, unit, bad):
     with pytest.raises(GripLabError) as e:
         fn(bad, unit)
     assert e.value.reason is Reason.NON_FINITE
     assert str(bad) in str(e.value)
+
+
+def test_to_m_per_s_converts_like_to_m():
+    assert to_m_per_s(0.02, "m/s") == 0.02
+    assert to_m_per_s(9, "mm/s") == 0.009  # exactly; 9 * 1e-3 would give 0.009000000000000001
+    assert to_m_per_s(12.5, "mm/s") == to_m(12.5, "mm")
+
+
+@pytest.mark.parametrize("unit", ["km/h", "mm", "", "M/S", None])
+def test_to_m_per_s_unknown_unit(unit):
+    with pytest.raises(GripLabError) as e:
+        to_m_per_s(1.0, unit)
+    assert e.value.reason is Reason.UNIT_UNKNOWN

@@ -499,6 +499,17 @@ def test_hardware_speed_mm_per_s_is_converted_once():
     assert case.raw["hardware"]["speed"] == 10 and case.raw["hardware"]["speed_unit"] == "mm/s"
 
 
+def test_hardware_speed_nine_mm_per_s_is_exactly_0_009():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=9, speed_unit="mm/s"))
+    assert parse_case(d).hardware.speed_m_per_s == 0.009
+
+
+@pytest.mark.parametrize("bad_unit", [5, ["mm/s"], "km/h"])
+def test_hardware_speed_bad_unit_is_unit_unknown_with_field(bad_unit):
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=10, speed_unit=bad_unit))
+    expect(d, Reason.UNIT_UNKNOWN, "hardware.speed_unit")
+
+
 def test_hardware_speed_without_unit_rejected():
     d = edited(analytic(), lambda d: d["hardware"].update(speed=10))
     expect(d, Reason.MISSING_FIELD, "hardware.speed_unit")
@@ -546,6 +557,15 @@ def test_malformed_sha256_rejected(key, bad):
 
 
 @pytest.mark.parametrize("key", ["sha256", "reference_sha256"])
+def test_sha256_whitespace_policy_matches_environment_normaliser(key):
+    from griplab.osim.environment import normalise_sha256
+
+    padded = " \t" + _SHA.upper() + "\n "
+    d = edited(first(), lambda d: d["model"].update({key: padded}))
+    assert getattr(parse_case(d).model, key) == normalise_sha256(padded) == _SHA
+
+
+@pytest.mark.parametrize("key", ["sha256", "reference_sha256"])
 def test_sha256_is_lowercased_and_null_allowed(key):
     d = edited(first(), lambda d: d["model"].update({key: _SHA.upper()}))
     assert getattr(parse_case(d).model, key) == _SHA
@@ -566,6 +586,7 @@ def test_huge_int_tolerance_in_case_file_is_a_clean_error():
     with pytest.raises(GripLabError) as e:
         parse_case(d)
     assert e.value.field == "tolerances.residual_Nm"
+    assert e.value.reason == Reason.NON_FINITE
 
 
 def test_huge_int_in_steps_is_a_clean_error():

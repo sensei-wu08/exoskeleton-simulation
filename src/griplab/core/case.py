@@ -11,13 +11,13 @@ from __future__ import annotations
 import copy
 import json
 import math
-import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from griplab.core.hashing import normalise_sha256
 from griplab.core.states import GripLabError, Reason, Source
-from griplab.core.units import to_m, to_rad
+from griplab.core.units import to_m, to_m_per_s, to_rad
 
 Vec3 = tuple[float, float, float]
 
@@ -25,8 +25,6 @@ SCHEMA = "griplab-case/0.1"
 _DIRECTIONS = ("push", "pull", "both")
 _SOLVERS = ("single", "coupled")
 _LENGTH_EPS = 1e-12
-_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
-_SPEED_UNITS = {"m/s": 1.0, "mm/s": 1e-3}
 
 
 # ------------------------------------------------------------------ dataclasses
@@ -299,11 +297,12 @@ def _parse_model(raw: Any, base_dir: Path | None) -> ModelRef:
         if v is not None:
             if not isinstance(v, str):
                 raise _fail(Reason.INVALID_INPUT, "expected a string or null", f"model.{key}")
-            if not _SHA256_RE.fullmatch(v):
+            try:
+                v = normalise_sha256(v)
+            except ValueError:
                 raise _fail(
                     Reason.INVALID_INPUT, "expected 64 hexadecimal characters or null", f"model.{key}"
-                )
-            v = v.lower()
+                ) from None
         digests[key] = v
     if not isinstance(m["allow_hash_mismatch"], bool):
         raise _fail(Reason.INVALID_INPUT, "expected true or false", "model.allow_hash_mismatch")
@@ -499,14 +498,10 @@ def _parse_hardware(raw: Any) -> Hardware | None:
         raise _fail(
             Reason.MISSING_FIELD, "speed needs a speed_unit ('m/s' or 'mm/s')", "hardware.speed_unit"
         )
-    if unit is not None and (not isinstance(unit, str) or unit not in _SPEED_UNITS):
-        raise _fail(
-            Reason.UNIT_UNKNOWN,
-            f"unknown speed unit {unit!r}; expected one of {list(_SPEED_UNITS)}",
-            "hardware.speed_unit",
-        )
+    if unit is not None:
+        _check_unit(to_m_per_s, unit, "hardware.speed_unit")
     if speed is not None:
-        speed = speed * _SPEED_UNITS[unit]
+        speed = _convert(to_m_per_s, speed, unit, "hardware.speed")
     lengths = {}
     for key in ("min_length", "max_length", "stroke"):
         v = value(key)

@@ -24,14 +24,18 @@ CONFTEST = Path(__file__).with_name("conftest.py")
 PYTEST_INI = "[pytest]\nmarkers =\n    opensim: needs opensim\n"
 
 # Variables the outer pytest run may carry that must not reach a throwaway child run: the model
-# path (each scenario sets it explicitly) and pytest's own settings (PYTEST_ADDOPTS etc.).
-_CHILD_ENV_DROP = ("GRIPLAB_MODEL", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_CURRENT_TEST",
-                   "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTEST_DEBUG")
+# path (each scenario sets it explicitly), every PYTEST_* setting, and colour forcing, which
+# changes how pytest formats the summary line the tests parse.
+_CHILD_ENV_DROP = ("GRIPLAB_MODEL", "PY_COLORS", "FORCE_COLOR")
+
+
+def _dropped_from_child(key):
+    return key in _CHILD_ENV_DROP or key.startswith("PYTEST_")
 
 
 def _child_env(**overrides):
     """The parent environment minus anything that would change the child pytest run."""
-    env = {k: v for k, v in os.environ.items() if k not in _CHILD_ENV_DROP}
+    env = {k: v for k, v in os.environ.items() if not _dropped_from_child(k)}
     env["PYTHONIOENCODING"] = "utf-8"  # the parent decodes the child's output as UTF-8
     env.update(overrides)
     return env
@@ -228,6 +232,20 @@ def test_child_runs_ignore_parent_pytest_env(tmp_path, monkeypatch, runner):
     """A PYTEST_ADDOPTS/PYTEST_PLUGINS set for the outer run must not leak into the throwaway run."""
     monkeypatch.setenv("PYTEST_ADDOPTS", "--definitely-not-a-pytest-option")
     monkeypatch.setenv("PYTEST_PLUGINS", "definitely_not_a_plugin_module")
+    monkeypatch.setenv("PYTEST_FOO", "bogus")  # not in any fixed list: dropped by the PYTEST_ prefix
+    monkeypatch.setenv("PY_COLORS", "1")
+    monkeypatch.setenv("FORCE_COLOR", "1")
     r = runner(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "skipped" in _summary(r), r.stdout + r.stderr
+    assert "\x1b[" not in r.stdout, "PY_COLORS/FORCE_COLOR leaked into the child run"
+
+
+def test_child_env_drops_every_pytest_variable_and_colour_forcing(monkeypatch):
+    for key in ("PYTEST_FOO", "PYTEST_THEME", "PY_COLORS", "FORCE_COLOR", "GRIPLAB_MODEL"):
+        monkeypatch.setenv(key, "1")
+    monkeypatch.setenv("UNRELATED_VAR", "kept")
+    env = _child_env()
+    assert not [k for k in env if k.startswith("PYTEST_")]
+    assert "PY_COLORS" not in env and "FORCE_COLOR" not in env and "GRIPLAB_MODEL" not in env
+    assert env["UNRELATED_VAR"] == "kept"

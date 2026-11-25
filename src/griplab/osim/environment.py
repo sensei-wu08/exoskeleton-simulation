@@ -10,6 +10,8 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from griplab.core.hashing import normalise_sha256  # noqa: F401  (re-exported for existing imports)
+
 EXPECTED_OPENSIM_VERSION = "4.6"
 
 _CHUNK = 1 << 20
@@ -23,16 +25,6 @@ def sha256_of_file(path: Path) -> str:
         while chunk := handle.read(_CHUNK):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def normalise_sha256(value: str | None) -> str | None:
-    """Lower-case a 64-character hex SHA-256; None stays None; anything else raises ValueError."""
-    if value is None:
-        return None
-    text = str(value).strip().lower()
-    if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
-        raise ValueError(f"expected a 64-character hexadecimal SHA-256, got {value!r}")
-    return text
 
 
 def hash_status(actual: str, expected: str | None) -> str:
