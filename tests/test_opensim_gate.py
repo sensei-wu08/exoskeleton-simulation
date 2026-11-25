@@ -120,3 +120,47 @@ def test_unmarked_model_path_user_fails_not_errors_under_require_opensim(tmp_pat
     assert r.returncode != 0
     assert "1 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
     assert "error" not in r.stdout.strip().splitlines()[-1], r.stdout
+
+
+# --- the "opensim missing" path, forced with a stub even when opensim is installed -------------
+
+STUB = 'raise ImportError("opensim stub: import deliberately fails in this throwaway run")\n'
+
+
+def _run_with_stub(tmp_path, *args):
+    """Run the DUMMY tests in a child pytest where `import opensim` raises ImportError.
+
+    The stub lives in its own directory that comes first on the child's PYTHONPATH. That
+    entry is searched before site-packages, so it shadows the real opensim wherever the
+    child's cwd is, instead of relying on the cwd being on sys.path.
+    """
+    stub_dir = tmp_path / "stub"
+    stub_dir.mkdir()
+    (stub_dir / "opensim.py").write_text(STUB)
+    work = tmp_path / "work"
+    work.mkdir()
+    shutil.copy(CONFTEST, work / "conftest.py")
+    (work / "pytest.ini").write_text(PYTEST_INI)
+    (work / "test_dummy.py").write_text(DUMMY)
+    env = {k: v for k, v in os.environ.items() if k not in ("GRIPLAB_MODEL", "PYTHONPATH")}
+    env["PYTHONPATH"] = str(stub_dir)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
+        cwd=work, env=env, capture_output=True, text=True,
+    )
+
+
+def test_stubbed_opensim_import_failure_skips_without_flag(tmp_path):
+    r = _run_with_stub(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "2 skipped" in r.stdout and "1 passed" in r.stdout, r.stdout
+    assert "opensim is not importable" in r.stdout, r.stdout
+    assert "opensim stub" in r.stdout, r.stdout  # the ImportError text reaches the skip reason
+
+
+def test_stubbed_opensim_import_failure_fails_under_require_opensim(tmp_path):
+    r = _run_with_stub(tmp_path, "--require-opensim")
+    assert r.returncode != 0
+    last = r.stdout.strip().splitlines()[-1]
+    assert "2 failed" in last and "1 passed" in last and "error" not in last, r.stdout
+    assert "opensim is not importable" in r.stdout, r.stdout
