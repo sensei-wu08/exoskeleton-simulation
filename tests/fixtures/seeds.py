@@ -1,12 +1,16 @@
 """Shared test seeds. Numbers live in case files; this module only reads or names them.
 
-Tasks 15 and 19 add the real-model dorsal seeds (PIP_DORSAL, DIP_DORSAL, MCP_DORSAL and the
-`seed_candidate` alias), built from cases/first_case_pip_synthetic.json and
-cases/first_case_coupled_synthetic.json once those files exist.
+The real-model dorsal seeds (PIP_DORSAL, DIP_DORSAL, MCP_DORSAL and the `seed_candidate`
+alias) are built here from the plan's Global Constraints numbers (metres, dorsal = local -x
+on this model, probed 25 Nov, all synthetic_fixture placeholders) because their case files do
+not exist yet. Tasks 15 and 19 will move these numbers unchanged into
+cases/first_case_pip_synthetic.json and cases/first_case_coupled_synthetic.json and switch
+the seeds to read them.
 """
 from pathlib import Path
 
-from griplab.core.case import Hardware, load_case
+from griplab.core.case import Attachment, Candidate, Hardware, load_case
+from griplab.core.states import Source
 
 _FIXTURES = Path(__file__).resolve().parent
 
@@ -26,3 +30,21 @@ SYN = Hardware(
 
 # The analytic fixture's only candidate ("planar-1").
 PLANAR_1 = load_case(_FIXTURES / "analytic_case.json").candidates[0]
+
+
+def _seed(cid, a_body, a_pt, b_body, b_pt) -> Candidate:
+    return Candidate(
+        id=cid,
+        a=Attachment(a_body, a_pt),
+        b=Attachment(b_body, b_pt),
+        allowed_direction="both",
+        source=Source.SYNTHETIC_FIXTURE,
+    )
+
+
+# Placeholder dorsal mounts on the real Wrist_Model (plan Global Constraints).
+PIP_DORSAL = _seed("pip-dorsal", "Iphalanx1", (-0.0095, -0.030, 0.008), "Iphalanx2", (-0.010, -0.012, 0.0))
+DIP_DORSAL = _seed("dip-dorsal", "Iphalanx2", (-0.008, -0.018, 0.004), "Iphalanx3", (-0.006, -0.008, 0.0))
+MCP_DORSAL = _seed("mcp-dorsal", "metacarpal2", (-0.014, -0.050, 0.045), "Iphalanx1", (-0.010, -0.015, 0.008))
+
+seed_candidate = PIP_DORSAL
