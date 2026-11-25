@@ -13,7 +13,8 @@
   - the audit reports `dynamics` as `unassessed` when a mass or inertia is unknown (never `supported`);
   - errors from `compute_demand` name the input path (`load.body`, `load.force_frame`, `scope.demand_coordinates`); `load.body: "ground"` is rejected (a load on ground does nothing).
 - Gate tests: the one-off failure seen during Task 8 did not reproduce in 40+ runs; the best explanation is the expected TDD red run. A real weakness was fixed: the throwaway pytest runs inherited the outer run's `PYTEST_ADDOPTS`/`PYTEST_PLUGINS`, which would break every gate test.
-- Tests: 518 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- A second review of those fixes found only minors, now fixed: speed converts via `units.to_m_per_s` (9 mm/s is exactly 0.009 m/s); a misspelled demand coordinate is reported even with no load; one SHA-256 rule (strip, lower-case, 64 hex) in `core/hashing.py`; a load on `ground` is `INVALID_INPUT`; gate child runs drop every `PYTEST_*` variable.
+- Tests: 539 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
 - Last commit: see `git log --oneline -1`.
 - Next: S3 = Tasks 10-11 (report bundle, CLI), then CP2 and tag `cp-2`.
 - Decisions made in S2 (change if you disagree):
