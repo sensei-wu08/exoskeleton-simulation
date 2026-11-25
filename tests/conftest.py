@@ -133,6 +133,27 @@ def backend(_backend_session):
 
 
 @pytest.fixture
+def fresh_backend(lm):
+    """A new OpenSimBackend on a private copy of the model, for order-independent comparisons.
+
+    OpenSim results are bit-exact for the same call sequence on a fresh model but can differ
+    by ~3e-11 N·m depending on earlier calls, so tests comparing against a reference must not
+    use the shared `backend`. Like `lm`, it is None under --require-opensim when unavailable.
+    """
+    if lm is None:
+        return None
+    import dataclasses
+
+    import opensim as osim
+
+    from griplab.osim.backend import OpenSimBackend
+
+    model = osim.Model(lm.model)
+    state = model.initSystem()
+    return OpenSimBackend(dataclasses.replace(lm, model=model, state=state))
+
+
+@pytest.fixture
 def first_case():
     from griplab.core.case import load_case
 
