@@ -6,8 +6,16 @@
   - 11: `pipeline.py` (preflight of every name before any pose; per-pose errors kept; every pose failing = failed run) and `cli.py` (`griplab smoke | audit | run`; exit codes 0/1/2/3/4/5; `PARTIAL: n of m poses failed`). Also `docs/deployment-scope.md`.
 - **M0 done:** `griplab run cases/first_case_load_only.json` on the local model gives holding torques 0.0739 / 0.0542 / 0.0230 N·m (MCP / PIP / DIP). These are bit-identical to the preserved reference (difference 0.0), labelled `computed`, model hash `match`.
 - CP2 (fresh reviewer, most capable model, spec + plan + `cp-1..HEAD` only): passed. All four CP2 criteria were checked by running, not just reading. One Important finding is fixed: a reference mismatch was visible only inside `report.json`. Now it gets a CSV row, a summary line, and a first line `REFERENCE MISMATCH: ...`. Minors fixed: the declared `model.reference_sha256` must equal the original model hash in `reference/first-case/wrist-model-manifest.json` (otherwise exit 2), and a run with no load no longer says "computed".
-- Tests: 696 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
-- Last commit: see `git log --oneline -1`; tag `cp-2`.
+- After CP2, a second independent review of S3 led to these fixes:
+  - **The summary never says "computed" for synthetic or reference data.** An analytic run now prints `OK: 1 pose(s) run [synthetic_fixture]`.
+  - A reference mismatch no longer prints "OK". The line reads `COMPLETED WITH REFERENCE MISMATCH: ...` instead. The exit code is still 0 and needs Michael's decision.
+  - A run folder created by another process at the last moment gives exit 2, not 1.
+  - The FAILED line counts every pose in the case and logs the poses that were not run.
+  - `smoke`/`audit` refuse to write inside `reference/`.
+  - The `reference_regression` row is labelled with the run's source.
+  - The log says why a declared reference was not compared.
+- Tests: 717 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: see `git log --oneline -1`. Tag `cp-2` is at `20be0ac`. The review fixes above come after the tag.
 - Next: S4 = Tasks 12-14 (geometry/leverage, force solver, limit checks; pure maths).
 - Decisions for Michael (change if you disagree):
   - **A reference mismatch still exits 0.** The plan defines no exit code for it. It is now impossible to miss in the output. Should it exit non-zero (for example 1)?
