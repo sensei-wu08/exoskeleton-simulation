@@ -42,28 +42,51 @@ def _finite(x: float, name: str) -> float:
     return x + 0.0  # -0.0 becomes 0.0
 
 
-def check_force_limit(force_N: float | None, hw: Hardware | None) -> Check:
+def _rating(hw: Hardware | None, attr: str) -> float | None:
+    """A hardware limit as a finite non-negative float, or None when unknown.
+
+    A negative or non-finite limit can only come from a Hardware built without the parser
+    (which rejects them), so it is an input error, not an unknown.
+    """
+    value = None if hw is None else getattr(hw, attr)
+    if value is None:
+        return None
+    value = _finite(value, attr)
+    if value < 0:
+        raise GripLabError(Reason.INVALID_INPUT, f"{attr} must be >= 0, got {value!r}", attr)
+    return value
+
+
+def check_force_limit(
+    force_N: float | None,
+    hw: Hardware | None,
+    *,
+    unknown_reason: Reason = Reason.ASSISTANCE_UNRESOLVED,
+) -> Check:
     """Compare the required axial force with the push or pull rating (positive = push).
 
     Push compares `f` with `max_push_N`; pull compares `|f|` with `max_pull_N`. A zero force
     passes whatever the ratings are, because no rating can be exceeded by no force.
+
+    `unknown_reason` is the reason recorded when the force itself is unknown (the upstream
+    cause); an unknown rating always gives LIMIT_UNKNOWN.
     """
     name, unit = "force_limit", "N"
+    push_limit = _rating(hw, "max_push_N")
+    pull_limit = _rating(hw, "max_pull_N")
     if force_N is None:
-        return Check(name, Outcome.UNASSESSED, None, None, unit, None, "required force unknown")
+        return Check(
+            name, Outcome.UNASSESSED, None, None, unit, unknown_reason, "required force unknown"
+        )
     f = _finite(force_N, "force_N")
     if f == 0.0:
         return Check(name, Outcome.PASS, 0.0, None, unit, None, "no force required")
-    kind, limit = ("push", None if hw is None else hw.max_push_N) if f > 0 else (
-        "pull",
-        None if hw is None else hw.max_pull_N,
-    )
+    kind, limit = ("push", push_limit) if f > 0 else ("pull", pull_limit)
     if limit is None:
         return Check(
             name, Outcome.UNASSESSED, f, None, unit, Reason.LIMIT_UNKNOWN,
             f"{kind} rating unknown",
         )
-    limit = _finite(limit, f"max_{kind}_N")
     if abs(f) <= limit:
         return Check(
             name, Outcome.PASS, f, limit, unit, None,
@@ -75,18 +98,24 @@ def check_force_limit(force_N: float | None, hw: Hardware | None) -> Check:
     )
 
 
-def check_length_range(length_m: float | None, hw: Hardware | None) -> Check:
+def check_length_range(
+    length_m: float | None,
+    hw: Hardware | None,
+    *,
+    unknown_reason: Reason = Reason.MISSING_FIELD,
+) -> Check:
     """Check the actuator length against `min_length_m <= L <= max_length_m`.
 
     With one bound known, a value that violates it FAILS; otherwise the unknown bound could
-    still be violated, so the result is UNASSESSED with LIMIT_UNKNOWN.
+    still be violated, so the result is UNASSESSED with LIMIT_UNKNOWN. An unknown length is
+    UNASSESSED with `unknown_reason`.
     """
     name, unit = "length_range", "m"
+    lo = _rating(hw, "min_length_m")
+    hi = _rating(hw, "max_length_m")
     if length_m is None:
-        return Check(name, Outcome.UNASSESSED, None, None, unit, None, "length unknown")
+        return Check(name, Outcome.UNASSESSED, None, None, unit, unknown_reason, "length unknown")
     L = _finite(length_m, "length_m")
-    lo = None if hw is None or hw.min_length_m is None else _finite(hw.min_length_m, "min_length_m")
-    hi = None if hw is None or hw.max_length_m is None else _finite(hw.max_length_m, "max_length_m")
     if lo is not None and L < lo:
         return Check(
             name, Outcome.FAIL, L, lo, unit, Reason.LENGTH_OUT_OF_RANGE,
@@ -113,19 +142,26 @@ def check_length_range(length_m: float | None, hw: Hardware | None) -> Check:
     )
 
 
-def check_stroke(lengths_m: Sequence[float | None], hw: Hardware | None) -> Check:
+def check_stroke(
+    lengths_m: Sequence[float | None],
+    hw: Hardware | None,
+    *,
+    unknown_reason: Reason = Reason.MISSING_FIELD,
+) -> Check:
     """Check `max(L) - min(L)` over the poses against the stroke rating.
 
-    An unknown length is never dropped: the check is UNASSESSED and names the pose index.
+    An unknown length is never dropped: the check is UNASSESSED with `unknown_reason` and names
+    the pose index.
     Fewer than two lengths is NOT_APPLICABLE (SINGLE_POSE).
     """
     name, unit = "stroke", "m"
+    limit = _rating(hw, "stroke_m")
     lengths = list(lengths_m)
     unknown = [i for i, x in enumerate(lengths) if x is None]
     if unknown:
         which = ", ".join(str(i) for i in unknown)
         return Check(
-            name, Outcome.UNASSESSED, None, None, unit, None,
+            name, Outcome.UNASSESSED, None, None, unit, unknown_reason,
             f"length unknown at pose index {which}; stroke cannot be assessed",
         )
     vals = [_finite(x, f"lengths_m[{i}]") for i, x in enumerate(lengths)]
@@ -135,7 +171,6 @@ def check_stroke(lengths_m: Sequence[float | None], hw: Hardware | None) -> Chec
             "stroke needs at least two poses",
         )
     span = max(vals) - min(vals)
-    limit = None if hw is None or hw.stroke_m is None else _finite(hw.stroke_m, "stroke_m")
     if limit is None:
         return Check(
             name, Outcome.UNASSESSED, span, None, unit, Reason.LIMIT_UNKNOWN,
@@ -152,15 +187,25 @@ def check_stroke(lengths_m: Sequence[float | None], hw: Hardware | None) -> Chec
     )
 
 
-def check_residual(coordinate: str, residual_Nm: float | None, tol_Nm: float) -> Check:
-    """`|residual| <= tol` passes; a larger residual fails (the assistance is not delivered)."""
+def check_residual(
+    coordinate: str,
+    residual_Nm: float | None,
+    tol_Nm: float,
+    *,
+    unknown_reason: Reason = Reason.ASSISTANCE_UNRESOLVED,
+) -> Check:
+    """`|residual| <= tol` passes; a larger residual fails (the assistance is not delivered).
+
+    An unknown residual is UNASSESSED with `unknown_reason`.
+    """
     name, unit = f"residual:{coordinate}", "N·m"
     tol = _finite(tol_Nm, "tol_Nm")
     if tol < 0:
         raise GripLabError(Reason.INVALID_INPUT, f"tol_Nm must be >= 0, got {tol!r}", "tol_Nm")
     if residual_Nm is None:
         return Check(
-            name, Outcome.UNASSESSED, None, tol, unit, None, f"residual at {coordinate} unknown"
+            name, Outcome.UNASSESSED, None, tol, unit, unknown_reason,
+            f"residual at {coordinate} unknown",
         )
     r = _finite(residual_Nm, "residual_Nm")
     if abs(r) <= tol:
@@ -212,8 +257,8 @@ def overall_feasibility(checks: Sequence[Check]) -> tuple[Feasibility, tuple[Rea
 
     Any FAIL gives INFEASIBLE with the fail reasons; else any UNASSESSED gives UNASSESSED with
     those reasons; else FEASIBLE. Reasons are de-duplicated in first-seen order. With nothing
-    modelled to judge there is no evidence of feasibility: no checks gives UNASSESSED, and only
-    NOT_APPLICABLE checks gives NOT_APPLICABLE.
+    modelled to judge there is no evidence of feasibility: no checks gives UNASSESSED with
+    NOT_MODELLED, and only NOT_APPLICABLE checks gives NOT_APPLICABLE.
     """
     modelled = [c for c in checks if c.name not in UNMODELLED]
 
@@ -229,7 +274,7 @@ def overall_feasibility(checks: Sequence[Check]) -> tuple[Feasibility, tuple[Rea
     if any(c.outcome is Outcome.UNASSESSED for c in modelled):
         return Feasibility.UNASSESSED, reasons(Outcome.UNASSESSED)
     if not modelled:
-        return Feasibility.UNASSESSED, ()
+        return Feasibility.UNASSESSED, (Reason.NOT_MODELLED,)
     if all(c.outcome is Outcome.NOT_APPLICABLE for c in modelled):
         return Feasibility.NOT_APPLICABLE, ()
     return Feasibility.FEASIBLE, ()

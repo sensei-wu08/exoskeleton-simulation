@@ -12,8 +12,8 @@ from griplab.core.feasibility import (
     overall_feasibility,
     unmodelled_checks,
 )
-from griplab.core.solver1d import solve_single_joint
 from griplab.core.case import Tolerances
+from griplab.core.solver1d import solve_single_joint
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 from tests.fixtures.seeds import SYN
 
@@ -155,9 +155,9 @@ def test_length_range_above_max_fails_with_max_threshold():
     assert c.threshold == 0.070
 
 
-def test_length_range_none_value_is_unassessed_without_reason():
+def test_length_range_none_value_is_unassessed_with_missing_field():
     c = check_length_range(None, SYN)
-    assert c.outcome is Outcome.UNASSESSED and c.reason is None
+    assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.MISSING_FIELD
     assert c.value is None and c.message == "length unknown" and c.unit == "m"
 
 
@@ -364,7 +364,10 @@ def test_overall_unassessed_without_fail_carries_reasons():
 
 def test_overall_feasible_has_no_reasons_and_ignores_not_applicable():
     f, r = overall_feasibility(
-        [Check("a", Outcome.PASS), Check("stroke", Outcome.NOT_APPLICABLE, reason=Reason.SINGLE_POSE)]
+        [
+            Check("a", Outcome.PASS),
+            Check("stroke", Outcome.NOT_APPLICABLE, reason=Reason.SINGLE_POSE),
+        ]
     )
     assert f is Feasibility.FEASIBLE and r == ()
 
@@ -378,13 +381,15 @@ def test_overall_ignores_unmodelled_names_even_if_they_fail():
 
 def test_overall_with_no_modelled_check_is_not_feasible():
     f, r = overall_feasibility(unmodelled_checks())
-    assert f is Feasibility.UNASSESSED and r == ()
+    assert f is Feasibility.UNASSESSED and r == (Reason.NOT_MODELLED,)
     f, r = overall_feasibility([])
-    assert f is Feasibility.UNASSESSED
+    assert f is Feasibility.UNASSESSED and r == (Reason.NOT_MODELLED,)
 
 
 def test_overall_all_not_applicable_is_not_applicable():
-    f, _ = overall_feasibility([Check("stroke", Outcome.NOT_APPLICABLE, reason=Reason.SINGLE_POSE)])
+    f, _ = overall_feasibility(
+        [Check("stroke", Outcome.NOT_APPLICABLE, reason=Reason.SINGLE_POSE)]
+    )
     assert f is Feasibility.NOT_APPLICABLE
 
 
@@ -393,3 +398,68 @@ def test_overall_unknown_never_becomes_feasible_end_to_end():
     checks = [check_force_limit(1.0, hw), check_length_range(0.04, hw), check_stroke([0.03], hw)]
     f, r = overall_feasibility(checks)
     assert f is Feasibility.UNASSESSED and Reason.LIMIT_UNKNOWN in r
+
+
+# ---- every unknown carries a reason (fix round 1) ----------------------------------------
+
+
+def test_unknown_value_defaults_carry_a_reason():
+    assert check_force_limit(None, SYN).reason is Reason.ASSISTANCE_UNRESOLVED
+    assert check_residual("PIP_flex", None, 1e-6).reason is Reason.ASSISTANCE_UNRESOLVED
+    assert check_length_range(None, SYN).reason is Reason.MISSING_FIELD
+    assert check_stroke([0.03, None], SYN).reason is Reason.MISSING_FIELD
+
+
+def test_unknown_value_uses_the_caller_reason():
+    assert check_force_limit(None, SYN, unknown_reason=Reason.ZERO_LEVERAGE).reason is (
+        Reason.ZERO_LEVERAGE
+    )
+    c = check_residual("PIP_flex", None, 1e-6, unknown_reason=Reason.LOAD_UNKNOWN)
+    assert c.reason is Reason.LOAD_UNKNOWN
+    assert check_length_range(None, SYN, unknown_reason=Reason.LOAD_UNKNOWN).reason is (
+        Reason.LOAD_UNKNOWN
+    )
+    c = check_stroke([0.03, None], SYN, unknown_reason=Reason.LOAD_UNKNOWN)
+    assert c.reason is Reason.LOAD_UNKNOWN
+
+
+def test_unknown_reason_is_keyword_only():
+    with pytest.raises(TypeError):
+        check_force_limit(None, SYN, Reason.LOAD_UNKNOWN)  # type: ignore[misc]
+
+
+def test_caller_reason_reaches_overall_feasibility():
+    checks = [
+        check_force_limit(None, SYN, unknown_reason=Reason.LOAD_UNKNOWN),
+        check_length_range(None, SYN, unknown_reason=Reason.COINCIDENT_ENDPOINTS),
+    ]
+    f, r = overall_feasibility(checks)
+    assert f is Feasibility.UNASSESSED
+    assert r == (Reason.LOAD_UNKNOWN, Reason.COINCIDENT_ENDPOINTS)
+
+
+def test_unknown_limit_keeps_limit_unknown_even_with_caller_reason():
+    c = check_force_limit(1.0, None, unknown_reason=Reason.LOAD_UNKNOWN)
+    assert c.reason is Reason.LIMIT_UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("field", "call"),
+    [
+        ("max_push_N", lambda hw: check_force_limit(1.0, hw)),
+        ("max_pull_N", lambda hw: check_force_limit(-1.0, hw)),
+        ("min_length_m", lambda hw: check_length_range(0.04, hw)),
+        ("max_length_m", lambda hw: check_length_range(0.04, hw)),
+        ("stroke_m", lambda hw: check_stroke([0.03, 0.04], hw)),
+    ],
+)
+def test_negative_hardware_value_is_invalid_input(field, call):
+    with pytest.raises(GripLabError) as e:
+        call(replace(SYN, **{field: -0.001}))
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == field
+
+
+def test_negative_hardware_value_is_rejected_even_when_value_unknown():
+    with pytest.raises(GripLabError) as e:
+        check_force_limit(None, replace(SYN, max_pull_N=-1.0))
+    assert e.value.field == "max_pull_N"
