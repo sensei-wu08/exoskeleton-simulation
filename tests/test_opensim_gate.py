@@ -1,0 +1,71 @@
+"""The conftest skip / --require-opensim rule, exercised in a throwaway pytest run."""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CONFTEST = Path(__file__).with_name("conftest.py")
+
+DUMMY = """
+import pytest
+
+@pytest.mark.opensim
+def test_needs_opensim():
+    assert False, "must never run in these scenarios"
+
+@pytest.mark.opensim
+def test_needs_model(model_path):
+    assert False, "must never run in these scenarios"
+
+def test_plain():
+    pass
+"""
+
+
+def _run(tmp_path, *args, model=None):
+    shutil.copy(CONFTEST, tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    opensim: needs opensim\n")
+    (tmp_path / "test_dummy.py").write_text(DUMMY)
+    env = {k: v for k, v in os.environ.items() if k != "GRIPLAB_MODEL"}
+    if model is not None:
+        env["GRIPLAB_MODEL"] = str(model)
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+
+
+def test_opensim_tests_skip_when_model_unset(tmp_path):
+    r = _run(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "2 skipped" in r.stdout and "1 passed" in r.stdout, r.stdout
+    assert "GRIPLAB_MODEL" in r.stdout
+
+
+def test_opensim_tests_skip_when_model_file_missing(tmp_path):
+    r = _run(tmp_path, model=tmp_path / "nope.osim")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "2 skipped" in r.stdout, r.stdout
+
+
+def test_require_opensim_turns_skips_into_failures(tmp_path):
+    r = _run(tmp_path, "--require-opensim")
+    assert r.returncode != 0
+    assert "2 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
+
+
+def test_marked_tests_run_when_opensim_and_model_present(tmp_path):
+    model = tmp_path / "fake.osim"
+    model.write_text("<x/>")
+    shutil.copy(CONFTEST, tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    opensim: needs opensim\n")
+    (tmp_path / "test_ok.py").write_text(
+        "import pytest\n\n@pytest.mark.opensim\ndef test_runs(model_path):\n    assert model_path.name == 'fake.osim'\n"
+    )
+    env = {**os.environ, "GRIPLAB_MODEL": str(model)}
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--require-opensim"],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout
