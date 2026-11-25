@@ -68,7 +68,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
 ```
 
 - The model path is chosen in this order: the `--model` flag, then the case's `model.path`, then `GRIPLAB_MODEL`.
-- `cli.py` must keep its `if __name__ == "__main__": sys.exit(main())` guard so that `-m griplab.cli` works.
+- `cli.py` must keep its `if __name__ == "__main__": sys.exit(entry())` guard so that `-m griplab.cli` works. `entry()` sets UTF-8 output streams, then calls `main()`; the `griplab` console script also points at `entry`.
 
 ## Conventions (do not change without Michael's approval)
 

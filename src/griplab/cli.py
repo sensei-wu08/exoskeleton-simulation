@@ -264,7 +264,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     run = run_pipeline(case, backend, reference)
     finished = _utc_now()
     if ignored_model:
-        run.logs.append("a model was given but the model is ignored for the analytic backend")
+        run.logs.append("the analytic backend uses no model, so the given model is ignored")
 
     has_check = any(p.reference_check is not None for p in run.poses)
     report = build_report(

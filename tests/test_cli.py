@@ -470,15 +470,15 @@ def test_analytic_run_logs_that_a_model_is_ignored(tmp_path, capsys):
     code = cli.main(["run", str(FIXTURE), "--out", str(out), "--backend", "analytic",
                      "--model", str(tmp_path / "whatever.osim")])
     assert code == 0
-    assert any("model is ignored for the analytic backend" in x for x in report_of(out)["logs"])
-    assert "model is ignored for the analytic backend" in capsys.readouterr().out
+    assert any("the given model is ignored" in x for x in report_of(out)["logs"])
+    assert "the given model is ignored" in capsys.readouterr().out
 
 
 def test_analytic_run_logs_ignored_case_model_path(tmp_path):
     case = write_case(tmp_path, **{"model.path": str(tmp_path / "x.osim")})
     out = tmp_path / "out"
     assert run_analytic(case, out) == 0
-    assert any("model is ignored for the analytic backend" in x for x in report_of(out)["logs"])
+    assert any("the given model is ignored" in x for x in report_of(out)["logs"])
 
 
 def test_analytic_run_without_model_has_no_ignore_note(tmp_path):
