@@ -61,7 +61,13 @@ def jacobian_columns(
 
 def holding_torques(J: np.ndarray, force: Sequence[float]) -> np.ndarray:
     """tau_hold = -J^T F; with J of shape (n_coords, 3) this is -J @ F."""
-    return -np.asarray(J, dtype=np.float64) @ np.asarray(force, dtype=np.float64)
+    J_arr = np.asarray(J, dtype=np.float64)
+    F = np.asarray(force, dtype=np.float64)
+    if J_arr.ndim != 2 or J_arr.shape[1] != 3:
+        raise ValueError(f"J must have shape (n_coords, 3), got {J_arr.shape}")
+    if F.shape != (3,):
+        raise ValueError(f"force must have exactly 3 components, got shape {F.shape}")
+    return -J_arr @ F
 
 
 def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
@@ -73,9 +79,19 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
     difference (not necessarily the global maximum difference) and `threshold` is its
     allowance, and the check passes exactly when value <= threshold.
     Non-finite input fails with value=None, threshold=None and Reason.NON_FINITE.
+    Raises ValueError if the arrays are not 1-D of equal length, or a tolerance is not a
+    finite number >= 0.
     """
     fine = np.asarray(tau_fine, dtype=np.float64)
     coarse = np.asarray(tau_coarse, dtype=np.float64)
+    if fine.ndim != 1 or coarse.ndim != 1 or fine.shape != coarse.shape:
+        raise ValueError(
+            "tau_fine and tau_coarse must be 1-D arrays of equal length, "
+            f"got shapes {fine.shape} and {coarse.shape}"
+        )
+    for name, tol in (("abs_tol", abs_tol), ("rel_tol", rel_tol)):
+        if not (np.isfinite(tol) and tol >= 0):
+            raise ValueError(f"{name} must be finite and >= 0, got {tol!r}")
     if not (np.all(np.isfinite(fine)) and np.all(np.isfinite(coarse))):
         return Check(
             "derivative_step", Outcome.FAIL, None, None, "N·m",

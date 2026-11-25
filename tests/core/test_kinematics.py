@@ -100,3 +100,55 @@ def test_step_check_non_finite_fails_without_nan_in_output():
         assert c.outcome is Outcome.FAIL and c.reason is Reason.NON_FINITE
         assert c.value is None and c.threshold is None
         assert c.message == "non-finite torque"
+
+
+# ---------------------------------------------------------------- input guards
+
+
+@pytest.mark.parametrize(
+    "J, force",
+    [
+        (np.zeros(3), (1.0, 2.0, 3.0)),            # 1-D J
+        (np.zeros((2, 2)), (1.0, 2.0, 3.0)),       # wrong column count
+        (np.zeros((3, 2, 3)), (1.0, 2.0, 3.0)),    # 3-D J
+        (np.zeros((2, 3)), (1.0, 2.0)),            # force too short
+        (np.zeros((2, 3)), (1.0, 2.0, 3.0, 4.0)),  # force too long
+        (np.zeros((2, 3)), np.zeros((3, 1))),      # force not 1-D
+    ],
+)
+def test_holding_torques_rejects_bad_shapes(J, force):
+    with pytest.raises(ValueError, match=r"J|force"):
+        holding_torques(J, force)
+
+
+def test_holding_torques_zero_coordinates_is_empty():
+    assert holding_torques(np.zeros((0, 3)), (1.0, 0.0, 0.0)).shape == (0,)
+
+
+@pytest.mark.parametrize(
+    "fine, coarse",
+    [
+        ([1.0, 2.0], [1.0]),                   # unequal length
+        ([[1.0, 2.0]], [[1.0, 2.0]]),          # 2-D
+        (1.0, 1.0),                            # 0-D
+        ([1.0, 2.0], [[1.0], [2.0]]),          # mixed rank
+    ],
+)
+def test_step_check_rejects_bad_shapes(fine, coarse):
+    with pytest.raises(ValueError, match="tau"):
+        step_check(fine, coarse, 1e-6, 1e-4)
+
+
+@pytest.mark.parametrize(
+    "abs_tol, rel_tol",
+    [(-1e-6, 1e-4), (1e-6, -1e-4), (float("nan"), 1e-4), (1e-6, float("inf")), (float("inf"), 1e-4)],
+)
+def test_step_check_rejects_bad_tolerances(abs_tol, rel_tol):
+    with pytest.raises(ValueError, match="tol"):
+        step_check([1.0], [1.0], abs_tol, rel_tol)
+
+
+def test_step_check_zero_tolerances_accepted():
+    assert step_check([1.0], [1.0], 0.0, 0.0).outcome is Outcome.PASS
+    assert step_check([1.0], [1.0 + 1e-9], 0.0, 0.0).outcome is Outcome.FAIL
+    assert step_check([], [], 1e-6, 1e-4).outcome is Outcome.PASS
