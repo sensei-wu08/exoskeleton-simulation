@@ -21,7 +21,7 @@ from pathlib import Path
 from griplab import REPO_ROOT, __version__
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
-from griplab.core.states import Execution, GripLabError, Reason
+from griplab.core.states import Execution, GripLabError, Outcome, Reason
 from griplab.pipeline import per_pose_rows, resolve_reference, run_pipeline
 from griplab.report import build_report, input_sha256, to_jsonable, write_bundle
 
@@ -201,8 +201,26 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     elif run.partial:
         head = f"PARTIAL: {n} of {total} poses failed"
     else:
-        head = f"OK: {total} pose(s) computed"
+        unknown = sum(1 for r in rows if r["status"] == "unassessed" and r["value"] is None)
+        head = (
+            f"OK: {total} pose(s) run, {unknown} output(s) unknown"
+            if unknown
+            else f"OK: {total} pose(s) computed"
+        )
     lines = [head]
+    mismatched = [
+        p.reference_check
+        for p in run.poses
+        if p.reference_check is not None and p.reference_check.outcome is Outcome.FAIL
+    ]
+    if mismatched:
+        tolerance = next((c.threshold for c in mismatched if c.threshold is not None), None)
+        shown = "unknown" if tolerance is None else f"{_format_value(tolerance)} N·m"
+        lines.insert(
+            0,
+            f"REFERENCE MISMATCH: {len(mismatched)} pose(s) differ from the preserved reference "
+            f"(tolerance {shown})",
+        )
     messages = {p.pose_id: p.message for p in run.poses if p.error is not None}
     for r in rows:
         if r["status"] == "failed":
@@ -257,6 +275,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             "hash_status": lm.hash_status,
             "opensim_version": lm.opensim_version,
             "warnings": list(lm.warnings),
+            "reference_model_sha256": case.model.reference_sha256,
         }
         environment = environment_identity()
 

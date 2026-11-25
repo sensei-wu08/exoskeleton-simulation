@@ -14,6 +14,7 @@ from pathlib import Path
 from griplab import REPO_ROOT
 from griplab.core.case import Case, NamedPose, Vec3, strict_json_loads
 from griplab.core.demand import Demand
+from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
 
 CASE_ID = "wrist-pip-static-001"
@@ -198,4 +199,37 @@ def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 
         "N·m",
         Reason.REFERENCE_MISMATCH,
         f"holding torques differ from the reference by {value!r} N·m (tolerance {abs_tol!r})",
+    )
+
+
+# ------------------------------------------------------------------ original model identity
+
+MODEL_MANIFEST_NAME = "wrist-model-manifest.json"
+ORIGINAL_MODEL_FILENAME = "wrist.osim"
+
+
+def original_model_sha256(reference_path: Path = DEFAULT_REFERENCE_PATH) -> str:
+    """SHA-256 of the lead's original ``wrist.osim``, from the manifest beside the reference file.
+
+    Read-only. Raises GripLabError (INVALID_INPUT) when the manifest is missing, unreadable or has
+    no valid ``wrist.osim`` entry.
+    """
+    manifest = Path(reference_path).parent / MODEL_MANIFEST_NAME
+    try:
+        data = strict_json_loads(manifest.read_bytes().decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GripLabError(Reason.INVALID_INPUT, f"cannot read model manifest {manifest}: {exc}") from None
+    artifacts = data.get("artifacts") if isinstance(data, dict) else None
+    for item in artifacts if isinstance(artifacts, list) else ():
+        if isinstance(item, dict) and item.get("filename") == ORIGINAL_MODEL_FILENAME:
+            try:
+                digest = normalise_sha256(item.get("sha256"))
+            except ValueError:
+                digest = None
+            if digest is None:
+                break
+            return digest
+    raise GripLabError(
+        Reason.INVALID_INPUT,
+        f"{manifest} has no valid {ORIGINAL_MODEL_FILENAME} sha256 entry",
     )

@@ -9,11 +9,14 @@ from __future__ import annotations
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import Case
 from griplab.core.demand import compute_demand
-from griplab.core.states import Execution, GripLabError, Reason
+from griplab.core.hashing import normalise_sha256
+from griplab.core.states import Execution, GripLabError, Reason, Source
 from griplab.reference import (
+    REFERENCE_CHECK_NAME,
     ReferenceRecord,
     compare_to_reference,
     load_reference,
+    original_model_sha256,
     reference_applies,
 )
 from griplab.results import PoseResult, RunResult
@@ -76,12 +79,22 @@ def resolve_reference(case: Case) -> ReferenceRecord | None:
     """The preserved reference record when the case declares ``model.reference_sha256``, else None.
 
     ``model.reference_sha256`` is the hash of the model the reference was produced on (the
-    lead's original ``wrist.osim``, see ``reference/first-case/wrist-model-manifest.json``). It
-    is not the hash of the reference file, so it is not compared with the record; the record's
-    own ``file_sha256`` goes into the report. The declaration only switches the check on.
+    lead's original ``wrist.osim``, recorded in ``reference/first-case/wrist-model-manifest.json``).
+    It must equal that recorded hash, else GripLabError(INVALID_INPUT, field
+    ``model.reference_sha256``) before any pose runs. It is not the hash of the reference file;
+    the record's own ``file_sha256`` goes into the report.
     """
     if case.model.reference_sha256 is None:
         return None
+    declared = normalise_sha256(case.model.reference_sha256)
+    expected = original_model_sha256()
+    if declared != expected:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"model.reference_sha256 {declared} is not the original model the preserved reference "
+            f"was produced on ({expected})",
+            "model.reference_sha256",
+        )
     return load_reference()
 
 
@@ -180,7 +193,9 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
 
     Load-only rows have ``candidate_id`` empty. A failed pose gets a single ``pose`` row with a
     null value, status ``failed`` and its reason. An unknown value is null with status
-    ``unassessed`` and a reason (never 0).
+    ``unassessed`` and a reason (never 0). A pose with a reference check also gets one
+    ``reference_regression`` row (max abs difference, source ``reference``) so a mismatch is
+    visible in the CSV.
     """
     case_id = run.case.case_id
     source = run.source.value
@@ -224,5 +239,14 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
                 row(pose.pose_id, f"assistance_target:{coord}", value, TORQUE_UNIT,
                     STATUS_OK if value is not None else STATUS_UNASSESSED,
                     "" if value is not None else assistance_reason)
+            )
+        check = pose.reference_check
+        if check is not None:
+            rows.append(
+                {
+                    **row(pose.pose_id, REFERENCE_CHECK_NAME, check.value, TORQUE_UNIT,
+                          check.outcome.value, check.reason.value if check.reason else ""),
+                    "source": Source.REFERENCE.value,
+                }
             )
     return rows

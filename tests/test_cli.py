@@ -17,6 +17,7 @@ FIXTURE = REPO / "tests" / "fixtures" / "analytic_case.json"
 FIRST_CASE = REPO / "cases" / "first_case_load_only.json"
 ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
 GOOD_SHA = "ab" * 32
+ORIGINAL_MODEL_SHA = "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"
 
 
 def write_case(tmp_path: Path, poses=None, name="case.json", **overrides) -> Path:
@@ -485,3 +486,98 @@ def test_analytic_run_without_model_has_no_ignore_note(tmp_path):
     out = tmp_path / "out"
     assert run_analytic(write_case(tmp_path), out) == 0
     assert not any("ignored" in x for x in report_of(out)["logs"])
+
+
+# ------------------------------------------------------------------ CP2 fixes
+
+
+def _inject_reference_check(monkeypatch, check):
+    real = cli.run_pipeline
+
+    def patched(case, backend, reference=None):
+        run = real(case, backend, reference)
+        for pose in run.poses:
+            if pose.error is None:
+                pose.reference_check = check
+        return run
+
+    monkeypatch.setattr(cli, "run_pipeline", patched)
+
+
+def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path, monkeypatch, capsys):
+    from griplab.core.states import Check, Outcome
+
+    chk = Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
+    _inject_reference_check(monkeypatch, chk)
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    out = tmp_path / "out"
+    code = run_analytic(case, out)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (
+        "REFERENCE MISMATCH: 1 pose(s) differ from the preserved reference (tolerance 1e-09 N·m)"
+    )
+    assert any(x.startswith("ref  reference_regression: 0.0123 N·m [fail]") for x in lines)
+    assert any(x.startswith("OK:") for x in lines[1:])
+    assert code == 0  # exit codes are unchanged
+    csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
+    assert "reference_regression" in csv_text
+
+
+def test_passing_reference_check_prints_a_row_and_no_mismatch_line(tmp_path, monkeypatch, capsys):
+    from griplab.core.states import Check, Outcome
+
+    _inject_reference_check(monkeypatch, Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m"))
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("REFERENCE MISMATCH" in x for x in lines)
+    assert any(x.startswith("ref  reference_regression: 0 N·m [pass]") for x in lines)
+
+
+def test_wrong_reference_model_hash_exit_2_before_any_pose(tmp_path, capsys):
+    case = write_case(tmp_path, **{"model.reference_sha256": "66" * 32})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "model.reference_sha256" in err
+    assert bundles(out) == []
+
+
+def test_run_without_a_load_does_not_say_computed(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == "OK: 1 pose(s) run, 4 output(s) unknown"
+    assert "computed" not in first
+
+
+def test_run_with_everything_known_still_says_computed(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path), tmp_path / "out") == 0
+    assert capsys.readouterr().out.splitlines()[0] == "OK: 1 pose(s) computed"
+
+
+@pytest.mark.opensim
+def test_opensim_report_records_the_declared_reference_model_hash(tmp_path, model_path):
+    assert cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path),
+                     "--model", str(model_path)]) == 0
+    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert rep["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA
+
+
+@pytest.mark.opensim
+def test_real_reference_regression_is_visible_in_the_cli(tmp_path, model_path, monkeypatch, capsys):
+    import dataclasses
+
+    from griplab import pipeline
+    from griplab.reference import load_reference
+
+    real = load_reference()
+    monkeypatch.setattr(
+        pipeline, "load_reference",
+        lambda *a, **k: dataclasses.replace(real, holding_Nm=(0.07, 0.05, 0.02)),
+    )
+    code = cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path / "o"),
+                     "--model", str(model_path)])
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
+    assert any("reference_regression" in x and "[fail]" in x for x in lines)

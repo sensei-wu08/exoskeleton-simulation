@@ -16,6 +16,7 @@ from griplab.results import RunResult
 
 FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
 ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
+ORIGINAL_MODEL_SHA = "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"
 
 
 def raw_case() -> dict:
@@ -200,14 +201,30 @@ def test_resolve_reference_none_when_not_declared():
 
 def test_resolve_reference_loads_record_when_declared():
     # model.reference_sha256 is the hash of the model the reference came from (the lead's
-    # original wrist.osim), not of the reference file, so it is not compared with the record.
-    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": "66" * 32})
+    # original wrist.osim), not of the reference file.
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
     ref = resolve_reference(case)
-    assert ref.case_id == "wrist-pip-static-001" and ref.file_sha256 != "66" * 32
+    assert ref.case_id == "wrist-pip-static-001" and ref.file_sha256 != ORIGINAL_MODEL_SHA
+
+
+def test_resolve_reference_accepts_upper_case_declared_hash():
+    case = analytic_case_with_poses(
+        [dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA.upper()}
+    )
+    assert resolve_reference(case) is not None
+
+
+def test_resolve_reference_rejects_a_different_declared_model_hash():
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": "66" * 32})
+    with pytest.raises(GripLabError) as err:
+        resolve_reference(case)
+    assert err.value.reason is Reason.INVALID_INPUT
+    assert err.value.field == "model.reference_sha256"
+    assert ORIGINAL_MODEL_SHA in err.value.message
 
 
 def test_analytic_run_never_gets_a_reference_check():
-    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": "66" * 32})
+    case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
     run = run_pipeline(case, PlanarFinger())
     assert run.poses[0].reference_check is None
 
@@ -261,6 +278,37 @@ def test_per_pose_rows_unresolved_assistance_only_target_row_is_null():
     t = rows["assistance_target:PIP_flex"]
     assert t["value"] is None and t["status"] == "unassessed"
     assert t["reason"] == "assistance_unresolved"
+
+
+def _with_check(check):
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    run.poses[0].reference_check = check
+    return [r for r in rows_for(run) if r["output"] == "reference_regression"]
+
+
+def test_per_pose_rows_pass_reference_check_has_a_row():
+    (r,) = _with_check(Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m"))
+    assert r["candidate_id"] == "" and r["pose_id"] == "p0"
+    assert r["value"] == 0.0 and r["unit"] == "N·m" and r["status"] == "pass"
+    assert r["reason"] == "" and r["source"] == "reference"
+
+
+def test_per_pose_rows_failed_reference_check_row_carries_the_difference():
+    chk = Check("reference_regression", Outcome.FAIL, 0.02, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
+    (r,) = _with_check(chk)
+    assert r["value"] == 0.02 and r["status"] == "fail" and r["reason"] == "reference_mismatch"
+    assert r["source"] == "reference"
+
+
+def test_per_pose_rows_unknown_reference_check_value_is_null():
+    chk = Check("reference_regression", Outcome.NOT_APPLICABLE, reason=Reason.LOAD_UNKNOWN)
+    (r,) = _with_check(chk)
+    assert r["value"] is None and r["status"] == "not_applicable" and r["reason"] == "load_unknown"
+
+
+def test_per_pose_rows_no_reference_row_without_a_check():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    assert all(r["output"] != "reference_regression" for r in rows_for(run))
 
 
 def test_per_pose_rows_failed_pose_has_one_failed_row():
