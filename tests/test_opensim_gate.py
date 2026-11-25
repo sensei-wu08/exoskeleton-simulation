@@ -23,6 +23,33 @@ CONFTEST = Path(__file__).with_name("conftest.py")
 
 PYTEST_INI = "[pytest]\nmarkers =\n    opensim: needs opensim\n"
 
+# Variables the outer pytest run may carry that must not reach a throwaway child run: the model
+# path (each scenario sets it explicitly) and pytest's own settings (PYTEST_ADDOPTS etc.).
+_CHILD_ENV_DROP = ("GRIPLAB_MODEL", "PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_CURRENT_TEST",
+                   "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTEST_DEBUG")
+
+
+def _child_env(**overrides):
+    """The parent environment minus anything that would change the child pytest run."""
+    env = {k: v for k, v in os.environ.items() if k not in _CHILD_ENV_DROP}
+    env["PYTHONIOENCODING"] = "utf-8"  # the parent decodes the child's output as UTF-8
+    env.update(overrides)
+    return env
+
+
+def _pytest_child(cwd, args, env):
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
+        cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace",
+    )
+
+
+def _summary(r):
+    """The child's final pytest summary line; fails with the full output if there is none."""
+    lines = r.stdout.strip().splitlines()
+    assert lines, f"child pytest printed nothing (exit {r.returncode}); stderr:\n{r.stderr}"
+    return lines[-1]
+
 DUMMY = """
 import pytest
 
@@ -41,15 +68,10 @@ def test_plain():
 
 def _run(tmp_path, *args, model=None):
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
-    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    opensim: needs opensim\n")
+    (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_dummy.py").write_text(DUMMY)
-    env = {k: v for k, v in os.environ.items() if k != "GRIPLAB_MODEL"}
-    if model is not None:
-        env["GRIPLAB_MODEL"] = str(model)
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
-        cwd=tmp_path, env=env, capture_output=True, text=True,
-    )
+    env = _child_env() if model is None else _child_env(GRIPLAB_MODEL=str(model))
+    return _pytest_child(tmp_path, args, env)
 
 
 @needs_opensim_import
@@ -68,7 +90,7 @@ def test_opensim_tests_skip_when_model_file_missing(tmp_path):
 
 def test_require_opensim_turns_skips_into_failures(tmp_path):
     r = _run(tmp_path, "--require-opensim")
-    assert r.returncode != 0
+    assert r.returncode != 0, r.stdout + r.stderr
     assert "2 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
 
 
@@ -77,16 +99,12 @@ def test_marked_tests_run_when_opensim_and_model_present(tmp_path):
     model = tmp_path / "fake.osim"
     model.write_text("<x/>")
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
-    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    opensim: needs opensim\n")
+    (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_ok.py").write_text(
         "import pytest\n\n@pytest.mark.opensim\ndef test_runs(model_path):\n    assert model_path.name == 'fake.osim'\n"
     )
-    env = {**os.environ, "GRIPLAB_MODEL": str(model)}
-    r = subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--require-opensim"],
-        cwd=tmp_path, env=env, capture_output=True, text=True,
-    )
-    assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout
+    r = _pytest_child(tmp_path, ["--require-opensim"], _child_env(GRIPLAB_MODEL=str(model)))
+    assert r.returncode == 0 and "1 passed" in _summary(r), r.stdout + r.stderr
 
 
 UNMARKED_DUMMY = """
@@ -102,11 +120,7 @@ def _run_unmarked(tmp_path, *args):
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
     (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_unmarked.py").write_text(UNMARKED_DUMMY)
-    env = {k: v for k, v in os.environ.items() if k != "GRIPLAB_MODEL"}
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
-        cwd=tmp_path, env=env, capture_output=True, text=True,
-    )
+    return _pytest_child(tmp_path, args, _child_env())
 
 
 def test_unmarked_model_path_user_skips_without_flag(tmp_path):
@@ -117,9 +131,9 @@ def test_unmarked_model_path_user_skips_without_flag(tmp_path):
 
 def test_unmarked_model_path_user_fails_not_errors_under_require_opensim(tmp_path):
     r = _run_unmarked(tmp_path, "--require-opensim")
-    assert r.returncode != 0
+    assert r.returncode != 0, r.stdout + r.stderr
     assert "1 failed" in r.stdout and "1 passed" in r.stdout, r.stdout
-    assert "error" not in r.stdout.strip().splitlines()[-1], r.stdout
+    assert "error" not in _summary(r), r.stdout
 
 
 # --- the "opensim missing" path, forced with a stub even when opensim is installed -------------
@@ -142,12 +156,7 @@ def _run_with_stub(tmp_path, *args):
     shutil.copy(CONFTEST, work / "conftest.py")
     (work / "pytest.ini").write_text(PYTEST_INI)
     (work / "test_dummy.py").write_text(DUMMY)
-    env = {k: v for k, v in os.environ.items() if k not in ("GRIPLAB_MODEL", "PYTHONPATH")}
-    env["PYTHONPATH"] = str(stub_dir)
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
-        cwd=work, env=env, capture_output=True, text=True,
-    )
+    return _pytest_child(work, args, _child_env(PYTHONPATH=str(stub_dir)))
 
 
 def test_stubbed_opensim_import_failure_skips_without_flag(tmp_path):
@@ -160,8 +169,8 @@ def test_stubbed_opensim_import_failure_skips_without_flag(tmp_path):
 
 def test_stubbed_opensim_import_failure_fails_under_require_opensim(tmp_path):
     r = _run_with_stub(tmp_path, "--require-opensim")
-    assert r.returncode != 0
-    last = r.stdout.strip().splitlines()[-1]
+    assert r.returncode != 0, r.stdout + r.stderr
+    last = _summary(r)
     assert "2 failed" in last and "1 passed" in last and "error" not in last, r.stdout
     assert "opensim is not importable" in r.stdout, r.stdout
 
@@ -194,23 +203,31 @@ def _run_session(tmp_path, *args):
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
     (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_session.py").write_text(SESSION_DUMMY)
-    env = {k: v for k, v in os.environ.items() if k != "GRIPLAB_MODEL"}
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
-        cwd=tmp_path, env=env, capture_output=True, text=True,
-    )
+    return _pytest_child(tmp_path, args, _child_env())
 
 
 def test_session_fixture_users_skip_without_flag(tmp_path):
     r = _run_session(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
-    last = r.stdout.strip().splitlines()[-1]
+    last = _summary(r)
     assert "3 skipped" in last and "1 passed" in last and "error" not in last, r.stdout
 
 
 def test_session_fixture_users_fail_not_error_under_require_opensim(tmp_path):
     r = _run_session(tmp_path, "--require-opensim")
-    assert r.returncode != 0
-    last = r.stdout.strip().splitlines()[-1]
+    assert r.returncode != 0, r.stdout + r.stderr
+    last = _summary(r)
     assert "3 failed" in last and "1 passed" in last and "error" not in last, r.stdout
     assert "--require-opensim: GRIPLAB_MODEL is not set" in r.stdout or not _OPENSIM_OK, r.stdout
+
+
+# --- child runs are isolated from the parent's pytest settings ------------------------------------
+
+@pytest.mark.parametrize("runner", [_run, _run_unmarked, _run_with_stub, _run_session])
+def test_child_runs_ignore_parent_pytest_env(tmp_path, monkeypatch, runner):
+    """A PYTEST_ADDOPTS/PYTEST_PLUGINS set for the outer run must not leak into the throwaway run."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--definitely-not-a-pytest-option")
+    monkeypatch.setenv("PYTEST_PLUGINS", "definitely_not_a_plugin_module")
+    r = runner(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "skipped" in _summary(r), r.stdout + r.stderr
