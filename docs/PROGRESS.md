@@ -3,12 +3,12 @@
 ## 2026-11-25 - S3 (Tasks 10-11) done; CP2 passed; M0 done
 - Tasks done in S3:
   - 10: `results.py` (`CandidateResult`, `PoseResult`, `RunResult`; `partial`/`n_failed_poses` derived from failed poses) and `report.py` (`build_report`, `to_jsonable` with no NaN/inf and -0.0 written as 0, `input_sha256`, `write_bundle`). A bundle is built in `.tmp-<run_id>` and renamed into place. `COMPLETE.json` is written last and only for completed runs. An existing run folder or temp folder is never touched. An unknown CSV value must carry a status and a reason.
-  - 11: `pipeline.py` (preflight of every name before any pose; per-pose errors kept; every pose failing = failed run) and `cli.py` (`griplab smoke | audit | run`; exit codes 0/1/2/3/4/5; `PARTIAL: n of m poses failed`). Also `docs/deployment-scope.md`.
+  - 11: `pipeline.py` (preflight of every name before any pose; per-pose errors kept; every pose failing = failed run) and `cli.py` (`griplab smoke | audit | run`; exit codes 0/1/2/3/4/5, plus 6 added later for a reference mismatch; `PARTIAL: n of m poses failed`). Also `docs/deployment-scope.md`.
 - **M0 done:** `griplab run cases/first_case_load_only.json` on the local model gives holding torques 0.0739 / 0.0542 / 0.0230 N·m (MCP / PIP / DIP). These are bit-identical to the preserved reference (difference 0.0), labelled `computed`, model hash `match`.
 - CP2 (fresh reviewer, most capable model, spec + plan + `cp-1..HEAD` only): passed. All four CP2 criteria were checked by running, not just reading. One Important finding is fixed: a reference mismatch was visible only inside `report.json`. Now it gets a CSV row, a summary line, and a first line `REFERENCE MISMATCH: ...`. Minors fixed: the declared `model.reference_sha256` must equal the original model hash in `reference/first-case/wrist-model-manifest.json` (otherwise exit 2), and a run with no load no longer says "computed".
 - After CP2, a second independent review of S3 led to these fixes:
   - **The summary never says "computed" for synthetic or reference data.** An analytic run now prints `OK: 1 pose(s) run [synthetic_fixture]`.
-  - A reference mismatch no longer prints "OK". The line reads `COMPLETED WITH REFERENCE MISMATCH: ...` instead. The exit code is still 0 and needs Michael's decision.
+  - A reference mismatch no longer prints "OK". The line reads `COMPLETED WITH REFERENCE MISMATCH: ...` instead. It now exits with code 6 (see below).
   - A run folder created by another process at the last moment gives exit 2, not 1.
   - The FAILED line counts every pose in the case and logs the poses that were not run.
   - `smoke`/`audit` refuse to write inside `reference/`.
@@ -18,7 +18,7 @@
 - Last commit: see `git log --oneline -1`. Tag `cp-2` is at `20be0ac`. The review fixes above come after the tag.
 - Next: S4 = Tasks 12-14 (geometry/leverage, force solver, limit checks; pure maths).
 - Decisions for Michael (change if you disagree):
-  - **A reference mismatch still exits 0.** The plan defines no exit code for it. It is now impossible to miss in the output. Should it exit non-zero (for example 1)?
+  - **Exit code 6 (decided by Michael): a completed run whose preserved-reference check fails exits 6.** If more than one applies, the order is: failed run 1, then reference mismatch 6, then partial 5, then success 0. The bundle and `COMPLETE.json` are still written; the mismatch is recorded inside.
   - Cancelling a run (Ctrl-C) is recorded as `execution: failed` with the log line `cancelled`. There is no separate state.
   - Candidates in a case are not evaluated yet (Tasks 15/17/19 add that). The report logs `<n> candidate(s) not evaluated`.
   - `griplab` console script now points at `cli.entry`, which sets UTF-8 output (so `N·m` prints correctly) and then calls `main`. `python -m griplab.cli` works the same way.

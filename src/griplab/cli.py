@@ -211,6 +211,15 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------ run
 
 
+def _mismatched_checks(run) -> list:
+    """Reference checks that failed; the single rule behind the summary line and exit code 6."""
+    return [
+        p.reference_check
+        for p in run.poses
+        if p.reference_check is not None and p.reference_check.outcome is Outcome.FAIL
+    ]
+
+
 def _format_value(value: float) -> str:
     return f"{value:.6g}"
 
@@ -230,11 +239,7 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
             head = f"OK: {total} pose(s) computed"
         else:
             head = f"OK: {total} pose(s) run{label}"
-    mismatched = [
-        p.reference_check
-        for p in run.poses
-        if p.reference_check is not None and p.reference_check.outcome is Outcome.FAIL
-    ]
+    mismatched = _mismatched_checks(run)
     if mismatched and head.startswith("OK:"):
         head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len("OK:"):]
     lines = [head]
@@ -328,10 +333,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"bundle: {bundle}")
     if run.execution is not Execution.COMPLETED:
         return EXIT_FAILED
-    if any(
-        p.reference_check is not None and p.reference_check.outcome is Outcome.FAIL
-        for p in run.poses
-    ):
+    if _mismatched_checks(run):
         return EXIT_REFERENCE_MISMATCH
     return EXIT_PARTIAL if run.partial else EXIT_OK
 

@@ -10,7 +10,7 @@ import pytest
 
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
-from griplab.core.states import GripLabError, Reason
+from griplab.core.states import Check, GripLabError, Outcome, Reason
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE = REPO / "tests" / "fixtures" / "analytic_case.json"
@@ -503,9 +503,7 @@ def _inject_reference_check(monkeypatch, check):
 
     monkeypatch.setattr(cli, "run_pipeline", patched)
 
-
 def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path, monkeypatch, capsys):
-    from griplab.core.states import Check, Outcome
 
     chk = Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
     _inject_reference_check(monkeypatch, chk)
@@ -526,8 +524,6 @@ def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path
 
 
 def _mismatch_check():
-    from griplab.core.states import Check, Outcome
-
     return Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
 
 
