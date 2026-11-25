@@ -676,3 +676,35 @@ def test_human_contribution_must_be_object(bad):
 def test_pose_range_must_be_object_or_null(bad):
     d = edited(first(), lambda d: d.update(pose_range=bad))
     expect(d, Reason.INVALID_INPUT, "pose_range")
+
+
+# ------------------------------------------- Tolerances validated at construction
+
+
+@pytest.mark.parametrize(
+    "kwargs, field_path",
+    [
+        ({"residual_Nm": 0}, "tolerances.residual_Nm"),
+        ({"step_abs_Nm": -1e-9}, "tolerances.step_abs_Nm"),
+        ({"step_rel": float("nan")}, "tolerances.step_rel"),
+        ({"min_separation_m": float("inf")}, "tolerances.min_separation_m"),
+        ({"near_zero_R_m_per_rad": True}, "tolerances.near_zero_R_m_per_rad"),
+        ({"residual_Nm": None}, "tolerances.residual_Nm"),
+        ({"steps_rad": (5e-6, 1e-5)}, "tolerances.steps_rad"),
+        ({"steps_rad": (1e-5, 1e-5)}, "tolerances.steps_rad"),
+        ({"steps_rad": (1e-5, 0.0)}, "tolerances.steps_rad"),
+        ({"steps_rad": (1e-5, float("nan"))}, "tolerances.steps_rad"),
+        ({"steps_rad": (1e-5,)}, "tolerances.steps_rad"),
+    ],
+)
+def test_tolerances_validated_at_direct_construction(kwargs, field_path):
+    with pytest.raises(GripLabError) as e:
+        Tolerances(**kwargs)
+    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.field == field_path
+
+
+def test_tolerances_defaults_and_small_positive_construct():
+    assert Tolerances().steps_rad == (1e-5, 5e-6)
+    t = Tolerances(step_abs_Nm=1e-300, step_rel=1e-300, steps_rad=(2e-5, 1e-5))
+    assert t.step_abs_Nm == 1e-300 and t.steps_rad == (2e-5, 1e-5)

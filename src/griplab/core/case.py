@@ -38,6 +38,33 @@ class Tolerances:
     min_separation_m: float = 1e-6
     near_zero_R_m_per_rad: float = 1e-6
 
+    def __post_init__(self) -> None:
+        # One rule for every construction path (code and case files): finite and > 0, and
+        # the fine step strictly smaller than the coarse one.
+        for f in fields(self):
+            if f.name != "steps_rad":
+                _check_positive_finite(getattr(self, f.name), f"tolerances.{f.name}")
+        path = "tolerances.steps_rad"
+        steps = self.steps_rad
+        if not isinstance(steps, (list, tuple)) or len(steps) != 2:
+            raise _fail(Reason.INVALID_INPUT, "expected a pair of 2 numbers", path)
+        for s in steps:
+            _check_positive_finite(s, path)
+        if not steps[1] < steps[0]:
+            raise _fail(
+                Reason.INVALID_INPUT,
+                "the fine step (second) must be smaller than the coarse step (first)",
+                path,
+            )
+        object.__setattr__(self, "steps_rad", (steps[0], steps[1]))
+
+
+def _check_positive_finite(value: Any, path: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _fail(Reason.INVALID_INPUT, f"expected a number, got {type(value).__name__}", path)
+    if not (math.isfinite(value) and value > 0):
+        raise _fail(Reason.INVALID_INPUT, f"must be finite and greater than 0, got {value!r}", path)
+
 
 @dataclass(frozen=True)
 class NamedPose:
@@ -465,23 +492,11 @@ def _parse_tolerances(raw: Any) -> Tolerances:
         steps = o["steps_rad"]
         if not isinstance(steps, (list, tuple)) or len(steps) != 2:
             raise _fail(Reason.INVALID_INPUT, "expected a list of 2 numbers", "tolerances.steps_rad")
-        pair = tuple(_num(v, f"tolerances.steps_rad[{i}]") for i, v in enumerate(steps))
-        if any(s <= 0 for s in pair):
-            raise _fail(Reason.INVALID_INPUT, "steps must be positive", "tolerances.steps_rad")
-        if not pair[1] < pair[0]:
-            raise _fail(
-                Reason.INVALID_INPUT,
-                "the fine step (second) must be smaller than the coarse step (first)",
-                "tolerances.steps_rad",
-            )
-        kw["steps_rad"] = pair
+        kw["steps_rad"] = tuple(_num(v, f"tolerances.steps_rad[{i}]") for i, v in enumerate(steps))
     for name in names:
-        if name == "steps_rad" or name not in o:
-            continue
-        v = _num(o[name], f"tolerances.{name}")
-        if not v > 0:
-            raise _fail(Reason.INVALID_INPUT, f"{name} must be greater than 0", f"tolerances.{name}")
-        kw[name] = v
+        if name != "steps_rad" and name in o:
+            kw[name] = _num(o[name], f"tolerances.{name}")
+    # Tolerances validates the values itself (positive, finite, step ordering).
     return Tolerances(**kw)
 
 

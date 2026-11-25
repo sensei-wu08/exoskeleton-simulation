@@ -227,7 +227,7 @@ def test_step_check_failure_raises(finger_at_zero, load, scope):
 
 def test_step_check_failure_with_tight_tolerance(load, scope):
     # Real finite differences differ slightly between steps; an impossibly tight tolerance fails.
-    tight = Tolerances(step_abs_Nm=0.0, step_rel=0.0)
+    tight = Tolerances(step_abs_Nm=1e-300, step_rel=1e-300)
     f = PlanarFinger(LENGTHS)
     f.set_pose({"MCP2_flex": 0.3, "PIP_flex": 0.5, "DIP_flex": 0.4})
     # Premise: the torques from the two steps genuinely differ (non-zero difference).
@@ -236,6 +236,9 @@ def test_step_check_failure_with_tight_tolerance(load, scope):
     tau_c = holding_torques(f.point_jacobian(load.body, load.point_local_m, COORDS, coarse), force)
     tau_f = holding_torques(f.point_jacobian(load.body, load.point_local_m, COORDS, fine), force)
     assert np.max(np.abs(tau_f - tau_c)) > 0.0
+    # ...and exceeds the (tiny) allowance, so the check must fail.
+    allow = tight.step_abs_Nm + tight.step_rel * np.abs(tau_f)
+    assert np.any(np.abs(tau_f - tau_c) > allow)
     with pytest.raises(GripLabError) as e:
         compute_demand(f, load, scope, tight)
     assert e.value.reason is Reason.STEP_CHECK_FAILED
