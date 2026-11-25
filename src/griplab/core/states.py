@@ -91,4 +91,9 @@ class GripLabError(Exception):
     def __init__(self, reason: Reason, message: str, field: str | None = None):
         super().__init__(message)
         self.reason = reason
+        self.message = message
         self.field = field
+
+    def __reduce__(self):
+        # Exception.args is (message,), so the default unpickle would call GripLabError(message).
+        return (self.__class__, (self.reason, self.message, self.field))
