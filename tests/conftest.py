@@ -1,9 +1,9 @@
-"""Shared pytest setup: the `opensim` marker gate and the `model_path` fixture.
+"""Shared pytest setup: the `opensim` marker gate and the shared fixtures.
 
-Every test marked `@pytest.mark.opensim`, or using the `model_path` fixture, is
-skipped when `import opensim` fails or GRIPLAB_MODEL is unset / not a file. Under
-`--require-opensim` the same condition fails the test instead, so a skip can never
-pass as "verified on the real model".
+Every test marked `@pytest.mark.opensim`, or using a model fixture (`model_path`, `lm`,
+`backend`, directly or through another fixture), is skipped when `import opensim` fails or
+GRIPLAB_MODEL is unset / not a file. Under `--require-opensim` the same condition fails the
+test instead, so a skip can never pass as "verified on the real model".
 """
 import os
 from pathlib import Path
@@ -36,12 +36,18 @@ def _opensim_problem() -> str | None:
 
 _REQUIRE_FAIL = pytest.StashKey[str]()
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Fixtures that need the model. item.fixturenames is the transitive closure, so a test using
+# a fixture built on one of these is gated too.
+_MODEL_FIXTURES = frozenset({"model_path", "lm"})
+
 
 def pytest_collection_modifyitems(config, items):
     problem = None
     for item in items:
-        # A test that asks for `model_path` needs the model whether or not it is marked.
-        uses_model = "model_path" in getattr(item, "fixturenames", ())
+        # A test that asks for a model fixture needs the model whether or not it is marked.
+        uses_model = not _MODEL_FIXTURES.isdisjoint(getattr(item, "fixturenames", ()))
         if item.get_closest_marker("opensim") is None and not uses_model:
             continue
         if problem is None:
@@ -79,15 +85,63 @@ def model_path(request) -> Path:
 
 @pytest.fixture(scope="session")
 def lm(request):
-    """The Wrist_Model loaded once per session (no hash pin); skip, or fail under --require-opensim, if unavailable.
+    """The Wrist_Model loaded once per session (no hash pin); skip if unavailable.
 
+    Under --require-opensim with OpenSim/model unavailable it returns None: every test using
+    it has had its body replaced by a failure at collection, so it reports FAILED, not ERROR
+    (a session fixture cannot see the per-test stash).
     Treat it as read-only: a test that changes the model must load its own copy.
     """
     problem = _opensim_problem()
     if problem:
         if request.config.getoption("--require-opensim"):
-            pytest.fail(f"--require-opensim: {problem}", pytrace=False)
+            return None
         pytest.skip(problem)
     from griplab.osim.model import load_model
 
     return load_model(Path(os.environ["GRIPLAB_MODEL"]), None)
+
+
+@pytest.fixture(scope="session")
+def _backend_session(lm):
+    """One OpenSimBackend per session (construction re-initialises the model, which is slow)."""
+    if lm is None:
+        return None
+    from griplab.osim.backend import OpenSimBackend
+
+    b = OpenSimBackend(lm)
+    return b, b.current_pose()
+
+
+@pytest.fixture
+def backend(_backend_session):
+    """The session OpenSimBackend; its pose is reset to the model defaults after each test."""
+    if _backend_session is None:
+        yield None  # gated under --require-opensim: the test body is already a failure
+        return
+    b, home = _backend_session
+    b.set_pose(home)
+    yield b
+    b.set_pose(home)
+
+
+@pytest.fixture
+def first_case():
+    from griplab.core.case import load_case
+
+    return load_case(REPO_ROOT / "cases" / "first_case_load_only.json")
+
+
+@pytest.fixture
+def finger0():
+    """Analytic PlanarFinger (default lengths) at the all-zero pose."""
+    from griplab.core.analytic import PlanarFinger
+
+    f = PlanarFinger()
+    f.set_pose({n: 0.0 for n in f.independent_coordinates()})
+    return f
+
+
+@pytest.fixture
+def finger_at_zero(finger0):
+    return finger0

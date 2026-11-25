@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 
 from griplab.core.backend import RANGE_SLACK_RAD, unknown_name_error
+from griplab.core.backend import vec3_arg as _vec3
 from griplab.core.case import Vec3
 from griplab.core.kinematics import jacobian_columns, verify_readback
 from griplab.core.states import GripLabError, Reason, Source
@@ -25,21 +26,6 @@ _RANGES_RAD = {
     "DIP_flex": (math.radians(-5.0), math.radians(90.0)),
 }
 _EZ = np.array([0.0, 0.0, 1.0])
-
-
-def _vec3(value, name: str) -> np.ndarray:
-    """Finite float64 array of shape (3,), else GripLabError(INVALID_INPUT) naming `name`."""
-    try:
-        arr = np.asarray(value, dtype=np.float64)
-    except (TypeError, ValueError):
-        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be three numbers") from None
-    if arr.shape != (3,):
-        raise GripLabError(
-            Reason.INVALID_INPUT, f"{name} must have exactly 3 components, got shape {arr.shape}"
-        )
-    if not np.all(np.isfinite(arr)):
-        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be finite, got {arr.tolist()}")
-    return arr
 
 
 class PlanarFinger:

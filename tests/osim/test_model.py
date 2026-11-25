@@ -100,6 +100,7 @@ LAZY_SCRIPT = textwrap.dedent(
     import griplab.osim.environment as environment
     import griplab.osim.model as model
     import griplab.osim.audit as audit
+    import griplab.osim.backend as backend_mod
     assert audit.suitability([], [])["dynamics"].startswith("unsupported")
     assert "opensim" not in sys.modules, "opensim was imported at module import time"
 

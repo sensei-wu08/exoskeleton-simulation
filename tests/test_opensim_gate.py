@@ -164,3 +164,53 @@ def test_stubbed_opensim_import_failure_fails_under_require_opensim(tmp_path):
     last = r.stdout.strip().splitlines()[-1]
     assert "2 failed" in last and "1 passed" in last and "error" not in last, r.stdout
     assert "opensim is not importable" in r.stdout, r.stdout
+
+
+# --- session-scoped model fixtures (lm, backend) under the gate ------------------------------------
+
+SESSION_DUMMY = """
+import pytest
+
+@pytest.fixture(scope="session")
+def built_on_lm(lm):
+    return lm
+
+@pytest.mark.opensim
+def test_marked_uses_lm(lm):
+    assert False, "must never run in these scenarios"
+
+def test_unmarked_uses_backend(backend):
+    assert False, "must never run in these scenarios"
+
+def test_unmarked_uses_session_fixture_on_lm(built_on_lm):
+    assert False, "must never run in these scenarios"
+
+def test_plain():
+    pass
+"""
+
+
+def _run_session(tmp_path, *args):
+    shutil.copy(CONFTEST, tmp_path / "conftest.py")
+    (tmp_path / "pytest.ini").write_text(PYTEST_INI)
+    (tmp_path / "test_session.py").write_text(SESSION_DUMMY)
+    env = {k: v for k, v in os.environ.items() if k != "GRIPLAB_MODEL"}
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs", *args],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+
+
+def test_session_fixture_users_skip_without_flag(tmp_path):
+    r = _run_session(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    last = r.stdout.strip().splitlines()[-1]
+    assert "3 skipped" in last and "1 passed" in last and "error" not in last, r.stdout
+
+
+def test_session_fixture_users_fail_not_error_under_require_opensim(tmp_path):
+    r = _run_session(tmp_path, "--require-opensim")
+    assert r.returncode != 0
+    last = r.stdout.strip().splitlines()[-1]
+    assert "3 failed" in last and "1 passed" in last and "error" not in last, r.stdout
+    assert "--require-opensim: GRIPLAB_MODEL is not set" in r.stdout or not _OPENSIM_OK, r.stdout

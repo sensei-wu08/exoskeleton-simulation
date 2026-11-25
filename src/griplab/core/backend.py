@@ -29,6 +29,21 @@ def unknown_name_error(reason: Reason, kind: str, name: str, known: Iterable[str
     return GripLabError(reason, msg, field=name)
 
 
+def vec3_arg(value, name: str) -> np.ndarray:
+    """Finite float64 array of shape (3,), else GripLabError(INVALID_INPUT) naming `name`."""
+    try:
+        arr = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be three numbers") from None
+    if arr.shape != (3,):
+        raise GripLabError(
+            Reason.INVALID_INPUT, f"{name} must have exactly 3 components, got shape {arr.shape}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be finite, got {arr.tolist()}")
+    return arr
+
+
 @runtime_checkable
 class KinematicsBackend(Protocol):
     """What the pipeline needs from a kinematic model. Implemented by `PlanarFinger`

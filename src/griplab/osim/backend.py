@@ -1,0 +1,231 @@
+"""The OpenSim implementation of the kinematics backend protocol (core/backend.py).
+
+opensim is imported lazily, inside the constructor, so importing this module never needs it.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+
+import numpy as np
+
+from griplab.core.backend import RANGE_SLACK_RAD, unknown_name_error, vec3_arg
+from griplab.core.case import Vec3
+from griplab.core.kinematics import jacobian_columns, verify_readback
+from griplab.core.states import GripLabError, Reason, Source
+from griplab.osim.model import LoadedModel
+
+# Tight assembly, so assembly-tolerance noise on the coupled wrist coordinates does not leak
+# into the finite-difference Jacobians.
+ASSEMBLY_ACCURACY = 1e-12
+# How far a requested value may sit from a locked coordinate's held value (G2.5).
+LOCKED_TOL_RAD = 1e-6
+
+
+class OpenSimBackend:
+    """Kinematics on a loaded OpenSim model. Results are labelled `computed`.
+
+    Construction sets the model's assembly accuracy to 1e-12 and re-initialises the system;
+    `lm.state` is replaced by the new state, and this backend owns it from then on (any
+    earlier backend on the same LoadedModel must not be used afterwards).
+    """
+
+    source = Source.COMPUTED
+
+    def __init__(self, lm: LoadedModel):
+        try:
+            import opensim as osim
+
+            model = lm.model
+            model.set_assembly_accuracy(ASSEMBLY_ACCURACY)
+            state = model.initSystem()
+            model.realizePosition(state)
+            coords = {}
+            cs = model.getCoordinateSet()
+            for i in range(cs.getSize()):
+                c = cs.get(i)
+                coords[c.getName()] = c
+            dependent = frozenset(n for n, c in coords.items() if c.isDependent(state))
+            bodies = {}
+            bs = model.getBodySet()
+            for i in range(bs.getSize()):
+                b = bs.get(i)
+                bodies[b.getName()] = b
+        except GripLabError:
+            raise
+        except Exception as exc:
+            raise GripLabError(
+                Reason.MODEL_PARSE_ERROR,
+                f"cannot initialise the model for kinematics: {type(exc).__name__}: {exc}",
+            ) from exc
+        lm.state = state
+        self._osim = osim
+        self._model = model
+        self._state = state
+        self._coords = coords
+        self._dependent = dependent
+        self._independent = tuple(n for n in coords if n not in dependent)
+        self._bodies = bodies
+
+    # -- structure ---------------------------------------------------------
+    def independent_coordinates(self) -> tuple[str, ...]:
+        return self._independent
+
+    def _coordinate(self, name: str):
+        if name not in self._coords:
+            raise unknown_name_error(Reason.COORDINATE_NOT_FOUND, "coordinate", name, self._coords)
+        return self._coords[name]
+
+    def coordinate_range(self, name: str) -> tuple[float, float]:
+        c = self._coordinate(name)
+        return float(c.getRangeMin()), float(c.getRangeMax())
+
+    def has_body(self, name: str) -> bool:
+        return name in self._bodies
+
+    def body_names(self) -> tuple[str, ...]:
+        return tuple(self._bodies)
+
+    def _body(self, name: str):
+        """None for ground, else the OpenSim Body."""
+        if name == "ground":
+            return None
+        if name not in self._bodies:
+            raise unknown_name_error(Reason.BODY_NOT_FOUND, "body", name, self._bodies)
+        return self._bodies[name]
+
+    def _reject_dependent(self, name: str) -> None:
+        if name in self._dependent:
+            raise GripLabError(
+                Reason.DEPENDENT_COORDINATE,
+                f"{name!r} is a dependent (constrained) coordinate; it cannot be set or "
+                "differentiated independently",
+                field=name,
+            )
+
+    # -- pose ----------------------------------------------------------------
+    def set_pose(self, values_rad: Mapping[str, float], *, check_range: bool = True) -> dict[str, float]:
+        for name in values_rad:
+            self._coordinate(name)
+        for name in values_rad:
+            self._reject_dependent(name)
+        for name in self._independent:
+            if name not in values_rad:
+                raise GripLabError(
+                    Reason.MISSING_FIELD, f"pose is missing coordinate {name!r}", field=name
+                )
+        requested: dict[str, float] = {}
+        for name in self._independent:
+            try:
+                v = float(values_rad[name])
+            except (TypeError, ValueError):
+                raise GripLabError(
+                    Reason.INVALID_INPUT, f"{name} must be a number", field=name
+                ) from None
+            if not math.isfinite(v):
+                raise GripLabError(Reason.NON_FINITE, f"{name} is not finite", field=name)
+            requested[name] = v
+        if check_range:
+            for name, v in requested.items():
+                lo, hi = self.coordinate_range(name)
+                if not (lo - RANGE_SLACK_RAD <= v <= hi + RANGE_SLACK_RAD):
+                    raise GripLabError(
+                        Reason.INVALID_INPUT,
+                        f"{name}={math.degrees(v):g}° outside [{math.degrees(lo):g}°, {math.degrees(hi):g}°]",
+                        field=name,
+                    )
+        expected = dict(requested)  # what the readback must show
+        state = self._state
+        try:
+            for name, v in requested.items():
+                c = self._coords[name]
+                if c.getLocked(state):
+                    held = float(c.getValue(state))
+                    if not abs(v - held) <= LOCKED_TOL_RAD:
+                        raise GripLabError(
+                            Reason.UNSUPPORTED_SCOPE,
+                            f"{name} is locked at {held!r} rad; requested {v!r} rad",
+                            field=name,
+                        )
+                    expected[name] = held
+        except GripLabError:
+            raise
+        except Exception as exc:
+            raise self._wrap(exc) from exc
+
+        saved_q = self._osim.Vector(state.getQ())
+        try:
+            for name, v in requested.items():
+                c = self._coords[name]
+                if not c.getLocked(state):
+                    c.setValue(state, v, False)
+            self._model.assemble(state)
+            actual = self.current_pose()
+            verify_readback(expected, actual)
+            self._model.realizePosition(state)
+        except Exception as exc:
+            self._restore_q(saved_q)
+            if isinstance(exc, GripLabError):
+                raise
+            raise self._wrap(exc) from exc
+        return actual
+
+    @staticmethod
+    def _wrap(exc: Exception) -> GripLabError:
+        return GripLabError(
+            Reason.ASSEMBLY_MISMATCH, f"pose could not be assembled: {type(exc).__name__}: {exc}"
+        )
+
+    def _restore_q(self, saved_q) -> None:
+        """Put back the generalised coordinates exactly as they were before a rejected pose."""
+        self._state.setQ(saved_q)
+        self._model.realizePosition(self._state)
+
+    def current_pose(self) -> dict[str, float]:
+        return {n: float(self._coords[n].getValue(self._state)) for n in self._independent}
+
+    # -- geometry -------------------------------------------------------------
+    @staticmethod
+    def _np(v) -> np.ndarray:
+        return np.array([v.get(0), v.get(1), v.get(2)], dtype=np.float64)
+
+    def point_in_ground(self, body: str, local: Vec3) -> np.ndarray:
+        b = self._body(body)
+        loc = vec3_arg(local, "local")
+        if b is None:
+            return loc
+        return self._np(b.findStationLocationInGround(self._state, self._osim.Vec3(*loc.tolist())))
+
+    def vector_to_ground(self, frame: str, vec: Vec3) -> np.ndarray:
+        b = self._body(frame)
+        v = vec3_arg(vec, "vec")
+        if b is None:
+            return v
+        return self._np(b.expressVectorInGround(self._state, self._osim.Vec3(*v.tolist())))
+
+    # -- jacobians ---------------------------------------------------------------
+    def point_jacobian(
+        self, body: str, local: Vec3, coordinates: Sequence[str], step: float
+    ) -> np.ndarray:
+        self._body(body)
+        local = vec3_arg(local, "local")
+        coordinates = list(coordinates)
+        for c in coordinates:
+            self._coordinate(c)
+        for c in coordinates:
+            self._reject_dependent(c)
+        if len(set(coordinates)) != len(coordinates):
+            raise GripLabError(
+                Reason.INVALID_INPUT, f"duplicate coordinate names in {coordinates!r}"
+            )
+        saved = self.current_pose()
+
+        def point_fn(values: Sequence[float]) -> np.ndarray:
+            self.set_pose({**saved, **dict(zip(coordinates, values))}, check_range=False)
+            return self.point_in_ground(body, local)
+
+        try:
+            return jacobian_columns(point_fn, [saved[c] for c in coordinates], step)
+        finally:
+            self.set_pose(saved, check_range=False)
