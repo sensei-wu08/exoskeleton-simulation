@@ -150,8 +150,11 @@ def strict_json_loads(text: str) -> Any:
             parse_float=_reject_non_finite_float,
             object_pairs_hook=_no_duplicates,
         )
-    except json.JSONDecodeError as exc:
-        raise GripLabError(Reason.INVALID_INPUT, f"invalid JSON: {exc}") from None
+    except (ValueError, RecursionError) as exc:
+        # JSONDecodeError is a ValueError; a >4300-digit integer raises a bare ValueError and
+        # deep nesting a RecursionError. GripLabError is not a ValueError, so our own hook
+        # errors pass through untouched.
+        raise GripLabError(Reason.INVALID_INPUT, f"invalid JSON: {exc}") from exc
 
 
 # ------------------------------------------------------------------ field helpers

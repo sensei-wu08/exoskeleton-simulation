@@ -577,3 +577,36 @@ def test_error_is_griplab_error_with_message():
     with pytest.raises(GripLabError) as ei:
         parse_case(edited(first(), lambda d: d["poses"][0].update(unit="grad")))
     assert "grad" in ei.value.message
+
+
+# ---------------------------------------------------------------- decode-failure wrapping
+
+
+def test_strict_json_wraps_huge_integer():
+    with pytest.raises(GripLabError) as ei:
+        strict_json_loads('{"a": ' + "9" * 5000 + "}")
+    assert ei.value.reason == Reason.INVALID_INPUT
+
+
+def test_strict_json_wraps_deep_nesting():
+    with pytest.raises(GripLabError) as ei:
+        strict_json_loads("[" * 100000)
+    assert ei.value.reason == Reason.INVALID_INPUT
+
+
+def test_strict_json_hook_error_not_rewrapped():
+    with pytest.raises(GripLabError) as ei:
+        strict_json_loads('{"a": NaN}')
+    assert "NaN" in ei.value.message  # our own message, not a generic wrapper
+
+
+@pytest.mark.parametrize("bad", [[], [1, 2], "x", None, 5])
+def test_human_contribution_must_be_object(bad):
+    d = edited(first(), lambda d: d["scope"].update(human_contribution_Nm=bad))
+    expect(d, Reason.INVALID_INPUT, "scope.human_contribution_Nm")
+
+
+@pytest.mark.parametrize("bad", [[], [1], 5, "x", True])
+def test_pose_range_must_be_object_or_null(bad):
+    d = edited(first(), lambda d: d.update(pose_range=bad))
+    expect(d, Reason.INVALID_INPUT, "pose_range")
