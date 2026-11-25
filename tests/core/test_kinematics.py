@@ -152,3 +152,12 @@ def test_step_check_zero_tolerances_accepted():
     assert step_check([1.0], [1.0], 0.0, 0.0).outcome is Outcome.PASS
     assert step_check([1.0], [1.0 + 1e-9], 0.0, 0.0).outcome is Outcome.FAIL
     assert step_check([], [], 1e-6, 1e-4).outcome is Outcome.PASS
+
+
+@pytest.mark.parametrize(
+    "abs_tol, rel_tol",
+    [(None, 1e-4), (1e-6, None), ("1e-6", 1e-4), (True, 1e-4), (1e-6, False), ([1e-6], 1e-4)],
+)
+def test_step_check_rejects_non_numeric_tolerances(abs_tol, rel_tol):
+    with pytest.raises(ValueError, match="tol"):
+        step_check([1.0], [1.0], abs_tol, rel_tol)
