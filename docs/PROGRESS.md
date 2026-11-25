@@ -1,21 +1,24 @@
 # griplab progress
 
-## 2026-11-25 - S1 (Tasks 1-5) done; CP1 not yet run
-- Tasks done:
-  - 1: repo scaffold, `griplab` env, imported reference, opensim gate in `tests/conftest.py`.
-  - 2: `core/states.py` (result states, Reason codes, `Check`, `GripLabError`); `core/units.py` (`to_rad`/`to_m`, reject NaN/inf).
-  - 3: `core/case.py` (case dataclasses, `Vec3`, `strict_json_loads`, `parse_case`/`load_case` with dotted-field errors); `cases/first_case_load_only.json`; `tests/fixtures/analytic_case.json`.
-  - 4: `core/backend.py` (`KinematicsBackend` protocol, shared name-error helper); `core/kinematics.py` (`verify_readback`, `jacobian_columns`, `holding_torques`, `step_check`); `core/analytic.py` (`PlanarFinger`).
-  - 5: `core/demand.py` (`Demand`, `compute_demand`: holding torques, assistance target, derivative step check).
-- Follow-up fixes after Task 5: stricter case validation (tolerances > 0 and fine step < coarse step; at least one pose; pose values, demand and target coordinate lists non-empty and duplicate-free; `human_contribution_Nm` keys must be target coordinates); shape and tolerance guards in `holding_torques`/`step_check`; a stub-module test runs the opensim-missing gate path on this machine.
-- Tolerances are validated when `Tolerances(...)` is built, so case files and code share one rule; `step_check` rejects non-numeric tolerances with `ValueError`.
-- Tests: 289 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
-- Last commit: `edb3c86` (fix: step_check rejects non-numeric tolerances with ValueError)
-- Next: CP1 whole-branch review, then `git tag cp-1`; then S2 (Task 6).
-- Decisions made (Michael confirmed on 2026-11-25):
-  - Case files: unknown keys rejected at every level; `schema` must be `griplab-case/0.1`; `tolerances` keys are the `Tolerances` field names; hardware `speed` in m/s; force units must be `N`; missing case file gives `INVALID_INPUT`.
-  - `step_check` reports the element with the worst diff/allowance ratio: `value` is that element's diff and `threshold` its allowance, so PASS exactly when value <= threshold. (The plan said "value = max abs diff"; that could show a PASS with value > threshold.)
-  - `"ground"` is accepted as a frame by `point_in_ground`/`vector_to_ground`; it is not listed in `body_names()`.
-  - Dependent and locked coordinate rules are documented on the protocol and get exercised by the OpenSim backend (Task 8).
+## 2026-11-25 - S2 (Tasks 6-9) done; M0 reference reproduced
+- S1 (Tasks 1-5) closed with checkpoint CP1: tag `cp-1` at `e36495c`.
+- Tasks done in S2:
+  - 6: `osim/environment.py` (version/hash helpers, environment identity) and `osim/model.py` (`LoadedModel`, classified `load_model`; no `opensim.log` written; unreadable file classified).
+  - 7: `osim/audit.py` (machine-readable model audit: bodies, joints, coordinates, frames, constraints, forces, markers, computed suitability).
+  - 8: `osim/backend.py` (`OpenSimBackend`: verified pose, range/missing/dependent/locked rules, exact pose restore, Jacobians, no raw OpenSim exceptions); shared test fixtures (`lm`, `backend`, `first_case`, `fresh_backend`) and `tests/fixtures/seeds.py`.
+  - 9: `reference.py` (`ReferenceRecord`, `load_reference`, `reference_applies`, `compare_to_reference`). **The first-case reference holding torques are reproduced bit-identically (max diff 0.0 N·m) on the local model.**
+- Tests: 474 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: see `git log --oneline -1` (S2 close).
+- Next: S3 = Tasks 10-11 (report bundle, CLI), then CP2 and tag `cp-2`.
+- Decisions made in S2 (change if you disagree):
+  - The plan's path to the old smoke tests was stale; Task 6 ported them from `Simulation - prosthetics y1/wt-g1-model-loading/`.
+  - OpenSim not importable inside `load_model` is reported as `OPENSIM_VERSION_MISMATCH` (exit code 4); there is no separate reason.
+  - Unreadable model file is reported as `MODEL_NOT_FOUND` ("cannot read").
+  - Real-model seeds `pip-dorsal`/`dip-dorsal`/`mcp-dorsal` are not in `tests/fixtures/seeds.py` yet; Tasks 15/19 add them with their case files.
+  - Failures inside OpenSim calls (restore, readback, point/vector queries) become `ASSEMBLY_MISMATCH` with the original message.
+  - Non-finite vector components now give `NON_FINITE` (wrong shape/type still `INVALID_INPUT`) in both backends.
+  - A NaN torque on a pose the reference covers FAILs the reference check (`NON_FINITE`), not "not applicable".
 - Notes for later tasks:
-  - A non-finite torque raises `STEP_CHECK_FAILED` (its check carries reason `NON_FINITE`).
+  - Real-model results can differ by up to ~3e-11 N·m depending on earlier calls on the same model state (OpenSim assembler internals); the same call sequence on a fresh model is bit-exact. The reference check uses a fresh backend. See `docs/reproducibility-notes.md`.
+  - Building an `OpenSimBackend` changes the shared loaded model (assembly accuracy, state); don't mix two backends on one `LoadedModel`.
+  - `ReferenceRecord.pose_deg` is a plain dict (per the plan's signature); a pose given in rad is never matched against the reference (no conversion).
