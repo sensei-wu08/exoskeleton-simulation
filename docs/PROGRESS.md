@@ -8,8 +8,9 @@
   - 4: `core/backend.py` (`KinematicsBackend` protocol, shared name-error helper); `core/kinematics.py` (`verify_readback`, `jacobian_columns`, `holding_torques`, `step_check`); `core/analytic.py` (`PlanarFinger`).
   - 5: `core/demand.py` (`Demand`, `compute_demand`: holding torques, assistance target, derivative step check).
 - Follow-up fixes after Task 5: stricter case validation (tolerances > 0 and fine step < coarse step; at least one pose; pose values, demand and target coordinate lists non-empty and duplicate-free; `human_contribution_Nm` keys must be target coordinates); shape and tolerance guards in `holding_torques`/`step_check`; a stub-module test runs the opensim-missing gate path on this machine.
-- Tests: 271 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
-- Last commit: `4afb22a` (test: exercise opensim-missing gate path with a stub module)
+- Tolerances are validated when `Tolerances(...)` is built, so case files and code share one rule; `step_check` rejects non-numeric tolerances with `ValueError`.
+- Tests: 289 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: `edb3c86` (fix: step_check rejects non-numeric tolerances with ValueError)
 - Next: CP1 whole-branch review, then `git tag cp-1`; then S2 (Task 6).
 - Decisions made (Michael confirmed on 2026-11-25):
   - Case files: unknown keys rejected at every level; `schema` must be `griplab-case/0.1`; `tolerances` keys are the `Tolerances` field names; hardware `speed` in m/s; force units must be `N`; missing case file gives `INVALID_INPUT`.
@@ -17,5 +18,4 @@
   - `"ground"` is accepted as a frame by `point_in_ground`/`vector_to_ground`; it is not listed in `body_names()`.
   - Dependent and locked coordinate rules are documented on the protocol and get exercised by the OpenSim backend (Task 8).
 - Notes for later tasks:
-  - Case files reject zero tolerances, but `Tolerances(...)` built in code and `step_check` still accept 0 (used by one test).
   - A non-finite torque raises `STEP_CHECK_FAILED` (its check carries reason `NON_FINITE`).
