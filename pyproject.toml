@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 dependencies = ["numpy", "scipy"]
 
 [project.scripts]
-griplab = "griplab.cli:main"
+griplab = "griplab.cli:entry"
 
 [tool.setuptools.packages.find]
 where = ["src"]

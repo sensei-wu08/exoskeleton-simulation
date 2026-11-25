@@ -203,8 +203,13 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     else:
         head = f"OK: {total} pose(s) computed"
     lines = [head]
+    messages = {p.pose_id: p.message for p in run.poses if p.error is not None}
     for r in rows:
-        if r["value"] is None:
+        if r["status"] == "failed":
+            shown = f"failed ({r['reason']})"
+            if messages.get(r["pose_id"]):
+                shown += f": {messages[r['pose_id']]}"
+        elif r["value"] is None:
             shown = f"unknown ({r['reason']})"
         else:
             shown = f"{_format_value(r['value'])} {r['unit']}"
@@ -213,10 +218,24 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     return lines
 
 
+def _check_output_target(out_root: Path, run_id: str) -> None:
+    """Fail early (before the pipeline runs) when the result or its temp dir already exists."""
+    for name in (run_id, f".tmp-{run_id}"):
+        if os.path.lexists(out_root / name):
+            raise GripLabError(
+                Reason.OUTPUT_EXISTS, f"result directory already exists: {out_root / name}"
+            )
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
+    out_root = Path(args.out).resolve()
+    if os.path.lexists(out_root) and not out_root.is_dir():
+        raise GripLabError(Reason.INVALID_INPUT, f"--out is not a directory: {out_root}", "out")
     case = load_case(Path(args.case).resolve())
     reference = resolve_reference(case)
-    out_root = Path(args.out).resolve()
+    run_id = make_run_id()
+    _check_output_target(out_root, run_id)
+    ignored_model = args.backend == "analytic" and bool(args.model or case.model.path)
 
     if args.backend == "analytic":
         backend = PlanarFinger()
@@ -241,10 +260,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         }
         environment = environment_identity()
 
-    run_id = make_run_id()
     started = _utc_now()
     run = run_pipeline(case, backend, reference)
     finished = _utc_now()
+    if ignored_model:
+        run.logs.append("a model was given but the model is ignored for the analytic backend")
 
     has_check = any(p.reference_check is not None for p in run.poses)
     report = build_report(
@@ -299,11 +319,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    try:  # a console that cannot show a character must not crash the summary
-        sys.stdout.reconfigure(errors="replace")
-        sys.stderr.reconfigure(errors="replace")
-    except Exception:
-        pass
     try:
         args = _build_parser().parse_args(argv)
     except SystemExit as exc:  # argparse: 0 for --help, 2 for a usage error
@@ -321,5 +336,18 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_FAILED
 
 
+def entry() -> int:
+    """Console-script entry: make output UTF-8 (so ``N·m`` prints), then run ``main``.
+
+    ``main`` itself never changes the global streams, so tests can call it freely.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass  # not a text stream that can be reconfigured
+    return main()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(entry())

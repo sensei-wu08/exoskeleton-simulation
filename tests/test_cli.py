@@ -393,3 +393,95 @@ def test_audit_writes_json(model_path, tmp_path):
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["suitability"]["static_external_load"] == "supported"
     assert any(c["name"] == "PIP_flex" for c in data["coordinates"])
+
+
+# ------------------------------------------------------------------ fix round 1
+
+
+def test_out_is_a_file_exit_2_before_anything_runs(tmp_path, capsys):
+    out = tmp_path / "afile"
+    out.write_text("x")
+    # the case path does not even exist: --out is checked first
+    code = cli.main(["run", str(tmp_path / "nocase.json"), "--out", str(out), "--backend", "analytic"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: out)" in err
+    assert out.read_text() == "x"
+
+
+def test_existing_run_dir_detected_before_the_pipeline_runs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "make_run_id", lambda: "fixed-run")
+    called = []
+    monkeypatch.setattr(cli, "run_pipeline", lambda *a, **k: called.append(1))
+    out = tmp_path / "out"
+    (out / "fixed-run").mkdir(parents=True)
+    assert run_analytic(write_case(tmp_path), out) == 2
+    assert called == []
+    assert "error: output_exists:" in capsys.readouterr().err
+
+
+def test_existing_tmp_dir_detected_before_the_pipeline_runs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "make_run_id", lambda: "fixed-run")
+    called = []
+    monkeypatch.setattr(cli, "run_pipeline", lambda *a, **k: called.append(1))
+    out = tmp_path / "out"
+    (out / ".tmp-fixed-run").mkdir(parents=True)
+    assert run_analytic(write_case(tmp_path), out) == 2
+    assert called == []
+    assert "error: output_exists:" in capsys.readouterr().err
+
+
+def test_failed_pose_summary_line_names_the_problem(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path, TWO_POSES), tmp_path / "out") == 5
+    lines = capsys.readouterr().out.splitlines()
+    (line,) = [x for x in lines if x.startswith("p1  pose:")]
+    assert "failed (missing_field)" in line and "DIP_flex" in line and line.endswith("[failed]")
+
+
+def test_main_does_not_touch_global_streams(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sys.stdout, "reconfigure", lambda **k: calls.append(k), raising=False)
+    monkeypatch.setattr(sys.stderr, "reconfigure", lambda **k: calls.append(k), raising=False)
+    assert run_analytic(write_case(tmp_path), tmp_path / "out") == 0
+    assert calls == []
+
+
+def test_entry_configures_streams_as_utf8_replace(monkeypatch):
+    calls = []
+    monkeypatch.setattr(sys.stdout, "reconfigure", lambda **k: calls.append(k), raising=False)
+    monkeypatch.setattr(sys.stderr, "reconfigure", lambda **k: calls.append(k), raising=False)
+    monkeypatch.setattr(cli, "main", lambda argv=None: 7)
+    assert cli.entry() == 7
+    assert calls == [{"encoding": "utf-8", "errors": "replace"}] * 2
+
+
+def test_python_m_prints_units_as_utf8(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(tmp_path),
+         "--backend", "analytic"],
+        capture_output=True, cwd=REPO,
+    )
+    assert done.returncode == 0
+    assert "N·m".encode("utf-8") in done.stdout
+
+
+def test_analytic_run_logs_that_a_model_is_ignored(tmp_path, capsys):
+    out = tmp_path / "out"
+    code = cli.main(["run", str(FIXTURE), "--out", str(out), "--backend", "analytic",
+                     "--model", str(tmp_path / "whatever.osim")])
+    assert code == 0
+    assert any("model is ignored for the analytic backend" in x for x in report_of(out)["logs"])
+    assert "model is ignored for the analytic backend" in capsys.readouterr().out
+
+
+def test_analytic_run_logs_ignored_case_model_path(tmp_path):
+    case = write_case(tmp_path, **{"model.path": str(tmp_path / "x.osim")})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 0
+    assert any("model is ignored for the analytic backend" in x for x in report_of(out)["logs"])
+
+
+def test_analytic_run_without_model_has_no_ignore_note(tmp_path):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
+    assert not any("ignored" in x for x in report_of(out)["logs"])

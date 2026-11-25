@@ -287,3 +287,22 @@ def test_case_is_not_mutated():
     before = copy.deepcopy(case.raw)
     run_pipeline(case, PlanarFinger())
     assert case.raw == before
+
+
+def test_row_reasons_do_not_depend_on_one_shared_demand_reason():
+    import dataclasses
+
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], load=None), PlanarFinger())
+    pose = run.poses[0]
+    # a demand whose single reason disagrees with what is actually unknown
+    pose.demand = dataclasses.replace(pose.demand, reason=Reason.ASSISTANCE_UNRESOLVED)
+    rows = {r["output"]: r for r in rows_for(run)}
+    assert rows["holding_torque:PIP_flex"]["reason"] == "load_unknown"
+    assert rows["assistance_target:PIP_flex"]["reason"] == "load_unknown"
+
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    pose = run.poses[0]
+    pose.demand = dataclasses.replace(pose.demand, reason=Reason.LOAD_UNKNOWN, assistance_Nm=(None,))
+    rows = {r["output"]: r for r in rows_for(run)}
+    assert rows["holding_torque:PIP_flex"]["reason"] == ""
+    assert rows["assistance_target:PIP_flex"]["reason"] == "assistance_unresolved"

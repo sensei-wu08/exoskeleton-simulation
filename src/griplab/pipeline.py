@@ -205,19 +205,24 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
             rows.append(row(pose.pose_id, "pose", None, "", STATUS_FAILED, pose.error.value))
             continue
         demand = pose.demand
-        demand_reason = (demand.reason or Reason.LOAD_UNKNOWN).value
+        # Each unknown gets its own reason. Holding torques are unknown only without a load;
+        # an unknown assistance target is the same cause when there is no load, otherwise the
+        # human contribution is missing.
+        holding_known = demand.holding_Nm is not None
         for i, coord in enumerate(demand.coordinate_order):
-            value = None if demand.holding_Nm is None else demand.holding_Nm[i]
+            value = demand.holding_Nm[i] if holding_known else None
             rows.append(
                 row(pose.pose_id, f"holding_torque:{coord}", value, TORQUE_UNIT,
                     STATUS_OK if value is not None else STATUS_UNASSESSED,
-                    "" if value is not None else demand_reason)
+                    "" if value is not None else Reason.LOAD_UNKNOWN.value)
             )
+        assistance_reason = (
+            Reason.ASSISTANCE_UNRESOLVED if holding_known else Reason.LOAD_UNKNOWN
+        ).value
         for coord, value in zip(demand.target_coordinates, demand.assistance_Nm):
-            fallback = (demand.reason or Reason.ASSISTANCE_UNRESOLVED).value
             rows.append(
                 row(pose.pose_id, f"assistance_target:{coord}", value, TORQUE_UNIT,
                     STATUS_OK if value is not None else STATUS_UNASSESSED,
-                    "" if value is not None else fallback)
+                    "" if value is not None else assistance_reason)
             )
     return rows
