@@ -47,7 +47,8 @@ def _body_entry(body: Any) -> dict:
     inertia = body.getInertia()
     components = [*_vec3(inertia.getMoments()), *_vec3(inertia.getProducts())]
     # A non-finite component is unknown, which is not zero: it must not count as a zero inertia.
-    zero = all(c is not None for c in components) and is_zero_inertia(components)
+    # None (unknown) when any component is non-finite; never False, which would read as "known, non-zero".
+    zero = is_zero_inertia(components) if all(c is not None for c in components) else None
     return {"name": str(body.getName()), "mass_kg": _finite(body.getMass()), "inertia_zero": zero}
 
 
@@ -100,6 +101,8 @@ def suitability(bodies: list[dict], coordinates: list[dict]) -> dict:
     static = "supported" if independent else "unsupported: no independent coordinates"
     if not bodies:
         dynamics = "unsupported: no bodies"
+    elif unknown := [b["name"] for b in bodies if b["mass_kg"] is None or b["inertia_zero"] is None]:
+        dynamics = f"unassessed: mass/inertia unknown for {', '.join(unknown)}"
     elif all(b["mass_kg"] == 0 and b["inertia_zero"] for b in bodies):
         dynamics = "unsupported: all masses/inertias zero"
     else:

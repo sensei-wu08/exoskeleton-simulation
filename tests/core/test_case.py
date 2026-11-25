@@ -484,9 +484,94 @@ def test_bool_hardware_value_is_non_finite():
     expect(d, Reason.NON_FINITE, "hardware.max_push")
 
 
-def test_hardware_speed_is_m_per_s():
-    d = edited(analytic(), lambda d: d["hardware"].update(speed=0.02))
+def test_hardware_speed_m_per_s_needs_unit():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=0.02, speed_unit="m/s"))
     assert parse_case(d).hardware.speed_m_per_s == 0.02
+
+
+def test_hardware_speed_mm_per_s_is_converted_once():
+    d = edited(
+        analytic(),
+        lambda d: d["hardware"].update(speed=10, speed_unit="mm/s", length_unit="mm"),
+    )
+    case = parse_case(d)
+    assert case.hardware.speed_m_per_s == 0.01
+    assert case.raw["hardware"]["speed"] == 10 and case.raw["hardware"]["speed_unit"] == "mm/s"
+
+
+def test_hardware_speed_without_unit_rejected():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=10))
+    expect(d, Reason.MISSING_FIELD, "hardware.speed_unit")
+
+
+def test_hardware_speed_unknown_unit_rejected():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=10, speed_unit="km/h"))
+    expect(d, Reason.UNIT_UNKNOWN, "hardware.speed_unit")
+
+
+def test_hardware_null_speed_needs_no_unit():
+    d = edited(analytic(), lambda d: d["hardware"].update(speed=None))
+    assert parse_case(d).hardware.speed_m_per_s is None
+
+
+def test_candidate_source_reference_rejected():
+    d = edited(analytic(), lambda d: d["candidates"][0].update(source="reference"))
+    expect(d, Reason.INVALID_INPUT, "candidates[0].source")
+
+
+@pytest.mark.parametrize("src", ["synthetic_fixture", "computed"])
+def test_candidate_source_other_labels_accepted(src):
+    d = edited(analytic(), lambda d: d["candidates"][0].update(source=src))
+    assert parse_case(d).candidates[0].source.value == src
+
+
+def test_stroke_above_max_length_rejected_when_min_length_null():
+    d = edited(analytic(), lambda d: d["hardware"].update(min_length=None, max_length=70, stroke=80))
+    expect(d, Reason.INVALID_INPUT, "hardware.stroke")
+
+
+def test_stroke_within_max_length_accepted_when_min_length_null():
+    d = edited(analytic(), lambda d: d["hardware"].update(min_length=None, max_length=70, stroke=60))
+    assert parse_case(d).hardware.stroke_m == 0.06
+
+
+_SHA = "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa"
+
+
+@pytest.mark.parametrize("key", ["sha256", "reference_sha256"])
+@pytest.mark.parametrize("bad", ["abc", "z" * 64, _SHA + "0", "", " " + _SHA[1:]])
+def test_malformed_sha256_rejected(key, bad):
+    d = edited(first(), lambda d: d["model"].update({key: bad}))
+    expect(d, Reason.INVALID_INPUT, f"model.{key}")
+
+
+@pytest.mark.parametrize("key", ["sha256", "reference_sha256"])
+def test_sha256_is_lowercased_and_null_allowed(key):
+    d = edited(first(), lambda d: d["model"].update({key: _SHA.upper()}))
+    assert getattr(parse_case(d).model, key) == _SHA
+    d = edited(first(), lambda d: d["model"].update({key: None}))
+    assert getattr(parse_case(d).model, key) is None
+
+
+@pytest.mark.parametrize("name", ["step_abs_Nm", "step_rel", "residual_Nm", "min_separation_m"])
+def test_huge_int_tolerance_is_a_clean_error(name):
+    with pytest.raises(GripLabError) as e:
+        Tolerances(**{name: 10**400})
+    assert e.value.reason == Reason.INVALID_INPUT and e.value.field == f"tolerances.{name}"
+
+
+def test_huge_int_tolerance_in_case_file_is_a_clean_error():
+    # json parses 10**400 as an int; _num's float() overflow is reported as NON_FINITE there.
+    d = edited(first(), lambda d: d.update(tolerances={"residual_Nm": 10**400}))
+    with pytest.raises(GripLabError) as e:
+        parse_case(d)
+    assert e.value.field == "tolerances.residual_Nm"
+
+
+def test_huge_int_in_steps_is_a_clean_error():
+    with pytest.raises(GripLabError) as e:
+        Tolerances(steps_rad=(10**400, 1e-6))
+    assert e.value.reason == Reason.INVALID_INPUT and e.value.field == "tolerances.steps_rad"
 
 
 # ---------------------------------------------------------------- tolerances
@@ -723,3 +808,9 @@ def test_pose_time_s_negative_rejected(t):
         parse_case(d)
     assert e.value.reason is Reason.INVALID_INPUT
     assert e.value.field == "poses[0].time_s"
+
+
+def test_enormous_int_tolerance_does_not_crash_on_repr():
+    with pytest.raises(GripLabError) as e:
+        Tolerances(residual_Nm=10**5000)
+    assert e.value.reason == Reason.INVALID_INPUT and e.value.field == "tolerances.residual_Nm"

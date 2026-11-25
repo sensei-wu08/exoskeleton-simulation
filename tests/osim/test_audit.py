@@ -117,10 +117,66 @@ def test_suitability_nonzero_mass_or_inertia_supports_dynamics():
     assert suitability([_body(0.0, False)], [_coord(False)])["dynamics"] == "supported"
 
 
-def test_suitability_unknown_mass_is_not_zero():
-    assert suitability([_body(None, True)], [_coord(False)])["dynamics"] == "supported"
+def test_suitability_unknown_mass_is_unassessed_not_supported():
+    s = suitability([_body(None, True)], [_coord(False)])
+    assert s["dynamics"] == "unassessed: mass/inertia unknown for b"
+
+
+def test_suitability_unknown_inertia_is_unassessed_and_names_bodies():
+    bodies = [
+        {"name": "p1", "mass_kg": 0.1, "inertia_zero": None},
+        {"name": "p2", "mass_kg": None, "inertia_zero": True},
+        {"name": "p3", "mass_kg": 0.1, "inertia_zero": False},
+    ]
+    s = suitability(bodies, [_coord(False)])
+    assert s["dynamics"] == "unassessed: mass/inertia unknown for p1, p2"
+
+
+def test_suitability_unknown_mass_with_other_known_nonzero_body_still_unassessed():
+    bodies = [_body(0.5, False), {"name": "x", "mass_kg": None, "inertia_zero": False}]
+    assert suitability(bodies, [_coord(False)])["dynamics"] == "unassessed: mass/inertia unknown for x"
 
 
 def test_suitability_needs_an_independent_coordinate():
     assert suitability([_body(0.0, True)], [_coord(True)])["static_external_load"].startswith("unsupported")
     assert suitability([_body(0.0, True)], [])["static_external_load"].startswith("unsupported")
+
+
+class _V:
+    def __init__(self, *xs):
+        self._xs = xs
+
+    def get(self, i):
+        return self._xs[i]
+
+
+class _FakeBody:
+    def __init__(self, mass, moments, products):
+        self._m, self._mo, self._p = mass, moments, products
+
+    def getName(self):
+        return "fake"
+
+    def getMass(self):
+        return self._m
+
+    def getInertia(self):
+        outer = self
+
+        class _I:
+            def getMoments(self):
+                return _V(*outer._mo)
+
+            def getProducts(self):
+                return _V(*outer._p)
+
+        return _I()
+
+
+def test_body_entry_non_finite_inertia_is_unknown_not_false():
+    from griplab.osim.audit import _body_entry
+
+    e = _body_entry(_FakeBody(0.0, (0.0, float("nan"), 0.0), (0.0, 0.0, 0.0)))
+    assert e["inertia_zero"] is None
+    assert _body_entry(_FakeBody(0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))["inertia_zero"] is True
+    assert _body_entry(_FakeBody(0.0, (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)))["inertia_zero"] is False

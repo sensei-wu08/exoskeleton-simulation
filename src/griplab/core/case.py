@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,8 @@ SCHEMA = "griplab-case/0.1"
 _DIRECTIONS = ("push", "pull", "both")
 _SOLVERS = ("single", "coupled")
 _LENGTH_EPS = 1e-12
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+_SPEED_UNITS = {"m/s": 1.0, "mm/s": 1e-3}
 
 
 # ------------------------------------------------------------------ dataclasses
@@ -62,8 +65,13 @@ class Tolerances:
 def _check_positive_finite(value: Any, path: str) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise _fail(Reason.INVALID_INPUT, f"expected a number, got {type(value).__name__}", path)
-    if not (math.isfinite(value) and value > 0):
-        raise _fail(Reason.INVALID_INPUT, f"must be finite and greater than 0, got {value!r}", path)
+    try:
+        ok = math.isfinite(value) and value > 0
+        shown = repr(value)
+    except (OverflowError, ValueError):  # an int too large for a float, or too long to print
+        ok, shown = False, "an integer too large for a float"
+    if not ok:
+        raise _fail(Reason.INVALID_INPUT, f"must be finite and greater than 0, got {shown}", path)
 
 
 @dataclass(frozen=True)
@@ -285,12 +293,21 @@ def _parse_model(raw: Any, base_dir: Path | None) -> ModelRef:
             raise _fail(Reason.INVALID_INPUT, "expected a non-empty string or null", "model.path")
         if base_dir is not None and not Path(path).is_absolute():
             path = str((Path(base_dir) / path).resolve())
+    digests: dict[str, str | None] = {}
     for key in ("sha256", "reference_sha256"):
-        if m[key] is not None and not isinstance(m[key], str):
-            raise _fail(Reason.INVALID_INPUT, "expected a string or null", f"model.{key}")
+        v = m[key]
+        if v is not None:
+            if not isinstance(v, str):
+                raise _fail(Reason.INVALID_INPUT, "expected a string or null", f"model.{key}")
+            if not _SHA256_RE.fullmatch(v):
+                raise _fail(
+                    Reason.INVALID_INPUT, "expected 64 hexadecimal characters or null", f"model.{key}"
+                )
+            v = v.lower()
+        digests[key] = v
     if not isinstance(m["allow_hash_mismatch"], bool):
         raise _fail(Reason.INVALID_INPUT, "expected true or false", "model.allow_hash_mismatch")
-    return ModelRef(path, m["sha256"], m["allow_hash_mismatch"], m["reference_sha256"])
+    return ModelRef(path, digests["sha256"], m["allow_hash_mismatch"], digests["reference_sha256"])
 
 
 def _parse_poses(raw: Any) -> tuple[NamedPose, ...]:
@@ -429,14 +446,16 @@ def _parse_candidates(raw: Any) -> tuple[Candidate, ...]:
                 f"allowed_direction must be one of {_DIRECTIONS}",
                 f"{p}.allowed_direction",
             )
+        allowed_sources = [s.value for s in Source if s is not Source.REFERENCE]
         try:
             source = Source(o["source"])
         except ValueError:
+            source = None
+        if source is None or source is Source.REFERENCE:
+            # An attachment input is never a reference result (hard rule 2).
             raise _fail(
-                Reason.INVALID_INPUT,
-                f"source must be one of {[s.value for s in Source]}",
-                f"{p}.source",
-            ) from None
+                Reason.INVALID_INPUT, f"source must be one of {allowed_sources}", f"{p}.source"
+            )
         out.append(Candidate(cid, a, b, o["allowed_direction"], source))
     return tuple(out)
 
@@ -459,6 +478,7 @@ def _parse_hardware(raw: Any) -> Hardware | None:
             "speed",
             "source",
         ),
+        ("speed_unit",),
     )
     hid = _str(o["id"], "hardware.id")
     _force_unit(o["force_unit"], "hardware.force_unit")
@@ -474,6 +494,19 @@ def _parse_hardware(raw: Any) -> Hardware | None:
         return v
 
     push, pull, speed = value("max_push"), value("max_pull"), value("speed")
+    if speed is not None:
+        unit = o.get("speed_unit")
+        if unit is None:
+            raise _fail(
+                Reason.MISSING_FIELD, "speed needs a speed_unit ('m/s' or 'mm/s')", "hardware.speed_unit"
+            )
+        if unit not in _SPEED_UNITS:
+            raise _fail(
+                Reason.UNIT_UNKNOWN,
+                f"unknown speed unit {unit!r}; expected one of {list(_SPEED_UNITS)}",
+                "hardware.speed_unit",
+            )
+        speed = speed * _SPEED_UNITS[unit]
     lengths = {}
     for key in ("min_length", "max_length", "stroke"):
         v = value(key)
@@ -483,6 +516,8 @@ def _parse_hardware(raw: Any) -> Hardware | None:
         raise _fail(Reason.INVALID_INPUT, "min_length exceeds max_length", "hardware.min_length")
     if lo is not None and hi is not None and stroke is not None and stroke > (hi - lo) + _LENGTH_EPS:
         raise _fail(Reason.INVALID_INPUT, "stroke exceeds max_length - min_length", "hardware.stroke")
+    if hi is not None and stroke is not None and stroke > hi + _LENGTH_EPS:
+        raise _fail(Reason.INVALID_INPUT, "stroke exceeds max_length", "hardware.stroke")
     return Hardware(hid, push, pull, lo, hi, stroke, speed, o["source"])
 
 

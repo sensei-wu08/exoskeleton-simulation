@@ -320,3 +320,61 @@ def test_target_outside_demand_coordinates_is_invalid_input(
     assert e.value.reason is Reason.INVALID_INPUT
     assert e.value.field == "scope.target_coordinates"
     assert "WRIST_flex" in str(e.value)
+
+
+# ---------------------------------------------------------------- input paths in errors
+
+
+def test_unknown_load_body_reports_input_path(finger_at_zero, load, scope):
+    bad = replace(load, body="Iphalanx9")
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, bad, scope, Tolerances())
+    assert e.value.reason is Reason.BODY_NOT_FOUND
+    assert e.value.field == "load.body"
+    assert "Iphalanx9" in str(e.value)
+
+
+def test_unknown_load_body_keeps_close_match_suggestion(finger_at_zero, load, scope):
+    bad = replace(load, body="iphalanx3x")
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, bad, scope, Tolerances())
+    assert e.value.field == "load.body"
+    assert "did you mean" in str(e.value) and "Iphalanx3" in str(e.value)
+
+
+def test_unknown_force_frame_reports_input_path(finger_at_zero, load, scope):
+    bad = replace(load, force_frame="Nowhere")
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, bad, scope, Tolerances())
+    assert e.value.reason is Reason.BODY_NOT_FOUND
+    assert e.value.field == "load.force_frame"
+    assert "Nowhere" in str(e.value)
+
+
+def test_ground_and_body_force_frames_are_accepted(finger_at_zero, load, scope):
+    for frame in ("ground", "Iphalanx3"):
+        compute_demand(finger_at_zero, replace(load, force_frame=frame), scope, Tolerances())
+
+
+def test_unknown_demand_coordinate_reports_scope_path(finger_at_zero, load, scope):
+    s = replace(scope, demand_coordinates=COORDS + ("WRIST_flex",))
+    with pytest.raises(GripLabError) as e:
+        compute_demand(finger_at_zero, load, s, Tolerances())
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "scope.demand_coordinates"
+    assert "WRIST_flex" in str(e.value)
+
+
+def test_dependent_demand_coordinate_reports_scope_path(load, scope):
+    class Dependent(PlanarFinger):
+        def coordinate_range(self, name):
+            if name == "DEP":
+                raise GripLabError(Reason.DEPENDENT_COORDINATE, "'DEP' is a dependent coordinate", "DEP")
+            return super().coordinate_range(name)
+
+    f = Dependent(LENGTHS)
+    s = replace(scope, demand_coordinates=COORDS + ("DEP",))
+    with pytest.raises(GripLabError) as e:
+        compute_demand(f, load, s, Tolerances())
+    assert e.value.reason is Reason.DEPENDENT_COORDINATE
+    assert e.value.field == "scope.demand_coordinates"

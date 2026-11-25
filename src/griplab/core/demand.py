@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from griplab.core.backend import KinematicsBackend
+from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import PointLoad, Scope, Tolerances
 from griplab.core.kinematics import holding_torques, step_check
 from griplab.core.states import Check, GripLabError, Outcome, Reason
@@ -37,6 +37,31 @@ def _f(x) -> float:
 
 def _vec3(v) -> tuple[float, float, float]:
     return (_f(v[0]), _f(v[1]), _f(v[2]))
+
+
+def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad, coords: tuple[str, ...]) -> None:
+    """Fail with the case-file path of the bad input, not the bad name (the backends only know the name)."""
+    if not backend.has_body(load.body):
+        err = unknown_name_error(Reason.BODY_NOT_FOUND, "body", load.body, backend.body_names())
+        raise GripLabError(err.reason, err.message, "load.body")
+    if load.force_frame != "ground" and not backend.has_body(load.force_frame):
+        known = ("ground", *backend.body_names())
+        err = unknown_name_error(Reason.BODY_NOT_FOUND, "force frame", load.force_frame, known)
+        raise GripLabError(err.reason, err.message, "load.force_frame")
+    independent = set(backend.independent_coordinates())
+    for c in coords:
+        if c in independent:
+            continue
+        try:
+            backend.coordinate_range(c)  # raises COORDINATE_NOT_FOUND for an unknown name
+        except GripLabError as exc:
+            raise GripLabError(exc.reason, exc.message, "scope.demand_coordinates") from None
+        # known to the model but not independent
+        raise GripLabError(
+            Reason.DEPENDENT_COORDINATE,
+            f"{c!r} is a dependent (constrained) coordinate; it cannot be differentiated independently",
+            "scope.demand_coordinates",
+        )
 
 
 def compute_demand(
@@ -74,6 +99,7 @@ def compute_demand(
             assumptions=assumptions,
         )
 
+    _validate_load_inputs(backend, load, coords)
     force = np.asarray(backend.vector_to_ground(load.force_frame, load.force_N), dtype=np.float64)
     point = np.asarray(backend.point_in_ground(load.body, load.point_local_m), dtype=np.float64)
     coarse_step, fine_step = tol.steps_rad
