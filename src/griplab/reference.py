@@ -147,6 +147,7 @@ def reference_not_applicable_check() -> Check:
     return Check(
         name=REFERENCE_CHECK_NAME,
         outcome=Outcome.NOT_APPLICABLE,
+        reason=Reason.UNSUPPORTED_SCOPE,
         message="the preserved reference covers only the first-case pose and load on a computed backend",
     )
 
@@ -154,10 +155,19 @@ def reference_not_applicable_check() -> Check:
 def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 1e-9) -> Check:
     """Compare holding torques to the reference: value is the max abs difference (N·m).
 
-    PASS when value <= abs_tol, else FAIL with REFERENCE_MISMATCH. Returns NOT_APPLICABLE
-    (never raises, never NaN) when the demand has no holding torques (LOAD_UNKNOWN), a
-    different coordinate order or length (UNSUPPORTED_SCOPE), or non-finite torques (NON_FINITE).
+    PASS when value <= abs_tol, else FAIL with REFERENCE_MISMATCH. NOT_APPLICABLE (never
+    raises) when the demand has no holding torques (LOAD_UNKNOWN) or a different coordinate
+    order or length (UNSUPPORTED_SCOPE). Non-finite holding torques are a FAIL with reason
+    NON_FINITE and no value (never NaN in the output). `abs_tol` must be a finite number >= 0
+    (not a bool), else ValueError.
     """
+    if (
+        isinstance(abs_tol, bool)
+        or not isinstance(abs_tol, (int, float))
+        or not math.isfinite(abs_tol)
+        or abs_tol < 0
+    ):
+        raise ValueError(f"abs_tol must be a finite number >= 0, got {abs_tol!r}")
 
     def na(reason: Reason, message: str) -> Check:
         return Check(REFERENCE_CHECK_NAME, Outcome.NOT_APPLICABLE, reason=reason, message=message)
@@ -171,7 +181,12 @@ def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 
             f"{list(ref.coordinate_order)!r}",
         )
     if not all(isinstance(t, (int, float)) and math.isfinite(t) for t in demand.holding_Nm):
-        return na(Reason.NON_FINITE, "holding torques are not finite")
+        return Check(
+            REFERENCE_CHECK_NAME,
+            Outcome.FAIL,
+            reason=Reason.NON_FINITE,
+            message="holding torques are not finite, so they cannot match the reference",
+        )
     value = max(abs(a - b) for a, b in zip(demand.holding_Nm, ref.holding_Nm))
     if value <= abs_tol:
         return Check(REFERENCE_CHECK_NAME, Outcome.PASS, value, abs_tol, "N·m")

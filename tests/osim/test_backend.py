@@ -9,32 +9,21 @@ import pytest
 from griplab.core.backend import KinematicsBackend
 from griplab.core.demand import compute_demand
 from griplab.core.states import GripLabError, Outcome, Reason, Source
+from model_helpers import backend_for, model_copy
 
 pytestmark = pytest.mark.opensim
 
 CONTACT = (0.001614, -0.023009, 0.004969)
-_BAD_VECTORS = [(1.0, 2.0), (1.0, 2.0, 3.0, 4.0), ("a", "b", "c"), (0.0, float("nan"), 0.0), None,
-                (0.0, float("inf"), 0.0)]
-
-
-def _model_copy(lm):
-    """A private copy of the session model (never mutate lm.model in a test)."""
-    import opensim as osim
-
-    return osim.Model(lm.model)
+# (vector, expected reason): wrong shape / non-numeric is INVALID_INPUT, NaN/inf is NON_FINITE
+_BAD_VECTORS = [((1.0, 2.0), Reason.INVALID_INPUT), ((1.0, 2.0, 3.0, 4.0), Reason.INVALID_INPUT),
+                (("a", "b", "c"), Reason.INVALID_INPUT), (None, Reason.INVALID_INPUT),
+                ((0.0, float("nan"), 0.0), Reason.NON_FINITE), ((0.0, float("inf"), 0.0), Reason.NON_FINITE)]
 
 
 def _q(b):
     """The backend's full generalised-coordinate vector (independent and dependent)."""
     q = b._state.getQ()
     return [q.get(i) for i in range(q.size())]
-
-
-def _backend_for(lm, model):
-    from griplab.osim.backend import OpenSimBackend
-
-    state = model.initSystem()
-    return OpenSimBackend(dataclasses.replace(lm, model=model, state=state))
 
 
 # --- the brief's tests ----------------------------------------------------------------------------
@@ -116,8 +105,8 @@ def test_assembly_mismatch_on_constrained_copy(lm, first_case):   # G11.4 on the
     import opensim as osim
 
     pose = first_case.poses[0].values_rad
-    model = _model_copy(lm)
-    probe = _backend_for(lm, model)
+    model = model_copy(lm)
+    probe = backend_for(lm, model)
     probe.set_pose(pose)
     p1_local, p3_local = (0.0, -0.02, 0.0), CONTACT
     dist = float(np.linalg.norm(probe.point_in_ground("Iphalanx3", p3_local)
@@ -127,7 +116,7 @@ def test_assembly_mismatch_on_constrained_copy(lm, first_case):   # G11.4 on the
                                           bodies.get("Iphalanx3"), osim.Vec3(*p3_local), dist)
     con.setName("griplab_test_distance")
     model.addConstraint(con)
-    b = _backend_for(lm, model)
+    b = backend_for(lm, model)
 
     held = b.set_pose(pose)            # the pose the distance was taken at still assembles
     far = dict(pose, PIP_flex=math.radians(5), DIP_flex=math.radians(5))
@@ -276,8 +265,8 @@ def test_jacobian_rejects_unknown_duplicate_coordinates(backend):
     assert e.value.reason is Reason.INVALID_INPUT
 
 
-@pytest.mark.parametrize("bad", _BAD_VECTORS)
-def test_malformed_vectors_rejected(backend, bad):
+@pytest.mark.parametrize("bad, reason", _BAD_VECTORS)
+def test_malformed_vectors_rejected(backend, bad, reason):
     before = backend.current_pose()
     for call, word in ((lambda: backend.point_in_ground("Iphalanx1", bad), "local"),
                        (lambda: backend.point_in_ground("ground", bad), "local"),
@@ -286,7 +275,7 @@ def test_malformed_vectors_rejected(backend, bad):
                        (lambda: backend.point_jacobian("Iphalanx3", bad, ["PIP_flex"], 1e-5), "local")):
         with pytest.raises(GripLabError) as e:
             call()
-        assert e.value.reason is Reason.INVALID_INPUT and word in str(e.value)
+        assert e.value.reason is reason and word in str(e.value)
     assert backend.current_pose() == before
 
 
@@ -311,7 +300,7 @@ def test_pose_restored_after_failure_mid_perturbation(backend, first_case, monke
 
 
 def test_failed_restore_does_not_mask_the_original_error(lm, first_case, monkeypatch):
-    b = _backend_for(lm, _model_copy(lm))
+    b = backend_for(lm, model_copy(lm))
     b.set_pose(first_case.poses[0].values_rad)
 
     def broken_restore(saved_q):
@@ -357,7 +346,7 @@ def test_failed_restore_does_not_mask_the_original_error(lm, first_case, monkeyp
 
 
 def test_point_queries_never_leak_raw_opensim_errors(lm, first_case):
-    b = _backend_for(lm, _model_copy(lm))
+    b = backend_for(lm, model_copy(lm))
     b.set_pose(first_case.poses[0].values_rad)
     real_body = b._bodies["Iphalanx3"]
 
@@ -380,7 +369,7 @@ def test_point_queries_never_leak_raw_opensim_errors(lm, first_case):
 
 
 def test_point_queries_re_realise_an_invalidated_state(lm, first_case):
-    b = _backend_for(lm, _model_copy(lm))
+    b = backend_for(lm, model_copy(lm))
     b.set_pose(first_case.poses[0].values_rad)
     p = b.point_in_ground("Iphalanx3", CONTACT)
     v = b.vector_to_ground("Iphalanx3", (1, 0, 0))
@@ -391,10 +380,10 @@ def test_point_queries_re_realise_an_invalidated_state(lm, first_case):
 
 
 def test_locked_coordinate_rule_on_copy(lm, first_case):   # G2.5
-    model = _model_copy(lm)
+    model = model_copy(lm)
     model.finalizeFromProperties()   # else the copy's coordinate set is not its own yet
     model.updCoordinateSet().get("thumb_flex").set_locked(True)   # locked at its default, 0
-    b = _backend_for(lm, model)
+    b = backend_for(lm, model)
     assert not lm.model.getCoordinateSet().get("thumb_flex").getLocked(lm.state)   # shared model untouched
     assert "thumb_flex" in b.independent_coordinates()          # still an independent DOF
     pose = first_case.poses[0].values_rad
@@ -413,7 +402,7 @@ def test_locked_coordinate_rule_on_copy(lm, first_case):   # G2.5
 
 
 def test_raw_assembly_exception_is_classified(lm, first_case):
-    b = _backend_for(lm, _model_copy(lm))
+    b = backend_for(lm, model_copy(lm))
     held = b.set_pose(first_case.poses[0].values_rad)
     real_model = b._model
 

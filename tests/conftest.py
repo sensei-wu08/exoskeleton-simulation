@@ -142,15 +142,9 @@ def fresh_backend(lm):
     """
     if lm is None:
         return None
-    import dataclasses
+    from model_helpers import backend_for, model_copy
 
-    import opensim as osim
-
-    from griplab.osim.backend import OpenSimBackend
-
-    model = osim.Model(lm.model)
-    state = model.initSystem()
-    return OpenSimBackend(dataclasses.replace(lm, model=model, state=state))
+    return backend_for(lm, model_copy(lm))
 
 
 @pytest.fixture

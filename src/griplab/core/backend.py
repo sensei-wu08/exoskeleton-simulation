@@ -30,7 +30,10 @@ def unknown_name_error(reason: Reason, kind: str, name: str, known: Iterable[str
 
 
 def vec3_arg(value, name: str) -> np.ndarray:
-    """Finite float64 array of shape (3,), else GripLabError(INVALID_INPUT) naming `name`."""
+    """Finite float64 array of shape (3,) else GripLabError naming `name`.
+
+    Wrong shape or non-numeric input is INVALID_INPUT; a NaN/inf component is NON_FINITE.
+    """
     try:
         arr = np.asarray(value, dtype=np.float64)
     except (TypeError, ValueError):
@@ -40,7 +43,7 @@ def vec3_arg(value, name: str) -> np.ndarray:
             Reason.INVALID_INPUT, f"{name} must have exactly 3 components, got shape {arr.shape}"
         )
     if not np.all(np.isfinite(arr)):
-        raise GripLabError(Reason.INVALID_INPUT, f"{name} must be finite, got {arr.tolist()}")
+        raise GripLabError(Reason.NON_FINITE, f"{name} must be finite, got {arr.tolist()}")
     return arr
 
 

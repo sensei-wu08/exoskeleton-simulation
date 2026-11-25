@@ -215,8 +215,11 @@ def test_set_pose_returns_readback_and_rejects_non_finite():
         assert e.value.reason is Reason.NON_FINITE
 
 
-_BAD_VECTORS = [(1.0, 2.0), (1.0, 2.0, 3.0, 4.0), ("a", "b", "c"), (0.0, float("nan"), 0.0), None,
-                (0.0, float("inf"), 0.0), ((1.0, 2.0), (3.0, 4.0), (5.0, 6.0))]
+_BAD_SHAPE = [(1.0, 2.0), (1.0, 2.0, 3.0, 4.0), ("a", "b", "c"), None,
+              ((1.0, 2.0), (3.0, 4.0), (5.0, 6.0))]
+_NON_FINITE = [(0.0, float("nan"), 0.0), (0.0, float("inf"), 0.0)]
+# (vector, expected reason): wrong shape / non-numeric is INVALID_INPUT, NaN/inf is NON_FINITE
+_BAD_VECTORS = [(v, Reason.INVALID_INPUT) for v in _BAD_SHAPE] + [(v, Reason.NON_FINITE) for v in _NON_FINITE]
 
 
 @pytest.fixture
@@ -226,32 +229,32 @@ def posed_finger():
     return f
 
 
-@pytest.mark.parametrize("bad", _BAD_VECTORS)
+@pytest.mark.parametrize("bad, reason", _BAD_VECTORS)
 @pytest.mark.parametrize("body", ["Iphalanx1", "ground"])
-def test_point_in_ground_rejects_malformed_vector(posed_finger, bad, body):
+def test_point_in_ground_rejects_malformed_vector(posed_finger, bad, reason, body):
     with pytest.raises(GripLabError) as e:
         posed_finger.point_in_ground(body, bad)
-    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.reason is reason
     assert "local" in str(e.value)
 
 
-@pytest.mark.parametrize("bad", _BAD_VECTORS)
+@pytest.mark.parametrize("bad, reason", _BAD_VECTORS)
 @pytest.mark.parametrize("frame", ["Iphalanx1", "ground"])
-def test_vector_to_ground_rejects_malformed_vector(posed_finger, bad, frame):
+def test_vector_to_ground_rejects_malformed_vector(posed_finger, bad, reason, frame):
     with pytest.raises(GripLabError) as e:
         posed_finger.vector_to_ground(frame, bad)
-    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.reason is reason
     assert "vec" in str(e.value)
 
 
-@pytest.mark.parametrize("bad", _BAD_VECTORS)
-def test_jacobians_reject_malformed_local(posed_finger, bad):
+@pytest.mark.parametrize("bad, reason", _BAD_VECTORS)
+def test_jacobians_reject_malformed_local(posed_finger, bad, reason):
     with pytest.raises(GripLabError) as e:
         posed_finger.point_jacobian("Iphalanx3", bad, ["PIP_flex"], 1e-5)
-    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.reason is reason
     with pytest.raises(GripLabError) as e:
         posed_finger.analytic_point_jacobian("Iphalanx3", bad, ["PIP_flex"])
-    assert e.value.reason is Reason.INVALID_INPUT
+    assert e.value.reason is reason
 
 
 def test_jacobian_malformed_local_leaves_pose_unchanged(posed_finger):

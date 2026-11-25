@@ -96,6 +96,7 @@ def test_other_pose_not_applicable(first_case):
     chk = reference_not_applicable_check()
     assert chk.name == "reference_regression" and chk.outcome is Outcome.NOT_APPLICABLE
     assert chk.value is None
+    assert chk.reason is Reason.UNSUPPORTED_SCOPE
 
 
 def test_analytic_backend_never_compared(first_case):
@@ -163,6 +164,23 @@ def test_compare_not_applicable_never_crashes():
     assert chk.outcome is Outcome.NOT_APPLICABLE and chk.reason is Reason.UNSUPPORTED_SCOPE
     chk = compare_to_reference(_demand(HOLDING[:2], order=("MCP2_flex", "PIP_flex")), r)
     assert chk.outcome is Outcome.NOT_APPLICABLE and chk.value is None
-    chk = compare_to_reference(_demand((HOLDING[0], float("nan"), HOLDING[2])), r)
-    assert chk.outcome is Outcome.NOT_APPLICABLE and chk.reason is Reason.NON_FINITE
-    assert chk.value is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_compare_non_finite_holding_fails_without_nan(bad):
+    r = load_reference()
+    chk = compare_to_reference(_demand((HOLDING[0], bad, HOLDING[2])), r)
+    assert chk.outcome is Outcome.FAIL and chk.reason is Reason.NON_FINITE
+    assert chk.value is None and chk.threshold is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1e-9, True, None, "1e-9"])
+def test_compare_rejects_bad_abs_tol(bad):
+    r = load_reference()
+    with pytest.raises(ValueError):
+        compare_to_reference(_demand(r.holding_Nm), r, abs_tol=bad)
+
+
+def test_compare_abs_tol_zero_is_allowed():
+    r = load_reference()
+    assert compare_to_reference(_demand(r.holding_Nm), r, abs_tol=0.0).outcome is Outcome.PASS
