@@ -75,3 +75,19 @@ def model_path(request) -> Path:
             pytest.fail(f"--require-opensim: {problem}", pytrace=False)
         pytest.skip(problem)
     return Path(os.environ["GRIPLAB_MODEL"])
+
+
+@pytest.fixture(scope="session")
+def lm(request):
+    """The Wrist_Model loaded once per session (no hash pin); skip, or fail under --require-opensim, if unavailable.
+
+    Treat it as read-only: a test that changes the model must load its own copy.
+    """
+    problem = _opensim_problem()
+    if problem:
+        if request.config.getoption("--require-opensim"):
+            pytest.fail(f"--require-opensim: {problem}", pytrace=False)
+        pytest.skip(problem)
+    from griplab.osim.model import load_model
+
+    return load_model(Path(os.environ["GRIPLAB_MODEL"]), None)
