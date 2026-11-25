@@ -1,5 +1,34 @@
 # griplab progress
 
+## 2026-11-25 - S4 (Tasks 12-14) done: actuator geometry, force solver, limit checks
+- Tasks done in S4 (pure maths in `core/`; nothing is wired into the pipeline yet; Task 15 does that):
+  - 12: `core/actuator.py`, actuator geometry. Given the two attachment points A and B, it computes:
+    - the length L;
+    - the direction e from A to B;
+    - the signed leverage R per joint (how far the actuator length changes per radian of joint motion, so torque = R × force).
+
+    R is checked against an independent finite-difference dL/dq. Warnings are raised for no leverage, zero leverage on the target joint, and torque on non-target joints.
+    - On the real model at the first-case pose the placeholder `pip-dorsal` mount gives L = 35.69 mm and R_PIP = +0.0036351 m/rad.
+    - `dip-dorsal` gives R_DIP = +0.0054407 and `mcp-dorsal` gives R_MCP = +0.0059327. All three match the plan's seed values.
+    - `mcp-dorsal` also loads `MCP2_lateral` (R = +0.0038), so it is flagged `NON_TARGET_TORQUE`.
+    - The pose is restored after each calculation; measured change is 6.7e-17 rad.
+  - 13: `core/solver1d.py`, the single-joint force solver: `f = tau / R`.
+    - The required force is never clamped. A pull needed from a push-only actuator is reported at its full value as `infeasible`.
+    - Zero leverage gives force `null` with reason `zero_leverage`, never 0.
+  - 14: `core/feasibility.py`, per-limit checks: force limit, length range, stroke, residual, direction. It also lists the not-modelled checks (collision, clearance, buckling, bracket loads, skin pressure, comfort).
+    - Overall feasibility: any `fail` makes the result `infeasible`; otherwise any `unassessed` makes it `unassessed`. It is `feasible` only when every modelled check passes.
+    - Unknown limits are never `pass`, and every unknown check carries a reason.
+- How the work ran: Tasks 12 and 13 were built at the same time in separate git worktrees; Task 14 followed once 13 landed. Each task had its own review and fix round; all re-reviews approved.
+- The placeholder real-model mounts (`pip-dorsal`, `dip-dorsal`, `mcp-dorsal`) now live in `tests/fixtures/seeds.py` with the plan's numbers. Tasks 15/19 move them into case files unchanged.
+- Tests: 852 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: see `git log --oneline -1`.
+- Next: S5 = Tasks 15-16 (end-to-end mounting run, OpenSim actuator cross-check), then CP3 and tag `cp-3`.
+- Decisions made in S4 (change if you disagree):
+  - A force of exactly 0 counts as `pass` on the force limit even when the actuator's ratings are unknown, because no force cannot exceed any rating.
+  - Stroke allows 1e-12 m of floating-point slack (0.07 − 0.01 is slightly more than 0.06 in floating-point arithmetic).
+  - With no modelled checks at all, overall feasibility is `unassessed` (reason `not_modelled`), never `feasible`.
+  - An unknown input value gets a reason: force or residual unknown gives `assistance_unresolved`, and length or stroke unknown gives `missing_field`. The pipeline can pass the real upstream cause instead.
+
 ## 2026-11-25 - S3 (Tasks 10-11) done; CP2 passed; M0 done
 - Tasks done in S3:
   - 10: `results.py` (`CandidateResult`, `PoseResult`, `RunResult`; `partial`/`n_failed_poses` derived from failed poses) and `report.py` (`build_report`, `to_jsonable` with no NaN/inf and -0.0 written as 0, `input_sha256`, `write_bundle`). A bundle is built in `.tmp-<run_id>` and renamed into place. `COMPLETE.json` is written last and only for completed runs. An existing run folder or temp folder is never touched. An unknown CSV value must carry a status and a reason.

@@ -78,8 +78,8 @@ def solve_single_joint(
        force-magnitude limits are checked separately (Task 14), not by this solver.
 
     Raises GripLabError: INVALID_INPUT for an unknown `allowed_direction` or a `tau_assist`
-    (other than None) or `R` that is not a real number (strings, bools, None for R); NON_FINITE for a
-    NaN or infinite `tau_assist` or `R`, or when the force would overflow. NaN and infinity
+    (other than None) or `R` that is not a real number (strings, bools, None for R);
+    NON_FINITE for a NaN or infinite `tau_assist` or `R`, or when the force would overflow. NaN and infinity
     never reach a ForceSolution.
     """
     if allowed_direction not in _DIRECTIONS:
