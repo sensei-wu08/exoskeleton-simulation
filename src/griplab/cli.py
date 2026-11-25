@@ -2,7 +2,8 @@
 
 Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
-partial (at least one pose failed). ``griplab.osim`` is imported lazily, only in the branches
+partial (at least one pose failed), 6 completed but a preserved-reference check failed
+(reference mismatch; outranks 5). ``griplab.osim`` is imported lazily, only in the branches
 that need OpenSim, so ``run --backend analytic`` never imports it.
 """
 
@@ -28,6 +29,9 @@ from griplab.pipeline import per_pose_rows, resolve_reference, run_pipeline
 from griplab.report import build_report, input_sha256, to_jsonable, write_bundle
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
+# A completed run whose preserved-reference check failed: the numbers are wrong, so this
+# outranks EXIT_PARTIAL (missing poses). The bundle is still written, with the mismatch recorded.
+EXIT_REFERENCE_MISMATCH = 6
 
 _INPUT_ERRORS = frozenset(
     {
@@ -324,6 +328,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"bundle: {bundle}")
     if run.execution is not Execution.COMPLETED:
         return EXIT_FAILED
+    if any(
+        p.reference_check is not None and p.reference_check.outcome is Outcome.FAIL
+        for p in run.poses
+    ):
+        return EXIT_REFERENCE_MISMATCH
     return EXIT_PARTIAL if run.partial else EXIT_OK
 
 

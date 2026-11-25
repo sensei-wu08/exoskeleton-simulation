@@ -519,9 +519,47 @@ def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path
     assert any(x.startswith("ref  reference_regression: 0.0123 N·m [fail]") for x in lines)
     assert not any(x.startswith("OK:") for x in lines)
     assert lines[1] == "COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) run [synthetic_fixture]"
-    assert code == 0  # exit codes are unchanged
+    assert code == 6  # completed, reference mismatch
+    assert (only_bundle(out) / "COMPLETE.json").exists()
     csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
     assert "reference_regression" in csv_text
+
+
+def _mismatch_check():
+    from griplab.core.states import Check, Outcome
+
+    return Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
+
+
+def test_partial_run_with_a_reference_mismatch_exits_6_and_prints_both_head_lines(
+    tmp_path, monkeypatch, capsys
+):
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    case = write_case(tmp_path, TWO_POSES, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 6  # wrong numbers outrank missing poses
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
+    assert lines[1] == "PARTIAL: 1 of 2 poses failed"
+    done = json.loads((only_bundle(out) / "COMPLETE.json").read_text())
+    assert done["partial"] is True
+
+
+def test_failed_run_with_a_reference_mismatch_still_exits_1(tmp_path, monkeypatch):
+    class Boom(PlanarFinger):
+        calls = 0
+
+        def set_pose(self, values_rad, *, check_range=True):
+            if check_range:
+                Boom.calls += 1
+                if Boom.calls == 2:
+                    raise RuntimeError("kaboom")
+            return super().set_pose(values_rad, check_range=check_range)
+
+    monkeypatch.setattr(cli, "PlanarFinger", Boom)
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    case = write_case(tmp_path, [dict(ZERO), dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 1
 
 
 def test_passing_reference_check_prints_a_row_and_no_mismatch_line(tmp_path, monkeypatch, capsys):
@@ -631,7 +669,8 @@ def test_real_reference_regression_is_visible_in_the_cli(tmp_path, model_path, m
     code = cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path / "o"),
                      "--model", str(model_path)])
     lines = capsys.readouterr().out.splitlines()
-    assert code == 0
+    assert code == 6
+    assert (next((tmp_path / "o").iterdir()) / "COMPLETE.json").exists()
     assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
     assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) computed")
     assert not any(x.startswith("OK:") for x in lines)
