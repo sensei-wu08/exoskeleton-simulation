@@ -366,7 +366,13 @@ def test_invalid_solver_rejected():
 
 
 def test_human_contribution_null_stays_none_and_zero_stays_zero():
-    d = edited(first(), lambda d: d["scope"].update(human_contribution_Nm={"PIP_flex": None, "MCP2_flex": 0}))
+    d = edited(
+        first(),
+        lambda d: d["scope"].update(
+            target_coordinates=["MCP2_flex", "PIP_flex"],
+            human_contribution_Nm={"PIP_flex": None, "MCP2_flex": 0},
+        ),
+    )
     hc = parse_case(d).scope.human_contribution_Nm
     assert hc["PIP_flex"] is None
     assert hc["MCP2_flex"] == 0.0 and isinstance(hc["MCP2_flex"], float)
@@ -517,6 +523,66 @@ def test_bad_tolerance_values_rejected():
         Reason.INVALID_INPUT,
         "tolerances.step_rel",
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["step_abs_Nm", "step_rel", "residual_Nm", "min_separation_m", "near_zero_R_m_per_rad"]
+)
+@pytest.mark.parametrize("bad", [0, 0.0, -1e-9])
+def test_scalar_tolerance_must_be_strictly_positive(name, bad):
+    d = edited(first(), lambda d: d.update(tolerances={name: bad}))
+    expect(d, Reason.INVALID_INPUT, f"tolerances.{name}")
+
+
+@pytest.mark.parametrize("name", ["step_abs_Nm", "step_rel", "residual_Nm"])
+def test_scalar_tolerance_small_positive_accepted(name):
+    d = edited(first(), lambda d: d.update(tolerances={name: 1e-12}))
+    assert getattr(parse_case(d).tolerances, name) == 1e-12
+
+
+@pytest.mark.parametrize("steps", [[0, 0], [1e-5, 0], [0, 1e-5], [-1e-5, -5e-6]])
+def test_steps_must_be_positive(steps):
+    d = edited(first(), lambda d: d.update(tolerances={"steps_rad": steps}))
+    expect(d, Reason.INVALID_INPUT, "tolerances.steps_rad")
+
+
+@pytest.mark.parametrize("steps", [[1e-5, 1e-5], [5e-6, 1e-5]])
+def test_fine_step_must_be_smaller_than_coarse(steps):
+    d = edited(first(), lambda d: d.update(tolerances={"steps_rad": steps}))
+    expect(d, Reason.INVALID_INPUT, "tolerances.steps_rad")
+
+
+def test_steps_non_finite_rejected():
+    d = edited(first(), lambda d: d.update(tolerances={"steps_rad": [1e-5, None]}))
+    expect(d, Reason.NON_FINITE, "tolerances.steps_rad[1]")
+
+
+def test_empty_poses_rejected():
+    expect(edited(first(), lambda d: d.update(poses=[])), Reason.INVALID_INPUT, "poses")
+
+
+def test_pose_with_empty_values_rejected():
+    def empty(d):
+        d["poses"][0]["values"] = {}
+
+    expect(edited(first(), empty), Reason.INVALID_INPUT, "poses[0].values")
+
+
+@pytest.mark.parametrize("key", ["demand_coordinates", "target_coordinates"])
+def test_empty_coordinate_lists_rejected(key):
+    d = edited(first(), lambda d: d["scope"].update({key: []}))
+    expect(d, Reason.INVALID_INPUT, f"scope.{key}")
+
+
+@pytest.mark.parametrize("key", ["demand_coordinates", "target_coordinates"])
+def test_duplicate_coordinates_rejected(key):
+    d = edited(first(), lambda d: d["scope"].update({key: ["PIP_flex", "PIP_flex"]}))
+    expect(d, Reason.INVALID_INPUT, f"scope.{key}")
+
+
+def test_human_contribution_key_must_be_a_target_coordinate():
+    d = edited(first(), lambda d: d["scope"].update(human_contribution_Nm={"thumb_abd": 0.1}))
+    expect(d, Reason.INVALID_INPUT, "scope.human_contribution_Nm.thumb_abd")
 
 
 # ---------------------------------------------------------------- raw / model path

@@ -269,6 +269,8 @@ def _parse_model(raw: Any, base_dir: Path | None) -> ModelRef:
 def _parse_poses(raw: Any) -> tuple[NamedPose, ...]:
     if not isinstance(raw, list):
         raise _fail(Reason.INVALID_INPUT, "expected a list", "poses")
+    if not raw:
+        raise _fail(Reason.INVALID_INPUT, "at least one pose is required", "poses")
     poses: list[NamedPose] = []
     seen: set[str] = set()
     for i, item in enumerate(raw):
@@ -284,6 +286,8 @@ def _parse_poses(raw: Any) -> tuple[NamedPose, ...]:
         values = o["values"]
         if not isinstance(values, dict):
             raise _fail(Reason.INVALID_INPUT, "expected an object", f"{p}.values")
+        if not values:
+            raise _fail(Reason.INVALID_INPUT, "a pose needs at least one coordinate value", f"{p}.values")
         rad: dict[str, float] = {}
         src: dict[str, float] = {}
         for name, v in values.items():
@@ -335,6 +339,12 @@ def _parse_scope(raw: Any) -> Scope:
     )
     demand = _str_list(o["demand_coordinates"], "scope.demand_coordinates")
     target = _str_list(o["target_coordinates"], "scope.target_coordinates")
+    for path, names in (("scope.demand_coordinates", demand), ("scope.target_coordinates", target)):
+        if not names:
+            raise _fail(Reason.INVALID_INPUT, "must not be empty", path)
+        if len(set(names)) != len(names):
+            dupes = sorted({n for n in names if names.count(n) > 1})
+            raise _fail(Reason.INVALID_INPUT, f"duplicate coordinates {dupes}", path)
     missing = [c for c in target if c not in demand]
     if missing:
         raise _fail(
@@ -345,10 +355,12 @@ def _parse_scope(raw: Any) -> Scope:
     hc_raw = o["human_contribution_Nm"]
     if not isinstance(hc_raw, dict):
         raise _fail(Reason.INVALID_INPUT, "expected an object", "scope.human_contribution_Nm")
-    human = {
-        name: _num(v, f"scope.human_contribution_Nm.{name}", allow_null=True)
-        for name, v in hc_raw.items()
-    }
+    human: dict[str, float | None] = {}
+    for name, v in hc_raw.items():
+        hp = f"scope.human_contribution_Nm.{name}"
+        if name not in target:
+            raise _fail(Reason.INVALID_INPUT, f"{name!r} is not in target_coordinates", hp)
+        human[name] = _num(v, hp, allow_null=True)
     assist = _num(o["assist_fraction"], "scope.assist_fraction")
     if not 0.0 <= assist <= 1.0:
         raise _fail(Reason.INVALID_INPUT, "assist_fraction must be within [0, 1]", "scope.assist_fraction")
@@ -456,13 +468,19 @@ def _parse_tolerances(raw: Any) -> Tolerances:
         pair = tuple(_num(v, f"tolerances.steps_rad[{i}]") for i, v in enumerate(steps))
         if any(s <= 0 for s in pair):
             raise _fail(Reason.INVALID_INPUT, "steps must be positive", "tolerances.steps_rad")
+        if not pair[1] < pair[0]:
+            raise _fail(
+                Reason.INVALID_INPUT,
+                "the fine step (second) must be smaller than the coarse step (first)",
+                "tolerances.steps_rad",
+            )
         kw["steps_rad"] = pair
     for name in names:
         if name == "steps_rad" or name not in o:
             continue
         v = _num(o[name], f"tolerances.{name}")
-        if v < 0:
-            raise _fail(Reason.INVALID_INPUT, f"{name} must not be negative", f"tolerances.{name}")
+        if not v > 0:
+            raise _fail(Reason.INVALID_INPUT, f"{name} must be greater than 0", f"tolerances.{name}")
         kw[name] = v
     return Tolerances(**kw)
 
