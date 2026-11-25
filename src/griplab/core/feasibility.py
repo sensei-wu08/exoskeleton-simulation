@@ -1,0 +1,235 @@
+"""Per-criterion hardware, residual and physical-review checks. Pure Python; no opensim.
+
+Each check returns a fully populated `Check`: the compared quantity (`value`), the limit it was
+compared with (`threshold`, None when the limit is unknown), the `unit`, a `reason` and a short
+`message`. Limits are inclusive: a value exactly equal to a limit passes.
+
+Hard rule 4: a limit that is unknown (no hardware profile, or the rating is None) makes the
+check UNASSESSED with LIMIT_UNKNOWN, never PASS, and an unknown value is never read as 0.
+Hard rule 3: nothing is clamped; a value over a limit is reported as measured and fails.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+from griplab.core.case import Hardware
+from griplab.core.solver1d import ForceSolution
+from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
+
+# Modelled-or-not review items. They are always listed, always UNASSESSED, and never decide
+# the modelled feasibility.
+UNMODELLED = (
+    "collision",
+    "clearance",
+    "buckling",
+    "bracket_strap_loads",
+    "skin_pressure",
+    "comfort",
+)
+
+# `max - min` of lengths is a computed difference, so a stroke that equals the rating on paper
+# can overshoot it by floating-point noise (0.07 - 0.01 > 0.06). One picometre of slack keeps
+# such a stroke a PASS. It is far below any physical meaning.
+_STROKE_SLACK_M = 1e-12
+
+
+def _finite(x: float, name: str) -> float:
+    x = float(x)
+    if not math.isfinite(x):
+        raise GripLabError(Reason.NON_FINITE, f"{name} must be finite, got {x!r}", name)
+    return x + 0.0  # -0.0 becomes 0.0
+
+
+def check_force_limit(force_N: float | None, hw: Hardware | None) -> Check:
+    """Compare the required axial force with the push or pull rating (positive = push).
+
+    Push compares `f` with `max_push_N`; pull compares `|f|` with `max_pull_N`. A zero force
+    passes whatever the ratings are, because no rating can be exceeded by no force.
+    """
+    name, unit = "force_limit", "N"
+    if force_N is None:
+        return Check(name, Outcome.UNASSESSED, None, None, unit, None, "required force unknown")
+    f = _finite(force_N, "force_N")
+    if f == 0.0:
+        return Check(name, Outcome.PASS, 0.0, None, unit, None, "no force required")
+    kind, limit = ("push", None if hw is None else hw.max_push_N) if f > 0 else (
+        "pull",
+        None if hw is None else hw.max_pull_N,
+    )
+    if limit is None:
+        return Check(
+            name, Outcome.UNASSESSED, f, None, unit, Reason.LIMIT_UNKNOWN,
+            f"{kind} rating unknown",
+        )
+    limit = _finite(limit, f"max_{kind}_N")
+    if abs(f) <= limit:
+        return Check(
+            name, Outcome.PASS, f, limit, unit, None,
+            f"|force| {abs(f):g} N within {kind} rating {limit:g} N",
+        )
+    return Check(
+        name, Outcome.FAIL, f, limit, unit, Reason.FORCE_LIMIT_EXCEEDED,
+        f"|force| {abs(f):g} N exceeds {kind} rating {limit:g} N",
+    )
+
+
+def check_length_range(length_m: float | None, hw: Hardware | None) -> Check:
+    """Check the actuator length against `min_length_m <= L <= max_length_m`.
+
+    With one bound known, a value that violates it FAILS; otherwise the unknown bound could
+    still be violated, so the result is UNASSESSED with LIMIT_UNKNOWN.
+    """
+    name, unit = "length_range", "m"
+    if length_m is None:
+        return Check(name, Outcome.UNASSESSED, None, None, unit, None, "length unknown")
+    L = _finite(length_m, "length_m")
+    lo = None if hw is None or hw.min_length_m is None else _finite(hw.min_length_m, "min_length_m")
+    hi = None if hw is None or hw.max_length_m is None else _finite(hw.max_length_m, "max_length_m")
+    if lo is not None and L < lo:
+        return Check(
+            name, Outcome.FAIL, L, lo, unit, Reason.LENGTH_OUT_OF_RANGE,
+            f"length {L:g} m below minimum {lo:g} m",
+        )
+    if hi is not None and L > hi:
+        return Check(
+            name, Outcome.FAIL, L, hi, unit, Reason.LENGTH_OUT_OF_RANGE,
+            f"length {L:g} m above maximum {hi:g} m",
+        )
+    if lo is None or hi is None:
+        known = lo if lo is not None else hi
+        missing = "maximum" if hi is None else "minimum"
+        if lo is None and hi is None:
+            missing = "minimum and maximum"
+        return Check(
+            name, Outcome.UNASSESSED, L, known, unit, Reason.LIMIT_UNKNOWN,
+            f"length {missing} unknown",
+        )
+    nearer = lo if (L - lo) <= (hi - L) else hi
+    return Check(
+        name, Outcome.PASS, L, nearer, unit, None,
+        f"length {L:g} m within {lo:g} to {hi:g} m",
+    )
+
+
+def check_stroke(lengths_m: Sequence[float | None], hw: Hardware | None) -> Check:
+    """Check `max(L) - min(L)` over the poses against the stroke rating.
+
+    An unknown length is never dropped: the check is UNASSESSED and names the pose index.
+    Fewer than two lengths is NOT_APPLICABLE (SINGLE_POSE).
+    """
+    name, unit = "stroke", "m"
+    lengths = list(lengths_m)
+    unknown = [i for i, x in enumerate(lengths) if x is None]
+    if unknown:
+        which = ", ".join(str(i) for i in unknown)
+        return Check(
+            name, Outcome.UNASSESSED, None, None, unit, None,
+            f"length unknown at pose index {which}; stroke cannot be assessed",
+        )
+    vals = [_finite(x, f"lengths_m[{i}]") for i, x in enumerate(lengths)]
+    if len(vals) < 2:
+        return Check(
+            name, Outcome.NOT_APPLICABLE, None, None, unit, Reason.SINGLE_POSE,
+            "stroke needs at least two poses",
+        )
+    span = max(vals) - min(vals)
+    limit = None if hw is None or hw.stroke_m is None else _finite(hw.stroke_m, "stroke_m")
+    if limit is None:
+        return Check(
+            name, Outcome.UNASSESSED, span, None, unit, Reason.LIMIT_UNKNOWN,
+            "stroke rating unknown",
+        )
+    if span <= limit + _STROKE_SLACK_M:
+        return Check(
+            name, Outcome.PASS, span, limit, unit, None,
+            f"stroke {span:g} m within rating {limit:g} m",
+        )
+    return Check(
+        name, Outcome.FAIL, span, limit, unit, Reason.STROKE_EXCEEDED,
+        f"stroke {span:g} m exceeds rating {limit:g} m",
+    )
+
+
+def check_residual(coordinate: str, residual_Nm: float | None, tol_Nm: float) -> Check:
+    """`|residual| <= tol` passes; a larger residual fails (the assistance is not delivered)."""
+    name, unit = f"residual:{coordinate}", "N·m"
+    tol = _finite(tol_Nm, "tol_Nm")
+    if tol < 0:
+        raise GripLabError(Reason.INVALID_INPUT, f"tol_Nm must be >= 0, got {tol!r}", "tol_Nm")
+    if residual_Nm is None:
+        return Check(
+            name, Outcome.UNASSESSED, None, tol, unit, None, f"residual at {coordinate} unknown"
+        )
+    r = _finite(residual_Nm, "residual_Nm")
+    if abs(r) <= tol:
+        return Check(
+            name, Outcome.PASS, r, tol, unit, None,
+            f"residual {r:g} N·m within tolerance {tol:g} N·m",
+        )
+    return Check(
+        name, Outcome.FAIL, r, tol, unit, Reason.RESIDUAL_EXCEEDS_TOLERANCE,
+        f"residual {r:g} N·m exceeds tolerance {tol:g} N·m",
+    )
+
+
+def check_direction(sol: ForceSolution) -> Check:
+    """PASS when the required force is in a direction the actuator can supply."""
+    name, unit = "direction", "N"
+    value = None if sol.force_N is None else _finite(sol.force_N, "force_N")
+    if sol.direction is None:
+        return Check(
+            name, Outcome.UNASSESSED, value, None, unit, sol.reason,
+            "force direction unknown",
+        )
+    if sol.reason is Reason.DIRECTION_NOT_ALLOWED:
+        return Check(
+            name, Outcome.FAIL, value, None, unit, Reason.DIRECTION_NOT_ALLOWED,
+            f"required {sol.direction} not allowed for this actuator",
+        )
+    if sol.reason is not None:
+        return Check(
+            name, Outcome.UNASSESSED, value, None, unit, sol.reason,
+            f"direction not assessed ({sol.reason.value})",
+        )
+    return Check(
+        name, Outcome.PASS, value, None, unit, None,
+        "no force required" if sol.direction == "none" else f"required {sol.direction} is allowed",
+    )
+
+
+def unmodelled_checks() -> list[Check]:
+    """One UNASSESSED / NOT_MODELLED check for each physical-review item."""
+    return [
+        Check(n, Outcome.UNASSESSED, None, None, None, Reason.NOT_MODELLED, f"{n} not modelled")
+        for n in UNMODELLED
+    ]
+
+
+def overall_feasibility(checks: Sequence[Check]) -> tuple[Feasibility, tuple[Reason, ...]]:
+    """Combine the modelled checks (names in UNMODELLED are ignored).
+
+    Any FAIL gives INFEASIBLE with the fail reasons; else any UNASSESSED gives UNASSESSED with
+    those reasons; else FEASIBLE. Reasons are de-duplicated in first-seen order. With nothing
+    modelled to judge there is no evidence of feasibility: no checks gives UNASSESSED, and only
+    NOT_APPLICABLE checks gives NOT_APPLICABLE.
+    """
+    modelled = [c for c in checks if c.name not in UNMODELLED]
+
+    def reasons(outcome: Outcome) -> tuple[Reason, ...]:
+        seen: dict[Reason, None] = {}
+        for c in modelled:
+            if c.outcome is outcome and c.reason is not None:
+                seen.setdefault(c.reason)
+        return tuple(seen)
+
+    if any(c.outcome is Outcome.FAIL for c in modelled):
+        return Feasibility.INFEASIBLE, reasons(Outcome.FAIL)
+    if any(c.outcome is Outcome.UNASSESSED for c in modelled):
+        return Feasibility.UNASSESSED, reasons(Outcome.UNASSESSED)
+    if not modelled:
+        return Feasibility.UNASSESSED, ()
+    if all(c.outcome is Outcome.NOT_APPLICABLE for c in modelled):
+        return Feasibility.NOT_APPLICABLE, ()
+    return Feasibility.FEASIBLE, ()
