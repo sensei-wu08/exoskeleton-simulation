@@ -188,7 +188,12 @@ def _probe(case: Case, factory: Callable[[], KinematicsBackend]) -> _Probe:
     step = d.step_check
     notes = {
         "holding": f"derivative-step check {step.outcome.value}"
-        + ("" if step.value is None else f" (largest torque difference {step.value:.3g} ≤ {step.threshold:.3g} N·m)")
+        + (
+            ""
+            if step.value is None
+            else f" (over all demand coordinates, worst element: torque difference {step.value:.3g} "
+            f"≤ its allowance {step.threshold:.3g} N·m)"
+        )
     }
     cr = pose.candidates[0] if pose.candidates else None
     if cr is None:
@@ -399,8 +404,9 @@ def _refinement_section(case: Case, factory) -> list[str]:
         "### Pose-sampling refinement",
         "",
         f"Case `{case.case_id}`: the sweep as written ({_range_text(case)}) against the "
-        "same sweep with the step divided by 2 and by 4, through `sampling_sensitivity`. Peak force and "
-        f"stroke are maxima over every pose of the run. The value is the finer run's, the change is "
+        "same sweep with the step divided by 2 and by 4, through `sampling_sensitivity`. Peak force is "
+        "the maximum |force| over every pose of the run; stroke is the length range max(L) − min(L). "
+        f"The value is the finer run's, the change is "
         f"against the coarse run. Note: {note}.",
         "",
         *_table(rows),
@@ -446,6 +452,14 @@ def _verdict_changes(
     ]
 
 
+def _motion_verdict(run: RunResult, cid: str) -> str:
+    """The candidate's whole-run feasibility (the summary's), or why there is none."""
+    summary = next((s for s in run.summaries if s.candidate_id == cid), None)
+    if summary is not None:
+        return summary.feasibility.value
+    return "unknown (" + run.post_processing.get("summaries", "no summary for this candidate") + ")"
+
+
 def _verdict_counts(verdicts: dict[str, Verdict]) -> str:
     def counted(c: Counter) -> str:
         return ", ".join(f"{n} {k}" for k, n in c.items())
@@ -475,15 +489,23 @@ def _threshold_sections(case: Case, factory) -> list[str]:
                     if not diff
                     else f"differs from the default at {len(diff)} pose(s): " + "; ".join(diff)
                 )
-                parts.append(f"[{cid}] verdicts: {_verdict_counts(now)}; {verdict}")
+                parts.append(
+                    f"[{cid}] verdicts: {_verdict_counts(now)}; motion-wide verdict: "
+                    f"{_motion_verdict(run, cid)}; {verdict}"
+                )
             same = " (the default value)" if v == getattr(tol, field) else ""
             out.append(f"- {name} {v:g} {unit}{same}: " + " ".join(parts))
         return out
 
-    default_parts = " ".join(f"[{cid}] verdicts: {_verdict_counts(base[cid])}" for cid in cids)
+    default_parts = " ".join(
+        f"[{cid}] verdicts: {_verdict_counts(base[cid])}; motion-wide verdict: "
+        f"{_motion_verdict(default_run, cid)}"
+        for cid in cids
+    )
     verdict_def = (
         "The verdict of a pose is its candidate's feasibility, the solver's direction (push, pull, none "
-        "or unknown) and the reasons behind them."
+        "or unknown) and the reasons behind them. The counts are per pose, not the motion-wide verdict; "
+        "the motion-wide verdict is the candidate's feasibility over the whole run and is given beside them."
     )
     return [
         "### Residual tolerance",

@@ -68,9 +68,8 @@ def test_installed_actuator_sign_and_scaling(lm, actuated, fresh_backend, pose):
         2.5 * tau_pos, abs=1e-9
     )
     # zero control is a real zero, also as a difference
-    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
     assert component_generalized_forces(m, s, pose, 0.0, COORDS3) == pytest.approx(
-        [0, 0, 0], abs=1e-9
+        [0, 0, 0], abs=1e-15
     )
 
 
@@ -90,8 +89,7 @@ def test_negative_control_reverses(actuated, pose):  # G6.4
     tau_pos = component_generalized_forces(m, s, pose, +1.0, COORDS3)
     tau_neg = component_generalized_forces(m, s, pose, -1.0, COORDS3)
     assert np.abs(tau_pos).max() > 1e-3
-    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
-    assert tau_neg == pytest.approx(-tau_pos, abs=1e-9)
+    assert tau_neg == pytest.approx(-tau_pos, abs=1e-12)
 
 
 def test_record_values_expose_applied_force(actuated, pose):  # G0.5 "both endpoint forces"

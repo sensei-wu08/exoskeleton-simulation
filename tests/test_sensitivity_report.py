@@ -261,3 +261,43 @@ def test_sensitivity_report_on_the_real_model(tmp_path, model_path):
     assert re.search(r"^\| default \(base\) \| Required actuator force \(N\) \| 14\.9\d* \|", text, re.M)
     assert "nan" not in text.lower() and NON_FINITE_WORD.search(text.lower()) is None
     assert "synthetic_fixture" in text
+
+
+# ------------------------------------------------------------------ CP5 wording fixes
+
+
+def test_derivative_step_note_says_it_is_the_check_over_all_demand_coordinates(analytic_text):
+    notes = re.findall(r"derivative-step check pass \(([^)]*)\)", analytic_text)
+    assert notes
+    for note in notes:
+        assert "all demand coordinates" in note
+        assert "worst element" in note
+        assert "largest torque difference" not in note  # it is the element using most of its allowance
+
+
+def test_derivative_step_note_does_not_claim_the_largest_difference():
+    assert "largest torque difference" not in Path(sensitivity.__file__).read_text(encoding="utf-8")
+
+
+def test_sampling_section_defines_peak_force_and_stroke_separately(analytic_text):
+    assert "Peak force is the maximum |force| over every pose" in analytic_text
+    assert "stroke is the length range max(L) − min(L)" in analytic_text
+    assert "Peak force and stroke are maxima" not in analytic_text
+
+
+def test_threshold_sections_say_counts_are_per_pose_and_give_the_motion_wide_verdict(analytic_text):
+    assert "per pose, not the motion-wide verdict" in analytic_text
+    lines = re.findall(r"^- (?:residual tolerance|near-zero R threshold) .*$", analytic_text, re.M)
+    assert lines
+    for line in lines:
+        assert re.search(r"motion-wide verdict: (feasible|infeasible|unassessed|unknown)", line), line
+    assert re.search(r"Default run .*motion-wide verdict: \w+", analytic_text)
+
+
+def test_script_help_says_an_existing_out_file_is_overwritten():
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "sensitivity_report.py"), "--help"],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    assert done.returncode == 0
+    assert "overwritten" in " ".join(done.stdout.split())

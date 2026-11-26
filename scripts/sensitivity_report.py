@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--backend", choices=("opensim", "analytic"), default="opensim")
     parser.add_argument("--model", type=Path, default=None, help="the .osim model (opensim backend)")
-    parser.add_argument("--out", type=Path, required=True, help="the markdown report to write")
+    parser.add_argument("--out", type=Path, required=True, help="the markdown report to write; an existing file at this path is overwritten")
     args = parser.parse_args(argv)
     try:
         run_report(backend=args.backend, out=args.out, model=args.model)
