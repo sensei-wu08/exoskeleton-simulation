@@ -30,7 +30,7 @@ from griplab.core.case import Case, load_case, parse_case, strict_json_loads
 from griplab.core.compare import compare_runs, peak_force_N, refine_pose_range
 from griplab.core.states import GripLabError, Reason, Source
 from griplab.core.sweep import SAMPLING_NOTE
-from griplab.pipeline import feasibility_source, run_pipeline
+from griplab.pipeline import feasibility_source, hardware_label, mount_label, run_pipeline
 from griplab.results import RunResult
 
 
@@ -320,10 +320,19 @@ def _derivative_step_section(case: Case, factory, base: _Probe) -> list[str]:
 
 def _range_text(case: Case) -> str:
     """The pose range of ``case`` in words, e.g. ``PIP_flex 0 to 90 deg, step 5 deg``."""
+    if case.pose_range is None:
+        return "no pose_range"
     return "; ".join(
         f"{name} {v['start']:g} to {v['stop']:g} {v['unit']}, step {v['step']:g} {v['unit']}"
         for name, v in case.pose_range["vary"].items()
     )
+
+
+def _judged_against(case: Case) -> str:
+    """What the force verdicts are judged against: the hardware and the mount(s), as the pipeline
+    labels them in a verdict."""
+    mounts = ", ".join(dict.fromkeys(mount_label(c.source) for c in case.candidates))
+    return f"{hardware_label(case.hardware)}, {mounts}"
 
 
 def _result_labels(case: Case) -> list[str]:
@@ -557,7 +566,7 @@ def _physical_section(case: Case, factory, base: _Probe) -> list[str]:
         f"contribution) = {case.scope.assist_fraction:g} x (holding - {human!r} N·m) = "
         f"{_fmt(base.assist_Nm)} N·m at the default. The holding torque depends on the load and the pose "
         "only, so an attachment change leaves it unchanged. The verdict in each force note is judged "
-        "against synthetic hardware on a synthetic mount.",
+        f"against: {_judged_against(case)}.",
         "",
         *_table(_physical_rows(case, factory, base)),
         "",

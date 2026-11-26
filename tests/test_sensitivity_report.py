@@ -169,6 +169,24 @@ def test_prose_is_built_from_the_case_not_hard_coded():
     assert sensitivity._result_labels(case) == ["computed"]
 
 
+def test_range_text_says_so_when_the_case_has_no_pose_range():
+    case = parse_case(sensitivity._analytic_raw())
+    assert case.pose_range is None
+    assert sensitivity._range_text(case) == "no pose_range"
+
+
+def test_judged_against_text_follows_the_case_sources():
+    case = parse_case(sensitivity._analytic_raw())
+    assert sensitivity._judged_against(case) == "synthetic hardware, synthetic mount"
+    mount = dataclasses.replace(case.candidates[0], source=Source.COMPUTED)
+    real = dataclasses.replace(case, hardware=dataclasses.replace(case.hardware, source="vendor datasheet"),
+                               candidates=(mount,))
+    text = sensitivity._judged_against(real)
+    assert "synthetic" not in text and "vendor datasheet" in text and "computed" in text
+    none = dataclasses.replace(real, hardware=None)
+    assert sensitivity._judged_against(none).startswith("no hardware profile")
+
+
 def test_physical_rows_reuse_the_base_probe():
     case = parse_case(sensitivity._analytic_raw())
     base = sensitivity._probe(case, PlanarFinger)
