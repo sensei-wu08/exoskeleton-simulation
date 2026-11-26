@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from griplab.core.states import GripLabError, Outcome, Reason, Source
+from griplab.core.sweep import pose_set_record, series_rows  # noqa: F401 (series_rows re-exported)
 from griplab.reference import ReferenceRecord
 from griplab.results import RunResult
 
@@ -161,6 +162,7 @@ def build_report(
         "coordinate_order": list(case.scope.demand_coordinates),
         "model": model_identity,
         "code_environment": environment,
+        "pose_set": pose_set_record(case),
         "poses": run.poses,
         "summaries": run.summaries,
         "comparison": run.comparison,
@@ -199,6 +201,21 @@ def _check_unknown_rows(rows: list[dict]) -> None:
         if r.get("value") is None and not (_cell(r.get("status")) and _cell(r.get("reason"))):
             raise ValueError(
                 f"per_pose row {i}: a null value needs a non-empty status and reason "
+                f"(unknown is never written without a reason)"
+            )
+
+
+def _check_series_rows(rows: list[dict]) -> None:
+    """An empty numeric cell in a series row must say why: a status that names the reason
+    (never empty, never ``ok``). Unknown is never written without a reason."""
+    for i, r in enumerate(rows):
+        unknown = any(
+            k in r and (r[k] is None or r[k] == "") for k in ("force_N", "length_m", "residual_Nm")
+        )
+        status = _cell(r.get("status"))
+        if unknown and status in ("", "ok"):
+            raise ValueError(
+                f"series row {i}: an empty numeric cell needs a status that names the reason "
                 f"(unknown is never written without a reason)"
             )
 
@@ -263,6 +280,7 @@ def write_bundle(
     # Serialise everything in memory first so a bad value fails before anything is written.
     report_text = _dumps(report, indent=2) + "\n"
     _check_unknown_rows(csv_rows)
+    _check_series_rows(series_rows)
     out_root.mkdir(parents=True, exist_ok=True)
     tmp = out_root / f".tmp-{run_id}"
     try:

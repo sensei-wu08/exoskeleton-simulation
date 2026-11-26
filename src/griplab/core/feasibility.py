@@ -33,6 +33,9 @@ UNMODELLED = (
 # can overshoot it by floating-point noise (0.07 - 0.01 > 0.06). One picometre of slack keeps
 # such a stroke a PASS. It is far below any physical meaning.
 _STROKE_SLACK_M = 1e-12
+# The same floating-point argument for a rate (|dL| / dt is a computed quotient): a picometre
+# per second of slack, far below any physical meaning.
+_SPEED_SLACK_M_PER_S = 1e-12
 
 
 def _finite(x: float, name: str) -> float:
@@ -189,6 +192,50 @@ def check_stroke(
     return Check(
         name, Outcome.FAIL, span, limit, unit, Reason.STROKE_EXCEEDED,
         f"stroke {span:g} m exceeds rating {limit:g} m",
+    )
+
+
+def check_speed(
+    rate_m_per_s: float | None,
+    hw: Hardware | None,
+    *,
+    speed_reason: Reason | None,
+) -> Check:
+    """Check the largest actuator length rate along a timed path against the speed rating.
+
+    ``rate_m_per_s`` is the summary's `max_length_rate_m_per_s`; `hw.speed_m_per_s` is the rating
+    already converted to m/s at parse time. This is a motion-wide check, like `check_stroke`.
+
+    No rate (None) is NOT_APPLICABLE with `speed_reason` (keyword-only, required when there is no rate: the summary's
+    own reason, NOT_TIMED, SINGLE_POSE or the failure that stopped the rate), decided before any
+    rating is looked at: an untimed motion has no speed to rate. With a rate, an unknown rating
+    (no hardware, or `speed_m_per_s` None) is UNASSESSED with LIMIT_UNKNOWN, never PASS. A rate
+    over the rating FAILS with SPEED_EXCEEDED at the measured value; nothing is clamped.
+    """
+    name, unit = "speed", "m/s"
+    limit = _rating(hw, "speed_m_per_s")
+    if rate_m_per_s is None:
+        if speed_reason is None:
+            raise GripLabError(
+                Reason.INVALID_INPUT, "speed_reason is required when no rate is given", "speed_reason"
+            )
+        return Check(
+            name, Outcome.NOT_APPLICABLE, None, None, unit, speed_reason,
+            f"no length rate computed ({speed_reason.value})",
+        )
+    rate = _finite(rate_m_per_s, "rate_m_per_s")
+    if limit is None:
+        return Check(
+            name, Outcome.UNASSESSED, rate, None, unit, Reason.LIMIT_UNKNOWN, "speed rating unknown"
+        )
+    if rate <= limit + _SPEED_SLACK_M_PER_S:
+        return Check(
+            name, Outcome.PASS, rate, limit, unit, None,
+            f"max length rate {rate:g} m/s within rating {limit:g} m/s",
+        )
+    return Check(
+        name, Outcome.FAIL, rate, limit, unit, Reason.SPEED_EXCEEDED,
+        f"max length rate {rate:g} m/s exceeds rating {limit:g} m/s",
     )
 
 

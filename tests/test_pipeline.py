@@ -9,6 +9,7 @@ import pytest
 
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
+from griplab.core.sweep import CandidateSummary
 from griplab.core.states import (
     Check, Execution, Feasibility, GripLabError, Outcome, Reason, Source,
 )
@@ -63,7 +64,10 @@ def test_clean_run_is_completed_and_not_partial():
     assert run.source is Source.SYNTHETIC_FIXTURE
     assert run.poses[0].error is None and run.poses[0].message is None
     assert run.poses[0].actual_rad == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
-    assert run.summaries == [] and run.comparison is None
+    assert len(run.summaries) == 1  # one summary per candidate
+    assert run.comparison.ranked == ("planar-1",) and run.comparison.label == "best among tested candidates"
+    assert isinstance(run.summaries[0], CandidateSummary)
+    assert run.summaries[0].candidate_id == "planar-1"
 
 
 def test_failed_pose_message_is_recorded():
@@ -800,7 +804,7 @@ def test_computed_mount_is_weakened_only_by_synthetic_hardware():
     assert cr.source is Source.COMPUTED  # non-synthetic hardware leaves it computed
 
 
-def test_errored_candidate_source_is_the_declared_mount_source():
+def test_errored_candidate_source_is_the_weaker_of_the_declared_mount_and_the_backend():
     run = run_pipeline(_two_target_case(), PlanarFinger())
     cr = _cand(run)
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
@@ -808,8 +812,12 @@ def test_errored_candidate_source_is_the_declared_mount_source():
     raw["candidates"][0]["source"] = "computed"
     raw["hardware"]["source"] = "synthetic_test_only"
     raw["scope"]["solver"] = "coupled"
+    # CP4: on the analytic (synthetic_fixture) backend a declared computed mount is not computed
     cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
-    assert cr.error is not None and cr.source is Source.COMPUTED  # the declared mount, not hardware
+    assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
+    # on a computed backend it stays the declared mount, and the hardware does not weaken it
+    cr = _cand(run_pipeline(parse_case(raw), _ComputedFinger()))
+    assert cr.error is not None and cr.source is Source.COMPUTED
 
 
 def test_hardware_is_synthetic_ignores_case():
@@ -823,3 +831,27 @@ def test_hardware_is_synthetic_ignores_case():
             parse_case({**raw, "hardware": {**raw["hardware"], "source": source}}).hardware
         ) is expected
     assert hardware_is_synthetic(None) is False and hw is not None
+
+
+def _candidate_error_run():
+    """A candidate declared ``computed`` on the analytic backend that errors at a pose that ran:
+    two targets are an unsupported scope for the single-joint solver, raised before any geometry."""
+    raw = raw_case()
+    raw["candidates"][0]["source"] = "computed"
+    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
+    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+    return run_pipeline(parse_case(raw), PlanarFinger())
+
+
+def test_a_candidate_error_never_claims_more_than_the_backend_had():  # CP4 deferred minor
+    run = _candidate_error_run()
+    (pose,) = run.poses
+    assert pose.error is None  # the pose ran; only the candidate failed
+    (cr,) = pose.candidates
+    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.geometry is None
+    assert PlanarFinger().source is Source.SYNTHETIC_FIXTURE
+    assert cr.source is Source.SYNTHETIC_FIXTURE  # not the declared computed
+    assert "synthetic mount" in cr.verdict and "computed" not in cr.verdict
+    assert run.summaries[0].source is Source.SYNTHETIC_FIXTURE
+    (row,) = [r for r in per_pose_rows(run, "0" * 64) if r["output"] == "candidate"]
+    assert row["status"] == "failed" and row["source"] == "synthetic_fixture"

@@ -88,9 +88,18 @@ def test_optional_keys_default():
     assert case.scope.exclusions == ()
 
 
-def test_pose_range_kept_raw():
+def test_pose_range_kept_raw_and_expanded_after_the_explicit_poses():
+    rng = {"base": "ref", "mode": "independent_grid",
+           "vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}}
+    d = edited(first(), lambda d: d.update(pose_range=rng))
+    case = parse_case(d)
+    assert case.pose_range == rng and case.raw["pose_range"] == rng
+    assert [p.id for p in case.poses] == ["ref", "grid-0001", "grid-0002", "grid-0003"]
+
+
+def test_pose_range_is_validated_strictly():
     d = edited(first(), lambda d: d.update(pose_range={"coordinate": "PIP_flex", "start": 0}))
-    assert parse_case(d).pose_range == {"coordinate": "PIP_flex", "start": 0}
+    expect(d, Reason.INVALID_INPUT, "pose_range.coordinate")
 
 
 def test_solver_coupled_accepted():

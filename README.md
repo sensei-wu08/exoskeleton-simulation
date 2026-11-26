@@ -9,7 +9,9 @@ You give it a hand pose, an external load on the fingertip, and the two points w
 - the axial force the actuator must supply (push or pull) to assist the target joint;
 - the torque the actuator cannot supply (the residual);
 - a `pass` / `fail` / `unassessed` result for each limit (force rating, length range, stroke,
-  direction, residual), and an overall verdict for the mount.
+  speed, direction, residual), and an overall verdict for the mount;
+- over a set of poses: the peak push and pull, the stroke, where the force changes direction, and
+  a ranking of the candidates that are feasible.
 
 It is a static, external-load-only engineering tool. It is **not** a validated simulation, a
 motor selection or a safety result.
@@ -37,11 +39,11 @@ motor selection or a safety result.
 |---|---|---|
 | M0 | Load the real model, verify a pose, reproduce the first-case holding torques, CLI and result bundle | **Done** (checkpoint `cp-2`) |
 | M1 | Actuator geometry and leverage, force solver, limit checks, end-to-end mount run, OpenSim actuator cross-check | **Done** (checkpoint `cp-3`) |
-| M2 | Pose sweeps, direction-flip warnings, peak force/stroke, ranking of feasible candidates | Next |
-| M3 | Coupled multi-joint solver (several targets, several actuators) | Planned |
+| M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (CP4 findings fixed; `cp-4` tag not yet made) |
+| M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Next** |
 | V | Verification and handover evidence pack | Planned |
 
-The test suite has 938 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
+The test suite has 1102 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
 Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ### What has been verified
@@ -62,6 +64,25 @@ Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
   of push** at the first-case pose. It is feasible against the synthetic test actuator, and is
   labelled as synthetic.
 
+- **Pose sweep on the real model (placeholder mount, synthetic hardware).** These are measured
+  values, not validated ones. The mount is the placeholder `pip-dorsal` (`synthetic_fixture`) and
+  the actuator is `synthetic-actuator-v0` (`synthetic_test_only`), so every number below is
+  labelled `synthetic_fixture`. `cases/first_case_pip_sweep.json` varies PIP from 0 to 90 deg in
+  5 deg steps (the first-case pose plus 19 grid poses), with the load fixed in the world:
+  - the required force changes from push to pull at `grid-0015` (PIP 70 deg);
+  - peak push 98.8 N, peak pull 228.8 N;
+  - stroke 6.18 mm;
+  - the candidate is `infeasible` (`force_limit_exceeded`), so nothing is ranked.
+
+  The 20 N rating is a placeholder. The peaks sit next to the sign change, where the leverage R is
+  close to zero and the force tau / R is large, so a coarser or finer grid can move them (see
+  sampling sensitivity below).
+- **The load frame matters.** `cases/first_case_pip_sweep_bodyload.json` is the same sweep with the
+  force fixed in the fingertip's own frame (`Iphalanx3`). There the assistance torque `tau_PIP`
+  is constant across the 19 grid poses (0.0544628 N·m, to about 3e-11), while with the force fixed
+  in the world it varies from 0.0318 to 0.0550 N·m. The two frames are different physical loads,
+  not two estimates of the same one.
+
 ## Setup (Windows, conda)
 
     conda create -y -n griplab --file env/exo-opensim-win-64.lock.txt
@@ -79,6 +100,11 @@ The OpenSim model file is **not** in this repository. Point to your local copy:
     griplab smoke <model.osim> [--expected-sha256 HEX] [--json-out FILE]   # load and initialise, print identity and counts
     griplab audit <model.osim> --out FILE            # machine-readable audit of bodies, joints, coordinates, forces
     griplab run <case.json> --out DIR [--model PATH] [--backend opensim|analytic]
+
+The two sweep cases, with the model path from `GRIPLAB_MODEL`:
+
+    griplab run cases/first_case_pip_sweep.json --out results --model "$GRIPLAB_MODEL"            # load fixed in the world
+    griplab run cases/first_case_pip_sweep_bodyload.json --out results --model "$GRIPLAB_MODEL"   # load fixed in Iphalanx3
 
 `python -m griplab.cli ...` works the same way. `--backend analytic` uses a small planar test
 finger instead of OpenSim. It is useful for checking a case file without the model.
@@ -105,6 +131,15 @@ With a candidate mount and the synthetic test actuator:
     ...
     ref pip-dorsal PIP_flex: 14.9092 N (push) — feasible — synthetic mount, synthetic hardware
 
+A sweep adds one summary line per candidate and a comparison line (real model):
+
+    summary pip-dorsal: 20 poses; max push 98.8492 N, max pull 228.815 N; stroke 0.00617642 m; force direction changes at grid-0015; speed not available (not_timed) — infeasible [synthetic_fixture] (discrete samples only; no continuous-motion guarantee)
+    comparison: best among tested candidates: none (0 unassessed, 1 infeasible, not ranked) [synthetic_fixture]
+
+With no solved force the summary says `max push unknown, max pull unknown`, never `no push`.
+`N failed for this candidate` counts the poses that have no result for that candidate: failed
+poses and candidate errors together.
+
 OpenSim prints `Couldn't find file '*.vtp'` warnings for the model's display meshes. They do not
 affect the results.
 
@@ -121,6 +156,50 @@ A case is a JSON file (schema `griplab-case/0.1`). See `cases/` for working exam
 | `candidates` | Actuator mounts. Each has attachment point A and B (body and local point), an allowed direction (`push`, `pull` or `both`) and a source. |
 | `hardware` | Actuator ratings (push/pull force, min/max length, stroke), each with units and a source. Unknown ratings are `null`, and checks against them are `unassessed`. |
 | `tolerances` | Optional overrides of the numerical defaults. |
+| `pose_range` | Optional. Expands one explicit pose (`base`) into more poses; see below. |
+
+### Pose sweeps
+
+`pose_range` appends poses after the explicit ones. Each varied coordinate must be one the base
+pose lists (an omitted coordinate is never defaulted to 0). At most 10,000 poses.
+
+    "pose_range": {"base": "ref", "mode": "independent_grid",
+                   "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}}
+
+    "pose_range": {"base": "ref", "mode": "coordinated", "samples": 5, "duration_s": 2,
+                   "vary": {"PIP_flex": {"start": 0, "stop": 60, "unit": "deg"}}}
+
+- `independent_grid`: the Cartesian product of every varied coordinate's grid (ids `grid-0001`...).
+- `coordinated`: every varied coordinate moves together along `samples` points (ids `path-0001`...).
+  With `duration_s` the path is timed (`time_s` from 0 to `duration_s`); without it the path is
+  untimed.
+- Everything is a set of discrete samples. Nothing between two poses is evaluated, so no result is
+  a continuous-motion guarantee.
+
+Per candidate, the summary reports: peak push and pull, length range, stroke, the worst residual,
+the poses where the force direction differs from the previous solved pose in run order (explicit
+poses first, then the expanded ones, so the jump from the explicit pose to the first grid pose can
+count), and, on a timed coordinated path, the largest actuator length rate. Its feasibility is
+never decided by the successful poses alone: a failed or unsolved pose makes it at best
+`unassessed`.
+
+**Speed.** On a timed coordinated path the summary has a `speed` check: the largest `|dL/dt|` is
+compared with `hardware.speed` (give it a `speed_unit` of `m/s` or `mm/s`). Over the rating is
+`fail` (`speed_exceeded`); a rate with no rating is `unassessed` (`limit_unknown`), so such a
+candidate is not ranked; without a usable timed path it is `not_applicable` (`not_timed`,
+`single_pose`, or the reason a pose on the path failed, e.g. `missing_field`). The rate comes from the sampled lengths only: it says nothing about dynamics.
+
+**Comparison.** Only `feasible` candidates are ranked, by the smallest peak force and then the
+smallest stroke. The result is labelled "best among tested candidates": the best of the ones you
+supplied, on the sampled poses, with every physical check still unresolved. `infeasible` and
+`unassessed` candidates are listed, never ranked.
+
+**Sampling sensitivity.** `griplab.sensitivity.sampling_sensitivity(case, backend_factory, factor)`
+(a Python function; there is no CLI command for it yet) runs a case as written and again `factor`
+times more finely sampled. It reports the change in peak force and stroke, and any direction-change
+or zero-leverage pose the finer run found that the coarser one did not. If either run has a pose
+with no solved force for a candidate, the numeric changes are `null` and `incomplete` is `true`
+with the reason. A finer grid is still a sample.
 
 ### The result bundle
 
@@ -128,9 +207,9 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 
 | File | Contents |
 |---|---|
-| `report.json` | The full record: input snapshot and hash, model and environment identity, per-pose demand, per-candidate geometry, solution, checks and verdict, logs. |
+| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, logs. |
 | `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. |
-| `series.csv` | Reserved for pose-sweep series (Stage M2). |
+| `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, `force_N`, `length_m`, `residual_Nm`, `status`, `source`. An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length and residual are all known (it says nothing about feasibility). |
 | `COMPLETE.json` | Written last, and only when the run completed. |
 
 Every value carries a **source**: `computed`, `reference` or `synthetic_fixture`. A result
@@ -166,8 +245,9 @@ The suite has three layers:
 
 ## Limits
 
-- **Static only.** There is no dynamics, speed or power, because the model's masses and inertias
-  are zero and poses carry no time.
+- **Static only.** There is no dynamics or power, because the model's masses and inertias are
+  zero. Poses carry a time only on a timed coordinated path, and the only speed result is the
+  largest actuator length rate between sampled poses, checked against the speed rating.
 - **External load only.** It does not model hand weight, muscle or passive forces, or contact
   solving.
 - **Not checked at all:** collision, clearance, buckling, bracket loads, skin pressure and
@@ -181,7 +261,9 @@ The suite has three layers:
 
     src/griplab/
       core/        pure maths, no OpenSim: case parsing, units, demand, actuator geometry,
-                   force solver, feasibility checks, analytic test finger
+                   force solver, feasibility checks, sweeps and summaries, comparison,
+                   analytic test finger
+      sensitivity.py  coarse-versus-fine sampling comparison
       osim/        OpenSim layer: model loading, audit, kinematics backend, actuator cross-check
       pipeline.py  runs a case pose by pose and candidate by candidate
       report.py    builds report.json and the CSVs; writes the bundle atomically

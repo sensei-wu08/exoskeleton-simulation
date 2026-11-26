@@ -532,6 +532,38 @@ def _parse_tolerances(raw: Any) -> Tolerances:
     return Tolerances(**kw)
 
 
+def _expand_declared_range(poses: tuple[NamedPose, ...], pose_range: dict) -> tuple[NamedPose, ...]:
+    """The poses ``pose_range`` expands to, to be appended after the explicit ones.
+
+    The base is an explicit pose named by ``pose_range.base``, and an expanded id never equals
+    an explicit one. The expansion itself (and its strict validation) lives in
+    ``griplab.core.sweep``, imported here because that module imports this one.
+    """
+    from griplab.core.sweep import expand_pose_range
+
+    # Unknown keys and missing fields are reported first, then the base is looked up.
+    _obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
+    base_id = pose_range["base"]
+    base = next((p for p in poses if p.id == base_id), None)
+    if base is None:
+        known = ", ".join(repr(p.id) for p in poses)
+        raise _fail(
+            Reason.INVALID_INPUT,
+            f"base {base_id!r} is not an explicit pose id (known: {known})",
+            "pose_range.base",
+        )
+    expanded = expand_pose_range(base, pose_range)
+    taken = {p.id for p in poses}
+    clash = sorted(p.id for p in expanded if p.id in taken)
+    if clash:
+        raise _fail(
+            Reason.INVALID_INPUT,
+            f"expanded pose id {clash[0]!r} collides with an explicit pose id",
+            "pose_range",
+        )
+    return expanded
+
+
 # ------------------------------------------------------------------ entry points
 
 
@@ -551,6 +583,8 @@ def parse_case(data: dict, base_dir: Path | None = None) -> Case:
     pose_range = o.get("pose_range")
     if pose_range is not None and not isinstance(pose_range, dict):
         raise _fail(Reason.INVALID_INPUT, "expected an object or null", "pose_range")
+    if pose_range is not None:
+        poses = poses + _expand_declared_range(poses, pose_range)
     load = _parse_load(o["load"])
     scope = _parse_scope(o["scope"])
     candidates = _parse_candidates(o["candidates"])

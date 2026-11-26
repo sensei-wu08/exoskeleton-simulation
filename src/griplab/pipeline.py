@@ -4,7 +4,9 @@ for each candidate, and per-pose CSV rows.
 Pure Python; it takes a backend and never imports opensim or griplab.osim. For each pose with
 a candidate it computes the actuator geometry, solves the single target coordinate, runs the
 checks and combines them into a feasibility with its reasons and a verdict that names the
-sources. The coupled solver and the multi-pose summaries arrive in later versions.
+sources. After the poses it adds one ``CandidateSummary`` per candidate over the whole pose set
+(``core.sweep``) and a feasibility-filtered ``Comparison`` of them (``core.compare``). The
+coupled solver arrives in a later version.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import dataclasses
 from griplab.core.actuator import actuator_geometry
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import Candidate, Case, Hardware
+from griplab.core.compare import compare_candidates
 from griplab.core.demand import Demand, compute_demand
 from griplab.core.feasibility import (
     check_direction,
@@ -34,6 +37,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
+from griplab.core.sweep import summarise_run, weakest_source
 from griplab.reference import (
     REFERENCE_CHECK_NAME,
     ReferenceRecord,
@@ -181,6 +185,16 @@ def run_pipeline(
         run.execution = Execution.FAILED
         run.logs.append(f"unexpected error: {type(exc).__name__}: {exc}")
         _log_poses_not_run(case, run)
+    # Over every pose of the case: a pose that failed or was never reached is an errored
+    # placeholder, so a candidate is never summarised on its successful poses alone.
+    run.summaries = summarise_run(run)
+    # One honest ranking of the tested candidates (feasible ones only); None with nothing to rank.
+    run.comparison = None
+    if run.summaries:
+        try:
+            run.comparison = compare_candidates(run.summaries)
+        except GripLabError as exc:  # a refused comparison never costs the run its results
+            run.logs.append(f"comparison not made: {exc.message}")
     return run
 
 
@@ -398,6 +412,9 @@ def _evaluate_candidate(
         message = exc.message if exc.field is None else f"{exc.message} (field: {exc.field})"
         _candidate_error(cr, exc.reason, message)
         cr.feasibility = Feasibility.UNASSESSED
+        # The error may come before any geometry, so `mount` can still be the declared source.
+        # No result claims more than the backend had: take the weaker of the two.
+        mount = weakest_source((mount, backend.source))
     cr.reasons = candidate_reasons(cr)
     cr.source = mount if cr.error is not None else feasibility_source(mount, hw)
     cr.verdict = candidate_verdict(cr.feasibility, cr.reasons, mount, hw)
@@ -443,7 +460,12 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
     hw = run.case.hardware
     rows: list[dict] = []
     for cr in pose.candidates:
-        mount = cr.geometry.source if cr.geometry is not None else declared[cr.candidate_id].source
+        if cr.geometry is not None:
+            mount = cr.geometry.source
+        elif cr.source is not None:  # a failed candidate: already the weaker of declared and backend
+            mount = cr.source
+        else:
+            mount = declared[cr.candidate_id].source
 
         def row(output, value, unit, status, reason, source=mount, cr=cr):
             return _row(run.case.case_id, input_hash, cr.candidate_id, pose.pose_id, output,

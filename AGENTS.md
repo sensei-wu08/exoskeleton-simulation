@@ -120,6 +120,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
   - Continue once every finding is fixed or Michael waives it.
   - Rerun the tests with `--require-opensim`, then run `git tag cp-<n>`.
 - Commit with a `feat:`, `fix:`, `test:`, `docs:` or `chore:` prefix. **Do not push, or add a remote, without Michael's explicit say-so.**
+- **Every change lands through a pull request** (Michael, 2026-11-26). Work on a branch, push the branch, open a PR against `main`, and merge only when every CI check is green. Never push to `main` directly, and never merge a red or pending PR. CI (`.github/workflows/ci.yml`) runs the suite without OpenSim, so the OpenSim tests skip there; the local `--require-opensim` run stays the real-model gate. Report both results.
 - Creating the `griplab` conda env (about 300 MB) needs Michael's go-ahead first.
 - Do not install packages into any environment other than `griplab`. Leave `exo-opensim` untouched.
 - The old repo (`../Simulation - prosthetics y1/Exoskeleton-OpenSim-Project`) is read-only. Only use `git -C <old> show` on it.

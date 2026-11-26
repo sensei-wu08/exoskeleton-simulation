@@ -25,8 +25,9 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
-from griplab.pipeline import hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
-from griplab.report import build_report, input_sha256, to_jsonable, write_bundle
+from griplab.core.sweep import CandidateSummary, weakest_source
+from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
+from griplab.report import build_report, input_sha256, series_rows, to_jsonable, write_bundle
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
@@ -267,6 +268,43 @@ def _candidate_line(pose_id: str, cr) -> str:
     return f"{pose_id} {cr.candidate_id} {sol.coordinate}: {shown} — {cr.verdict}"
 
 
+def _summary_line(s: CandidateSummary) -> str:
+    """``summary <candidate>: ...`` for a multi-pose run. Unknowns are named, never shown as 0,
+    and the source label and the discrete-samples note are always there (hard rule 2)."""
+    def n(value, unit, none):
+        return none if value is None else f"{_format_value(value)} {unit}"
+
+    # With no solved force the maxima are unknown, not "no push": nothing says the force is zero.
+    push = n(s.max_push_N, "N", "unknown" if s.n_solved == 0 else "no push")
+    pull = n(s.max_pull_N, "N", "unknown" if s.n_solved == 0 else "no pull")
+    stroke = "stroke " + n(s.stroke_m, "m", "unknown")
+    if s.max_length_rate_m_per_s is None:
+        speed = f"speed not available ({s.speed_reason.value})"
+    else:
+        speed = f"max length rate {_format_value(s.max_length_rate_m_per_s)} m/s"
+    flips = f"force direction changes at {', '.join(s.direction_changes)}" if s.direction_changes else "no force direction change"
+    # n_failed counts candidate errors as well as failed poses, so it is stated per candidate.
+    failed = f", {s.n_failed} failed for this candidate" if s.n_failed else ""
+    source = "no source" if s.source is None else s.source.value
+    return (
+        f"summary {s.candidate_id}: {s.n_poses} poses{failed}; max push {push}, max pull {pull}; "
+        f"{stroke}; {flips}; {speed} {DASH} {s.feasibility.value} [{source}] ({s.sampling_note})"
+    )
+
+
+def _comparison_line(run) -> str:
+    """``comparison: best among tested candidates: <ranked ids or none> [<weakest source>]``.
+
+    Candidates left out of the ranking are counted, never hidden, and the weakest source label
+    of the candidates is always shown (hard rule 2)."""
+    c = run.comparison
+    left_out = len(c.unassessed) + len(c.ineligible)
+    note = f" ({len(c.unassessed)} unassessed, {len(c.ineligible)} infeasible, not ranked)" if left_out else ""
+    source = weakest_source(s.source for s in run.summaries)
+    shown = "no source" if source is None else source.value
+    return f"comparison: {c.label}: {', '.join(c.ranked) or 'none'}{note} [{shown}]"
+
+
 _HEAD_OK = "OK:"
 _HEAD_CANDIDATE_ERRORS = "COMPLETED WITH CANDIDATE ERRORS:"
 
@@ -331,6 +369,9 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         lines.append(f"{r['pose_id']}  {r['output']}: {shown} [{r['status']}]")
     for pose in run.poses:
         lines.extend(_candidate_line(pose.pose_id, cr) for cr in pose.candidates)
+    lines.extend(_summary_line(s) for s in run.summaries if s.n_poses > 1)
+    if run.comparison is not None:
+        lines.append(_comparison_line(run))
     lines.extend(f"note: {line}" for line in run.logs)
     return lines
 
@@ -396,7 +437,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         reference=reference if has_check else None,
     )
     rows = per_pose_rows(run, input_sha256(case.raw))
-    bundle = write_bundle(report, out_root, rows, [])
+    bundle = write_bundle(report, out_root, rows, series_rows(run))
 
     for line in _summary_lines(run, rows):
         print(line)

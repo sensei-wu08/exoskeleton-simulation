@@ -60,6 +60,7 @@ class Reason(StrEnum):
     FORCE_LIMIT_EXCEEDED = "force_limit_exceeded"
     LENGTH_OUT_OF_RANGE = "length_out_of_range"
     STROKE_EXCEEDED = "stroke_exceeded"
+    SPEED_EXCEEDED = "speed_exceeded"
     RESIDUAL_EXCEEDS_TOLERANCE = "residual_exceeds_tolerance"
     LIMIT_UNKNOWN = "limit_unknown"
     SINGLE_POSE = "single_pose"

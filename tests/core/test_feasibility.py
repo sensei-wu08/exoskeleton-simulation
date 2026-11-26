@@ -8,6 +8,7 @@ from griplab.core.feasibility import (
     check_force_limit,
     check_length_range,
     check_residual,
+    check_speed,
     check_stroke,
     overall_feasibility,
     unmodelled_checks,
@@ -600,3 +601,53 @@ def test_task15_feasible_synthetic_case():
     )
     assert overall_feasibility(checks) == (Feasibility.FEASIBLE, ())
     assert [c.name for c in checks[-len(UNMODELLED):]] == list(UNMODELLED)
+
+
+# ---- check_speed: the motion-wide speed rating ------------------------------------------------
+
+
+def test_speed_over_the_rating_fails_at_the_measured_rate():
+    hw = replace(SYN, speed_m_per_s=0.001)
+    c = check_speed(0.477, hw, speed_reason=Reason.NOT_TIMED)
+    assert c.name == "speed" and c.outcome is Outcome.FAIL and c.reason is Reason.SPEED_EXCEEDED
+    assert c.value == 0.477 and c.threshold == 0.001 and c.unit == "m/s" and c.message
+
+
+def test_speed_under_or_at_the_rating_passes():
+    hw = replace(SYN, speed_m_per_s=0.5)
+    under = check_speed(0.477, hw, speed_reason=Reason.NOT_TIMED)
+    assert under.outcome is Outcome.PASS and under.reason is None and under.threshold == 0.5
+    assert check_speed(0.5, hw, speed_reason=Reason.NOT_TIMED).outcome is Outcome.PASS  # inclusive
+    assert check_speed(0.0, hw, speed_reason=Reason.NOT_TIMED).outcome is Outcome.PASS  # a real zero
+    assert check_speed(0.5 + 1e-9, hw, speed_reason=Reason.NOT_TIMED).outcome is Outcome.FAIL
+
+
+def test_speed_unknown_rating_or_no_hardware_is_unassessed_limit_unknown():
+    for hw in (SYN, None):  # SYN has no speed rating
+        c = check_speed(0.477, hw, speed_reason=Reason.NOT_TIMED)
+        assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.LIMIT_UNKNOWN
+        assert c.value == 0.477 and c.threshold is None
+
+
+@pytest.mark.parametrize("why", [Reason.NOT_TIMED, Reason.SINGLE_POSE, Reason.MISSING_FIELD])
+def test_no_rate_is_not_applicable_with_the_summarys_speed_reason(why):
+    c = check_speed(None, replace(SYN, speed_m_per_s=0.5), speed_reason=why)
+    assert c.outcome is Outcome.NOT_APPLICABLE and c.reason is why
+    assert c.value is None and c.unit == "m/s" and c.message
+    assert check_speed(None, None, speed_reason=why).outcome is Outcome.NOT_APPLICABLE  # decided first
+
+
+def test_speed_rejects_a_non_finite_rate_and_a_negative_rating():
+    with pytest.raises(GripLabError) as ei:
+        check_speed(NAN, SYN, speed_reason=Reason.NOT_TIMED)
+    assert ei.value.reason is Reason.NON_FINITE
+    with pytest.raises(GripLabError) as ei:
+        check_speed(0.1, replace(SYN, speed_m_per_s=-1.0), speed_reason=Reason.NOT_TIMED)
+    assert ei.value.reason is Reason.INVALID_INPUT
+
+
+def test_speed_without_a_rate_needs_the_reason_it_is_missing():
+    with pytest.raises(GripLabError) as ei:
+        check_speed(None, SYN, speed_reason=None)
+    assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "speed_reason"
+    assert check_speed(0.1, SYN, speed_reason=None).reason is Reason.LIMIT_UNKNOWN  # a rate needs none
