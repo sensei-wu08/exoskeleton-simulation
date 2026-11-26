@@ -290,6 +290,70 @@ def test_preview_failed_readme_leaves_no_files(tmp_path, lm, actuated, monkeypat
         assert not out.exists()  # the folder this call made is removed again
 
 
+@pytest.mark.parametrize("name", [".preview.osim.tmp", ".PREVIEW_README.txt.tmp"])
+def test_preview_refuses_existing_temp_names(tmp_path, lm, actuated, name):
+    # The rollback deletes the temp names, so a file already there must never be touched.
+    m, _ = actuated
+    out = tmp_path / "prev"
+    out.mkdir()
+    (out / name).write_text("not mine", encoding="utf-8")
+    with pytest.raises(GripLabError) as ei:
+        export_preview(m, out, _provenance(lm))
+    assert ei.value.reason is Reason.OUTPUT_EXISTS
+    assert [p.name for p in out.iterdir()] == [name]
+    assert (out / name).read_text(encoding="utf-8") == "not mine"
+
+
+def test_preview_target_appearing_mid_write_is_not_overwritten(tmp_path, lm, actuated, monkeypatch):
+    # preview.osim appears after the first check (here: while the README is written). The
+    # re-check before the rename refuses, and only this call's own temp files are removed.
+    m, _ = actuated
+    out = tmp_path / "prev"
+    out.mkdir()
+    real_write_text = Path.write_text
+
+    def racing_write_text(self, *a, **k):
+        if self.name == ".PREVIEW_README.txt.tmp":
+            real_write_text(out / "preview.osim", "someone else's", encoding="utf-8")
+        return real_write_text(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", racing_write_text)
+    with pytest.raises(GripLabError) as ei:
+        export_preview(m, out, _provenance(lm))
+    monkeypatch.undo()
+    assert ei.value.reason is Reason.OUTPUT_EXISTS
+    assert [p.name for p in out.iterdir()] == ["preview.osim"]
+    assert (out / "preview.osim").read_text(encoding="utf-8") == "someone else's"
+
+
+class _FailingPrint:
+    """Forwards to the real model, but printToXML reports failure without writing."""
+
+    def __init__(self, model):
+        self._model = model
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+    def printToXML(self, path):
+        return False
+
+
+@pytest.mark.parametrize("existing_dir", [False, True])
+def test_preview_failed_model_write_leaves_no_files(tmp_path, lm, actuated, existing_dir):
+    m, _ = actuated
+    out = tmp_path / "prev"
+    if existing_dir:
+        out.mkdir()
+    with pytest.raises(GripLabError) as ei:
+        export_preview(_FailingPrint(m), out, _provenance(lm))
+    assert ei.value.reason is Reason.INVALID_INPUT
+    if existing_dir:
+        assert list(out.iterdir()) == []
+    else:
+        assert not out.exists()
+
+
 @pytest.mark.parametrize("prov", [None, "sha", ["source_model_sha256"]])
 def test_preview_non_mapping_provenance(tmp_path, actuated, prov):
     m, _ = actuated

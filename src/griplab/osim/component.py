@@ -331,8 +331,18 @@ def export_preview(model, out_dir: Path, provenance: Mapping[str, Any]) -> Path:
     """Write `preview.osim` and `PREVIEW_README.txt` into `out_dir`; return the .osim path.
 
     `provenance` must carry source_model_sha256, candidate_id and candidate_source; every key is
-    copied into the README. Nothing is written outside `out_dir`, and existing files are never
-    overwritten (OUTPUT_EXISTS).
+    copied into the README. A non-Mapping `provenance` is INVALID_INPUT. Nothing is written
+    outside `out_dir`.
+
+    Both files are written under temporary names (`.preview.osim.tmp`, `.PREVIEW_README.txt.tmp`)
+    and then renamed. If either final name or either temporary name already exists, the call
+    refuses with OUTPUT_EXISTS before writing anything. On any failure, only the files this call
+    created are removed, and `out_dir` too if this call created it, so a failed call leaves
+    nothing behind.
+
+    Not overwriting is best-effort only: each final name is checked again just before its
+    rename, but a file that appears between that check and `os.replace` would be overwritten.
+    There is no atomic no-overwrite rename here.
     """
     if not isinstance(provenance, Mapping):
         raise GripLabError(
@@ -348,9 +358,11 @@ def export_preview(model, out_dir: Path, provenance: Mapping[str, Any]) -> Path:
     out_dir = Path(out_dir)
     model_path = out_dir / PREVIEW_MODEL
     readme_path = out_dir / PREVIEW_README
-    for p in (model_path, readme_path):
-        if p.exists():
-            raise GripLabError(Reason.OUTPUT_EXISTS, f"{p} already exists", field=str(p))
+    tmp_model = out_dir / f".{PREVIEW_MODEL}.tmp"
+    tmp_readme = out_dir / f".{PREVIEW_README}.tmp"
+    # Temp names too: the rollback below deletes them, so they must be files this call creates.
+    for p in (model_path, readme_path, tmp_model, tmp_readme):
+        _refuse_existing(p)
     try:
         act = model.getForceSet().get(ACTUATOR_NAME)
         p2p = _opensim().PointToPointActuator.safeDownCast(act)
@@ -386,8 +398,6 @@ def export_preview(model, out_dir: Path, provenance: Mapping[str, Any]) -> Path:
     # Write both files under temporary names, then rename. On any failure every file this call
     # created is removed (and the folder too, if this call made it), so nothing is left half-done.
     created_dir = not out_dir.exists()
-    tmp_model = out_dir / f".{PREVIEW_MODEL}.tmp"
-    tmp_readme = out_dir / f".{PREVIEW_README}.tmp"
     made: list[Path] = []
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -396,8 +406,10 @@ def export_preview(model, out_dir: Path, provenance: Mapping[str, Any]) -> Path:
             raise OSError(f"OpenSim did not write {tmp_model}")
         made.append(tmp_readme)
         tmp_readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        _refuse_existing(model_path)  # re-check: something may have appeared since the start
         os.replace(tmp_model, model_path)
         made.append(model_path)
+        _refuse_existing(readme_path)
         os.replace(tmp_readme, readme_path)
     except Exception as exc:
         for p in made:
@@ -410,5 +422,12 @@ def export_preview(model, out_dir: Path, provenance: Mapping[str, Any]) -> Path:
                 out_dir.rmdir()
             except OSError:
                 pass  # not empty or not removable: leave it
+        if isinstance(exc, GripLabError):
+            raise
         raise _wrap(exc, f"cannot write the preview to {out_dir}", Reason.INVALID_INPUT) from exc
     return model_path
+
+
+def _refuse_existing(p: Path) -> None:
+    if p.exists():
+        raise GripLabError(Reason.OUTPUT_EXISTS, f"{p} already exists", field=str(p))

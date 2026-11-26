@@ -43,6 +43,10 @@ Evaluating (`raw_inverse_dynamics_at_control`, `component_generalized_forces`):
    index that becomes non-zero. On this model `MCP2_flex`→11, `PIP_flex`→12, `DIP_flex`→13.
    The map is rebuilt on each call (it is cheap); a coordinate that touches other than exactly
    one speed is rejected as `unsupported_scope`.
+5. The output coordinates (the ones whose generalized forces are returned) are checked first.
+   An unknown name is `coordinate_not_found`, with suggestions. A dependent (constrained)
+   coordinate, such as `rotaxis_auxprfem_r3`, is `dependent_coordinate`, because its
+   generalized force is not reported on its own. The same two checks apply to the pose keys.
 
 `getMultibodySystem()` returns an opaque `SwigPyObject` in Python, so
 `getRigidBodyForces`/`getMobilityForces` cannot be used; inverse dynamics is the route.
@@ -91,3 +95,22 @@ force to 1e-9 (test `test_save_reload_reproduces_mapping`; files go to pytest's 
 `candidate_id` and `candidate_source` in `provenance`. The README says the actuator is an ideal
 force element only, with no CAD, hard stops, contact or friction, and repeats the line above
 about `optimal_force`. The preview is for looking at, not for validation.
+
+How the files are written:
+
+- **Provenance must be a mapping.** Anything else (None, a string, a list) is `invalid_input`.
+  A missing required key is `missing_field`. In both cases nothing is created.
+- **Refusal up front.** If `preview.osim`, `PREVIEW_README.txt`, `.preview.osim.tmp` or
+  `.PREVIEW_README.txt.tmp` already exists in `out_dir`, the call refuses with `output_exists`
+  before writing anything. The temporary names are included because the rollback deletes
+  them, so they must always be files this call created.
+- **Temp, then rename.** The model is printed to `.preview.osim.tmp` and the README to
+  `.PREVIEW_README.txt.tmp`. Each is then renamed to its final name with `os.replace`. Each
+  final name is checked again just before its rename, and `output_exists` is raised if it has
+  appeared.
+- **Rollback on failure.** On any failure, only the files this call created are removed, and
+  `out_dir` too if this call created it. Failures include the model write (including
+  `printToXML` returning False), the README write, a rename, or a target that appears late.
+  A failed call leaves no files.
+- **Best-effort only.** A file that appears between the last check and `os.replace` would
+  still be overwritten. There is no atomic no-overwrite rename here.
