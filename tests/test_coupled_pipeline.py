@@ -101,7 +101,8 @@ def test_coupled_matrix_rows_follow_the_target_order_not_the_backend_order():
     R, tau, f = np.array(s.matrix_m_per_rad), np.array(d.assistance_Nm), np.array(s.forces_N)
     assert np.max(np.abs(R @ f - tau)) <= 1e-9
     # the DIP row: c-pip has no leverage on DIP, c-both has
-    assert R[0, 0] == pytest.approx(0.0, abs=1e-12) and abs(R[0, 1]) > 1e-3
+    # finite-difference leverage: zero up to ~1e-13 noise that varies with the NumPy build
+    assert R[0, 0] == pytest.approx(0.0, abs=1e-9) and abs(R[0, 1]) > 1e-3
 
 
 # ------------------------------------------------------------------ Ruling 1: candidate rows
@@ -186,7 +187,10 @@ def test_a_target_no_actuator_reaches_is_zero_leverage_and_still_solved_approxim
     assert Reason.ZERO_LEVERAGE in s.diagnostics and Reason.RANK_DEFICIENT in s.diagnostics
     assert s.status == "approximate" and s.feasibility is Feasibility.INFEASIBLE
     mcp_tau = run.poses[0].demand.assistance_Nm[0]
-    assert s.residual_Nm[0] == pytest.approx(mcp_tau, abs=1e-12) and abs(mcp_tau) > 1e-3
+    # The residual uses the true (finite-difference) R, whose MCP entries are noise of ~1e-13
+    # m/rad for actuators that do not span MCP; that noise moves with the NumPy build (CI saw
+    # 1.35e-12 N·m on numpy 2.5). 1e-9 is the transmission noise floor used by sibling tests.
+    assert s.residual_Nm[0] == pytest.approx(mcp_tau, abs=1e-9) and abs(mcp_tau) > 1e-3
 
 
 def test_a_dead_target_row_keeps_zero_leverage_in_the_csv_reason_even_when_exact():
