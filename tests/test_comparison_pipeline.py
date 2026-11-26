@@ -381,6 +381,18 @@ def test_an_unexpected_comparison_bug_never_loses_the_run_or_the_bundle(tmp_path
         "status": "failed", "reason": "unexpected error: RuntimeError: oops"}
 
 
+def test_empty_summaries_with_candidates_are_a_failure_not_ok(tmp_path, capsys, monkeypatch):
+    import griplab.pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "summarise_run", lambda run: [])  # returns, never raises
+    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "emptysum", capsys)
+    assert code == 0
+    assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
+    pp = _report_of(tmp_path, "emptysum")["post_processing"]
+    assert pp["summaries"] == {"status": "failed", "reason": "no summaries produced"}
+    assert pp["comparison"] == {"status": "failed", "reason": "summaries were not made"}
+
+
 def test_post_processing_failures_are_recorded_on_the_run_result(monkeypatch):
     _refuse_comparison(monkeypatch, "boom")
     run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())

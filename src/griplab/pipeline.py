@@ -200,6 +200,10 @@ def run_pipeline(
         reason = f"unexpected error: {type(exc).__name__}: {exc}"
         run.logs.append(f"summaries not made: {reason}")
         run.post_processing["summaries"] = reason
+    if case.candidates and not run.summaries and "summaries" not in run.post_processing:
+        # summarise_run gives one summary per candidate, so an empty list here is a failure too.
+        run.logs.append("summaries not made: no summaries produced")
+        run.post_processing["summaries"] = "no summaries produced"
     # One honest ranking of the tested candidates (feasible ones only); None with nothing to rank.
     run.comparison = None
     if "summaries" in run.post_processing:
