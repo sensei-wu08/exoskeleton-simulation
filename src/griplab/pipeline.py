@@ -5,8 +5,12 @@ Pure Python; it takes a backend and never imports opensim or griplab.osim. For e
 a candidate it computes the actuator geometry, solves the single target coordinate, runs the
 checks and combines them into a feasibility with its reasons and a verdict that names the
 sources. After the poses it adds one ``CandidateSummary`` per candidate over the whole pose set
-(``core.sweep``) and a feasibility-filtered ``Comparison`` of them (``core.compare``). The
-coupled solver arrives in a later version.
+(``core.sweep``) and a feasibility-filtered ``Comparison`` of them (``core.compare``).
+
+With ``scope.solver == "coupled"`` the candidates of a pose are one set of actuators: their
+geometries are computed one by one (each candidate keeps its geometry and any error), then one
+``core.multijoint`` solve gives the joint answer, ``PoseResult.coupled``. The candidates are not
+alternatives, so a coupled run makes no summaries and no comparison.
 """
 
 from __future__ import annotations
@@ -27,6 +31,17 @@ from griplab.core.feasibility import (
     unmodelled_checks,
 )
 from griplab.core.hashing import normalise_sha256
+from griplab.core.multijoint import (
+    CoupledSolution,
+    coupled_geometry,
+    evaluate_coupled,
+    force_bounds,
+    solve_coupled,
+    transmission_matrix,
+    unassessed_solution,
+    unassigned_demand,
+    with_checks,
+)
 from griplab.core.solver1d import solve_single_joint
 from griplab.core.states import (
     Check,
@@ -52,6 +67,10 @@ TORQUE_UNIT = "N·m"
 STATUS_OK = "ok"
 STATUS_UNASSESSED = "unassessed"
 STATUS_FAILED = "failed"
+
+COUPLED_CANDIDATE_NOTE = "solved as a coupled set; see coupled"
+COUPLED_NOT_COMPARED = "coupled solver: candidates are solved together, not compared"
+MOTION_WIDE_CHECK = "motion_wide"
 
 
 # ------------------------------------------------------------------ preflight
@@ -185,6 +204,17 @@ def run_pipeline(
         run.execution = Execution.FAILED
         run.logs.append(f"unexpected error: {type(exc).__name__}: {exc}")
         _log_poses_not_run(case, run)
+    if case.scope.solver == "coupled":
+        # Candidates are solved together, not compared: a set's members cannot be ranked against
+        # each other. Recorded as not applicable (with the reason), never as a failure, and set
+        # before the empty-summaries check below so the run never reads as a post-processing error.
+        run.summaries, run.comparison = [], None
+        run.post_processing_not_applicable = {
+            "summaries": COUPLED_NOT_COMPARED, "comparison": COUPLED_NOT_COMPARED,
+        }
+        if not case.candidates:
+            run.logs.append("coupled solver: no candidates, nothing solved")
+        return run
     # Over every pose of the case: a pose that failed or was never reached is an errored
     # placeholder, so a candidate is never summarised on its successful poses alone.
     # Guarded like the comparison below: finished poses are never lost to a summary problem. A
@@ -254,14 +284,19 @@ def _run_pose(case, backend, pose, reference: ReferenceRecord | None) -> PoseRes
         check = None
         if reference is not None and reference_applies(case, pose, reference, backend.source):
             check = compare_to_reference(demand, reference)
-        candidates = _evaluate_candidates(case, backend, pose, demand)
+        coupled = None
+        if case.scope.solver == "coupled":
+            candidates = _evaluate_candidates(case, backend, pose, demand, _coupled_candidate)
+            coupled = _solve_pose_coupled(case, backend, pose, demand, candidates)
+        else:
+            candidates = _evaluate_candidates(case, backend, pose, demand)
         return PoseResult(
             pose_id=pose.id,
             requested_rad=dict(pose.values_rad),
             actual_rad=actual,
             demand=demand,
             candidates=candidates,
-            coupled=None,
+            coupled=coupled,
             reference_check=check,
             error=None,
             message=None,
@@ -342,7 +377,7 @@ def _candidate_error(cr: CandidateResult, reason: Reason, message: str) -> Candi
 
 
 def _evaluate_candidates(
-    case: Case, backend: KinematicsBackend, pose, demand: Demand
+    case: Case, backend: KinematicsBackend, pose, demand: Demand, evaluate=None
 ) -> list[CandidateResult]:
     """Every candidate at the backend's current pose, each from the same exact state.
 
@@ -363,12 +398,13 @@ def _evaluate_candidates(
     """
     if not case.candidates:
         return []
+    evaluate = evaluate or _evaluate_candidate  # ``_coupled_candidate`` for a coupled run
     saved = backend.save_state()
     results = []
     try:
         for cand in case.candidates:
             backend.restore_state(saved)
-            results.append(_evaluate_candidate(case, backend, pose, demand, cand))
+            results.append(evaluate(case, backend, pose, demand, cand))
     except BaseException as original:
         try:
             backend.restore_state(saved)
@@ -396,7 +432,8 @@ def _evaluate_candidate(
         if scope.solver != "single":
             raise GripLabError(
                 Reason.UNSUPPORTED_SCOPE,
-                f"scope.solver {scope.solver!r} is not available yet; only 'single' is",
+                f"scope.solver {scope.solver!r} is not a single-joint run; "
+                "a coupled run goes through _coupled_candidate",
                 "scope.solver",
             )
         if len(targets) != 1:
@@ -443,6 +480,117 @@ def _evaluate_candidate(
     cr.source = mount if cr.error is not None else feasibility_source(mount, hw)
     cr.verdict = candidate_verdict(cr.feasibility, cr.reasons, mount, hw)
     return cr
+
+
+def _coupled_candidate(
+    case: Case, backend: KinematicsBackend, pose, demand: Demand, cand: Candidate
+) -> CandidateResult:
+    """One candidate of a coupled set at one pose: its geometry only.
+
+    The solution and the verdict belong to the set (``PoseResult.coupled``), so the candidate
+    has no solution, no checks and the feasibility NOT_APPLICABLE with the reason text
+    ``COUPLED_CANDIDATE_NOTE`` (Ruling 1). A candidate's own error is kept, as in the
+    single-joint path. Zero-leverage warnings are judged per actuator against all targets, not
+    per target (``coupled_geometry``); the geometry is computed over every independent
+    coordinate, so torque on coordinates outside the scope is seen.
+    """
+    hw = case.hardware
+    cr = CandidateResult(candidate_id=cand.id, pose_id=pose.id, feasibility=Feasibility.NOT_APPLICABLE)
+    mount = cand.source
+    try:
+        targets = tuple(case.scope.target_coordinates)
+        geometry = actuator_geometry(
+            backend, cand, backend.independent_coordinates(), targets, case.tolerances, pose.id
+        )
+        cr.geometry = coupled_geometry(geometry, targets, case.tolerances)
+        mount = geometry.source
+        cr.message = COUPLED_CANDIDATE_NOTE
+    except GripLabError as exc:
+        message = exc.message if exc.field is None else f"{exc.message} (field: {exc.field})"
+        _candidate_error(cr, exc.reason, message)
+        mount = weakest_source((mount, backend.source))
+    cr.reasons = (cr.error,) if cr.error is not None else ()
+    cr.source = mount if cr.error is not None else feasibility_source(mount, hw)
+    shown = f" [{cr.error.value}]" if cr.error is not None else ""
+    note = f" {DASH} {cr.message}" if cr.error is None else ""
+    cr.verdict = (
+        f"{cr.feasibility.value}{shown}{note} {DASH} {mount_label(mount)}, {hardware_label(hw)}"
+    )
+    return cr
+
+
+def _solve_pose_coupled(
+    case: Case, backend: KinematicsBackend, pose, demand: Demand, results: list[CandidateResult]
+) -> CoupledSolution | None:
+    """The joint answer for one pose: rows are the target coordinates (``scope.target_coordinates``
+    order, the order of ``demand.assistance_Nm``), columns are the candidates in case order.
+
+    No candidates: ``None`` (the run logs it). If any candidate's geometry failed, the set is not
+    solved on the survivors (a subset is a different problem): ``unassessed``, forces ``None``,
+    the candidate errors in the diagnostics and the actuator ids in the message (Ruling 6).
+    """
+    if not results:
+        return None
+    scope, hw, tol = case.scope, case.hardware, case.tolerances
+    targets = tuple(demand.target_coordinates)
+    ids = tuple(cr.candidate_id for cr in results)
+    # The weakest of every candidate's mount and the hardware (each cr.source already is); an
+    # errored candidate carries the weaker of its declared mount and the backend.
+    source = weakest_source(cr.source for cr in results)
+    nontarget = tuple(c for c in backend.independent_coordinates() if c not in targets)
+    unassigned = unassigned_demand(demand, scope)
+
+    failed = [cr for cr in results if cr.error is not None]
+    if failed:
+        causes = tuple(dict.fromkeys(cr.error for cr in failed))
+        why = "; ".join(f"{cr.candidate_id!r}: {cr.error.value}" for cr in failed)
+        sol = unassessed_solution(
+            pose.id, targets, ids, causes,
+            f"not solved at {pose.id}: geometry failed for actuator(s) {why}; "
+            "solving the remaining actuators alone would be a different problem",
+        )
+        sol = dataclasses.replace(
+            sol, support_torque_Nm={c: None for c in nontarget}, unassigned_demand_Nm=unassigned
+        )
+        return dataclasses.replace(sol, source=source)
+
+    geometries = [cr.geometry for cr in results]
+    R = transmission_matrix(geometries, targets)
+    R_nontarget = transmission_matrix(geometries, nontarget)
+    bounds = [force_bounds(c, hw) for c in case.candidates]
+    sol = solve_coupled(pose.id, R, demand.assistance_Nm, bounds, targets, ids, tol)
+    if (
+        sol.status == "unassessed"
+        and sol.diagnostics[:1] == (Reason.ASSISTANCE_UNRESOLVED,)
+        and demand.reason not in (None, Reason.ASSISTANCE_UNRESOLVED)
+    ):
+        # The real cause comes first (for example no load at all), as in the single-joint path.
+        sol = dataclasses.replace(sol, diagnostics=(demand.reason, *sol.diagnostics))
+    sol = evaluate_coupled(
+        sol, geometries, list(case.candidates), hw, tol, R_nontarget, nontarget, unassigned
+    )
+    if len(case.poses) > 1:
+        # Stroke and speed need the whole motion, which a coupled run does not check: no pose of
+        # a sweep may read as feasible on that account (the CP4 lesson).
+        sol = with_checks(sol, [Check(
+            MOTION_WIDE_CHECK, Outcome.UNASSESSED, None, None, None, Reason.NOT_MODELLED,
+            "stroke and speed across poses are not checked for coupled runs",
+        )])
+    return dataclasses.replace(sol, source=source)
+
+
+def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
+    """The reasons behind a coupled feasibility: the checks' (fail reasons, else unassessed ones),
+    then what makes the result approximate or unassessed. De-duplicated, first-seen order."""
+    reasons: dict[Reason, None] = {}
+    if sol.checks:
+        for r in overall_feasibility(sol.checks)[1]:
+            reasons.setdefault(r)
+    if sol.status != "exact":
+        for r in sol.diagnostics:
+            if sol.status == "unassessed" or r is Reason.APPROXIMATE_ONLY:
+                reasons.setdefault(r)
+    return tuple(reasons)
 
 
 def _log_candidate_errors(run: RunResult) -> None:
@@ -499,26 +647,78 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
             rows.append(row("candidate", None, "", STATUS_FAILED, cr.error.value))
             continue
         sol, geo = cr.solution, cr.geometry
-        target = sol.coordinate
-        # A null force always has reasons (an unknown demand or zero leverage), so the
-        # status/reason rule for unknowns holds without a fallback here.
-        rows.append(
-            row(f"required_force:{target}", sol.force_N, "N", cr.feasibility.value,
-                ", ".join(r.value for r in cr.reasons), feasibility_source(mount, hw))
-        )
-        # The status follows the residual check: pass is ``ok``, fail and unassessed keep the
-        # check's own words (as the reference_regression row does), and a failed check carries
-        # its reason. A null residual means an unknown demand; the check's reason is then the
-        # solver's (or the demand's).
-        residual = next(c for c in cr.checks if c.name == f"residual:{target}")
-        rows.append(
-            row(f"residual_torque:{target}", sol.residual_Nm, TORQUE_UNIT,
-                STATUS_OK if residual.outcome is Outcome.PASS else residual.outcome.value,
-                residual.reason.value if residual.reason is not None else "")
-        )
+        if sol is not None:  # a coupled candidate has none: its force and residuals are the set's
+            target = sol.coordinate
+            # A null force always has reasons (an unknown demand or zero leverage), so the
+            # status/reason rule for unknowns holds without a fallback here.
+            rows.append(
+                row(f"required_force:{target}", sol.force_N, "N", cr.feasibility.value,
+                    ", ".join(r.value for r in cr.reasons), feasibility_source(mount, hw))
+            )
+            # The status follows the residual check: pass is ``ok``, fail and unassessed keep the
+            # check's own words (as the reference_regression row does), and a failed check carries
+            # its reason. A null residual means an unknown demand; the check's reason is then the
+            # solver's (or the demand's).
+            residual = next(c for c in cr.checks if c.name == f"residual:{target}")
+            rows.append(
+                row(f"residual_torque:{target}", sol.residual_Nm, TORQUE_UNIT,
+                    STATUS_OK if residual.outcome is Outcome.PASS else residual.outcome.value,
+                    residual.reason.value if residual.reason is not None else "")
+            )
         rows.append(row("actuator_length", geo.length_m, "m", STATUS_OK, ""))
         for coord, r in zip(geo.coordinate_order, geo.transmission_m_per_rad, strict=True):
             rows.append(row(f"transmission:{coord}", r, "m/rad", STATUS_OK, ""))
+    return rows
+
+
+COUPLED_ROW_PREFIX = "coupled_"
+
+
+def _coupled_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[dict]:
+    """``per_pose.csv`` rows for a pose's coupled solution; none without one.
+
+    Per actuator (its own ``candidate_id``): ``coupled_force``, whose status is the coupled
+    feasibility and whose reason the reasons behind it. Per joint (``candidate_id`` empty):
+    ``coupled_residual_torque:<coord>`` (every residual, the approximate ones included),
+    ``coupled_support_torque:<coord>`` for every non-target coordinate and
+    ``coupled_unassigned_demand:<coord>``. All carry the coupled source (the weakest of the
+    mounts and the hardware). An unknown value is null with ``unassessed`` and the diagnostic.
+    """
+    sol = pose.coupled
+    if sol is None:
+        return []
+    cause = (sol.diagnostics[0] if sol.diagnostics else Reason.NOT_MODELLED).value
+    source = sol.source or run.source
+    reasons = ", ".join(r.value for r in coupled_reasons(sol))
+
+    def row(candidate_id, output, value, unit, status, reason):
+        return _row(run.case.case_id, input_hash, candidate_id, pose.pose_id, output, value, unit,
+                    status, reason, source)
+
+    def known(value):  # status and reason of a value that is only known when the solve ran
+        return (STATUS_OK, "") if value is not None else (STATUS_UNASSESSED, cause)
+
+    rows = [
+        row(cid, f"{COUPLED_ROW_PREFIX}force", f, "N", sol.feasibility.value,
+            reasons if (reasons or f is not None) else cause)
+        for cid, f in zip(sol.actuator_ids, sol.forces_N, strict=True)
+    ]
+    checks = {c.name: c for c in sol.checks}
+    for coord, value in zip(sol.coordinate_order, sol.residual_Nm, strict=True):
+        check = checks.get(f"residual:{coord}")
+        if check is None:
+            status, reason = known(value)
+        else:  # as the single-joint residual row: pass is ``ok``, else the check's own words
+            status = STATUS_OK if check.outcome is Outcome.PASS else check.outcome.value
+            reason = check.reason.value if check.reason is not None else ""
+        rows.append(row("", f"{COUPLED_ROW_PREFIX}residual_torque:{coord}", value, TORQUE_UNIT,
+                        status, reason))
+    for coord, value in sol.support_torque_Nm.items():
+        rows.append(row("", f"{COUPLED_ROW_PREFIX}support_torque:{coord}", value, TORQUE_UNIT,
+                        *known(value)))
+    for coord, value in sol.unassigned_demand_Nm.items():
+        rows.append(row("", f"{COUPLED_ROW_PREFIX}unassigned_demand:{coord}", value, TORQUE_UNIT,
+                        *known(value)))
     return rows
 
 
@@ -574,4 +774,5 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
                     check.outcome.value, check.reason.value if check.reason else "")
             )
         rows.extend(_candidate_rows(run, input_hash, pose))
+        rows.extend(_coupled_rows(run, input_hash, pose))
     return rows

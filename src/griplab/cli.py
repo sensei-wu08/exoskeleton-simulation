@@ -27,7 +27,15 @@ from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import CandidateSummary, weakest_source
-from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
+from griplab.pipeline import (
+    COUPLED_ROW_PREFIX,
+    DASH,
+    coupled_reasons,
+    hardware_is_synthetic,
+    per_pose_rows,
+    resolve_reference,
+    run_pipeline,
+)
 from griplab.report import build_report, input_sha256, series_rows, to_jsonable, write_bundle
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
@@ -247,9 +255,10 @@ def _source_label(run) -> str:
     if mounts:
         parts.append(f"mount {', '.join(mounts)}")
     hw = run.case.hardware
-    if hardware_is_synthetic(hw) and any(
-        c.solution is not None for p in run.poses for c in p.candidates
-    ):
+    judged = any(c.solution is not None for p in run.poses for c in p.candidates) or any(
+        p.coupled is not None for p in run.poses
+    )
+    if hardware_is_synthetic(hw) and judged:
         parts.append(f"hardware {hw.source}")
     return f" [{', '.join(parts)}]" if parts else ""
 
@@ -267,6 +276,45 @@ def _candidate_line(pose_id: str, cr) -> str:
     else:
         shown = f"{_format_value(sol.force_N)} N ({sol.direction})"
     return f"{pose_id} {cr.candidate_id} {sol.coordinate}: {shown} — {cr.verdict}"
+
+
+def _coupled_line(pose_id: str, s) -> str:
+    """``coupled <pose>: <status> (<objective>) forces <id> <force> N, ...; max |residual| ...;
+    feasibility <f> [reasons] [<source>]``.
+
+    An unassessed result names why and shows no number (unknown is never printed as 0). An
+    approximate one lists every joint's residual. Diagnostics (over actuated, non unique, ...)
+    and the largest support torque are shown when there are any. The source is always named.
+    """
+    source = "no source" if s.source is None else s.source.value
+    reasons = coupled_reasons(s)
+    feasibility = f"feasibility {s.feasibility.value}"
+    if reasons:
+        feasibility += f" [{', '.join(r.value for r in reasons)}]"
+    if s.status == "unassessed":
+        why = ", ".join(r.value for r in s.diagnostics)
+        note = f": {s.message}" if s.message else ""
+        return f"coupled {pose_id}: unassessed ({why}), forces unknown{note}; {feasibility} [{source}]"
+    forces = ", ".join(
+        f"{cid} {f:+.6g} N" for cid, f in zip(s.actuator_ids, s.forces_N, strict=True)
+    )
+    residuals = [abs(r) for r in s.residual_Nm]
+    parts = [f"coupled {pose_id}: {s.status} ({s.objective}) forces {forces}"]
+    if s.status == "approximate":
+        every = ", ".join(
+            f"{c} {_format_value(r)} N·m" for c, r in zip(s.coordinate_order, s.residual_Nm, strict=True)
+        )
+        parts.append(f"residuals {every} (max |residual| {_format_value(max(residuals))} N·m)")
+    else:
+        parts.append(f"max |residual| {_format_value(max(residuals))} N·m")
+    known = {c: t for c, t in s.support_torque_Nm.items() if t is not None}
+    if known:
+        worst = max(known, key=lambda c: abs(known[c]))
+        parts.append(f"max |support torque| {_format_value(abs(known[worst]))} N·m on {worst}")
+    if s.diagnostics:
+        parts.append("diagnostics " + ", ".join(r.value for r in s.diagnostics))
+    parts.append(feasibility)
+    return "; ".join(parts) + f" [{source}]"
 
 
 def _summary_line(s: CandidateSummary) -> str:
@@ -377,8 +425,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         )
     messages = {p.pose_id: p.message for p in run.poses if p.error is not None}
     for r in rows:
-        if r["candidate_id"]:
-            continue  # candidates get their own lines below, with their verdicts
+        if r["candidate_id"] or r["output"].startswith(COUPLED_ROW_PREFIX):
+            continue  # candidates and the coupled set get their own lines below
         if r["status"] == "failed":
             shown = f"failed ({r['reason']})"
             if messages.get(r["pose_id"]):
@@ -389,7 +437,14 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
             shown = f"{_format_value(r['value'])} {r['unit']}"
         lines.append(f"{r['pose_id']}  {r['output']}: {shown} [{r['status']}]")
     for pose in run.poses:
-        lines.extend(_candidate_line(pose.pose_id, cr) for cr in pose.candidates)
+        # A coupled candidate has no solution of its own: only an error is worth a line.
+        lines.extend(
+            _candidate_line(pose.pose_id, cr)
+            for cr in pose.candidates
+            if cr.error is not None or cr.solution is not None
+        )
+        if pose.coupled is not None:
+            lines.append(_coupled_line(pose.pose_id, pose.coupled))
     lines.extend(_summary_line(s) for s in run.summaries if s.n_poses > 1)
     if run.comparison is not None:
         lines.append(_comparison_line(run))

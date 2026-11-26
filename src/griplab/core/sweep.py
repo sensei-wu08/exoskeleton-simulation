@@ -611,6 +611,8 @@ def series_rows(run: RunResult) -> list[dict]:
     candidate result's own source label. ``pose_index`` is the pose's place in the case.
     """
     case = run.case
+    if case.scope.solver == "coupled":
+        return _coupled_series_rows(run)
     times = {p.id: p.time_s for p in case.poses}
     poses = {p.id: p for p in case.poses}
     columns = coordinate_columns(case)
@@ -642,6 +644,68 @@ def series_rows(run: RunResult) -> list[dict]:
                     "residual_Nm": _cell_number(residual),
                     "status": status,
                     "source": (cr.source or cand.source).value,
+                }
+            )
+    return rows
+
+
+COUPLED_SERIES_STATUS = "per_joint_residuals_see_per_pose_csv"
+
+
+def _coupled_series_rows(run: RunResult) -> list[dict]:
+    """The coupled table: one row per actuator and pose (poses outer, actuators in case order),
+    with the coupled force and the actuator's length.
+
+    ``residual_Nm`` is always empty: a coupled residual belongs to a joint, not to an actuator,
+    so ranking or plotting it per actuator would mean nothing. ``status`` says so
+    (``COUPLED_SERIES_STATUS``) when the numbers exist; it is never ``ok``. When the force or the
+    length is unknown the status names the reason (the pose's or candidate's error, else the first
+    diagnostic of the solution). ``source`` is the coupled solution's own.
+    """
+    case = run.case
+    times = {p.id: p.time_s for p in case.poses}
+    poses = {p.id: p for p in case.poses}
+    columns = coordinate_columns(case)
+    rows: list[dict] = []
+    for index, (pose_id, pose) in enumerate(_slots(run)):
+        for j, cand in enumerate(case.candidates):
+            cr = pose.candidates[j] if pose is not None and j < len(pose.candidates) else None
+            sol = None if pose is None or pose.error is not None else pose.coupled
+            force = None if sol is None else sol.forces_N[j]
+            length = None if cr is None or cr.error is not None or cr.geometry is None else cr.geometry.length_m
+            coords = {col: _requested_cell(poses[pose_id], name, unit) for name, col, unit in columns}
+            if pose is None:
+                status = Reason.CANCELLED.value
+            elif pose.error is not None:
+                status = pose.error.value
+            elif cr is not None and cr.error is not None:
+                status = cr.error.value
+            elif sol is None:
+                status = Reason.MISSING_FIELD.value
+            elif force is None or length is None:
+                status = (sol.diagnostics[0] if sol.diagnostics else Reason.MISSING_FIELD).value
+            elif any(v is None for v in coords.values()):
+                status = Reason.MISSING_FIELD.value
+            else:
+                status = COUPLED_SERIES_STATUS
+            if sol is not None and sol.source is not None:
+                source = sol.source
+            elif cr is not None and cr.source is not None:
+                source = cr.source
+            else:  # a failed or unreached pose: no claim beyond the backend's
+                source = weakest_source((cand.source, run.source))
+            rows.append(
+                {
+                    "candidate_id": cand.id,
+                    "pose_id": pose_id,
+                    "pose_index": index,
+                    "time_s": _cell_number(times.get(pose_id)),
+                    **{col: _cell_number(v) for col, v in coords.items()},
+                    "force_N": _cell_number(force),
+                    "length_m": _cell_number(length),
+                    "residual_Nm": "",
+                    "status": status,
+                    "source": source.value,
                 }
             )
     return rows

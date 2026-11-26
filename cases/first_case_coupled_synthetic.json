@@ -1,0 +1,36 @@
+{
+  "schema": "griplab-case/0.1",
+  "case_id": "wrist-coupled-static-001",
+  "model": {"path": null, "sha256": "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa",
+            "allow_hash_mismatch": false,
+            "reference_sha256": "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"},
+  "poses": [{"id": "ref", "unit": "deg", "time_s": null, "values": {
+      "elbow_flexion": 0, "pro_sup": 0, "MCP2_lateral": 0, "MCP2_flex": 30, "PIP_flex": 45, "DIP_flex": 20,
+      "thumb_abd": 0, "thumb_flex": 0, "deviation": 0, "flexion": 0}}],
+  "load": {"body": "Iphalanx3", "point_local": [0.001614, -0.023009, 0.004969], "point_unit": "m",
+           "force": [0.0, -1.0, 0.0], "force_unit": "N", "force_frame": "ground", "source": "first-case provisional contact"},
+  "scope": {"demand_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flex"],
+            "target_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flex"],
+            "human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0},
+            "assist_fraction": 1.0,
+            "supports": "ideal fixed supports on all non-target coordinates", "solver": "coupled",
+            "exclusions": ["hand weight", "inertia", "muscle force", "passive force", "cup contact solver"]},
+  "candidates": [
+    {"id": "mcp-dorsal",
+     "a": {"body": "metacarpal2", "point_local": [-0.014, -0.050, 0.045], "unit": "m"},
+     "b": {"body": "Iphalanx1", "point_local": [-0.010, -0.015, 0.008], "unit": "m"},
+     "allowed_direction": "both", "source": "synthetic_fixture"},
+    {"id": "pip-dorsal",
+     "a": {"body": "Iphalanx1", "point_local": [-0.0095, -0.030, 0.008], "unit": "m"},
+     "b": {"body": "Iphalanx2", "point_local": [-0.010, -0.012, 0.0], "unit": "m"},
+     "allowed_direction": "both", "source": "synthetic_fixture"},
+    {"id": "dip-dorsal",
+     "a": {"body": "Iphalanx2", "point_local": [-0.008, -0.018, 0.004], "unit": "m"},
+     "b": {"body": "Iphalanx3", "point_local": [-0.006, -0.008, 0.0], "unit": "m"},
+     "allowed_direction": "both", "source": "synthetic_fixture"}
+  ],
+  "hardware": {"id": "synthetic-actuator-v0", "max_push": 20, "max_pull": 20, "force_unit": "N",
+               "min_length": 20, "max_length": 70, "stroke": 50, "length_unit": "mm",
+               "speed": null, "source": "synthetic_test_only"},
+  "tolerances": {}
+}
