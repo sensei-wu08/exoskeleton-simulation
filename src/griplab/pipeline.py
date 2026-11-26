@@ -187,7 +187,16 @@ def run_pipeline(
         _log_poses_not_run(case, run)
     # Over every pose of the case: a pose that failed or was never reached is an errored
     # placeholder, so a candidate is never summarised on its successful poses alone.
-    run.summaries = summarise_run(run)
+    # Guarded like the comparison below: finished poses are never lost to a summary problem. A
+    # GripLabError is a refused input; any other exception is a bug, and the log says so.
+    try:
+        run.summaries = summarise_run(run)
+    except GripLabError as exc:
+        run.summaries = []
+        run.logs.append(f"summaries not made: {exc.message}")
+    except Exception as exc:
+        run.summaries = []
+        run.logs.append(f"summaries not made: unexpected error: {type(exc).__name__}: {exc}")
     # One honest ranking of the tested candidates (feasible ones only); None with nothing to rank.
     run.comparison = None
     if run.summaries:

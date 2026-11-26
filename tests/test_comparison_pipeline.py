@@ -138,3 +138,59 @@ def test_cli_still_writes_the_bundle_when_the_comparison_is_refused(tmp_path, ca
     assert not any(ln.startswith("comparison:") for ln in lines)
     (bundle,) = [p for p in (tmp_path / "out-refused").iterdir() if not p.name.startswith(".")]
     assert (bundle / "COMPLETE.json").is_file()
+
+
+def _boom_summaries(exc):
+    def boom(run):
+        raise exc
+
+    return boom
+
+
+def test_a_failing_summary_keeps_the_finished_poses_and_logs_it(monkeypatch):
+    import griplab.pipeline as pipeline
+    from griplab.core.states import Execution, GripLabError
+
+    monkeypatch.setattr(
+        pipeline, "summarise_run", _boom_summaries(GripLabError(Reason.INVALID_INPUT, "bad summary", "x"))
+    )
+    run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())
+    assert run.summaries == [] and run.comparison is None
+    assert run.execution is Execution.COMPLETED and len(run.poses) == 20
+    assert "summaries not made: bad summary" in run.logs
+
+
+def test_an_unexpected_summary_bug_never_loses_the_finished_poses(monkeypatch):
+    import griplab.pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "summarise_run", _boom_summaries(ZeroDivisionError("oops")))
+    run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())
+    assert run.summaries == [] and run.comparison is None and len(run.poses) == 20
+    # the log says it was a bug, not a refused input
+    (line,) = [ln for ln in run.logs if ln.startswith("summaries not made:")]
+    assert "unexpected error" in line and "ZeroDivisionError" in line and "oops" in line
+
+
+def test_a_failing_summary_after_an_interrupted_run_keeps_the_interrupt_state(monkeypatch):
+    import griplab.pipeline as pipeline
+    from griplab.core.states import Execution
+
+    monkeypatch.setattr(pipeline, "summarise_run", _boom_summaries(RuntimeError("x")))
+    monkeypatch.setattr(pipeline, "preflight", lambda case, backend: (_ for _ in ()).throw(KeyboardInterrupt()))
+    run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())
+    assert run.execution is Execution.FAILED and run.summaries == [] and run.comparison is None
+    assert Reason.CANCELLED.value in run.logs and any(ln.startswith("summaries not made:") for ln in run.logs)
+
+
+def test_cli_still_writes_the_bundle_when_the_summary_fails(tmp_path, capsys, monkeypatch):
+    import griplab.pipeline as pipeline
+
+    monkeypatch.setattr(pipeline, "summarise_run", _boom_summaries(RuntimeError("oops")))
+    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "nosummary", capsys)
+    assert code == 0
+    assert not any(ln.startswith("comparison:") for ln in lines)
+    (bundle,) = [p for p in (tmp_path / "out-nosummary").iterdir() if not p.name.startswith(".")]
+    assert (bundle / "COMPLETE.json").is_file()
+    report = json.loads((bundle / "report.json").read_text(encoding="utf-8"))
+    assert report["summaries"] == [] and report["comparison"] is None
+    assert any(msg.startswith("summaries not made:") for msg in report["logs"])
