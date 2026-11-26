@@ -215,7 +215,7 @@ def test_post_processing_errors_win_over_no_feasible(tmp_path, capsys, monkeypat
 
     monkeypatch.setattr(pipeline, "compare_candidates", refuse)
     code, lines, _ = _run(tmp_path, planar_sweep_raw(hardware=None), "post", capsys)
-    assert code == 0 and lines[0].startswith("COMPLETED WITH POST-PROCESSING ERRORS:")
+    assert code == 7 and lines[0].startswith("COMPLETED WITH POST-PROCESSING ERRORS:")
     assert not any("NO FEASIBLE" in ln for ln in lines)
 
 
@@ -247,7 +247,7 @@ def test_feasible_candidates_is_null_with_a_reason_when_the_summaries_were_not_m
 
     monkeypatch.setattr(pipeline, "summarise_run", boom)
     code, _, rep = _run(tmp_path, planar_sweep_raw(hardware=GOOD_HW), "unknown", capsys)
-    assert code == 0
+    assert code == 7
     assert rep["feasible_candidates"] is None
     assert "summaries not made" in rep["feasible_candidates_reason"]
     assert "oops" in rep["feasible_candidates_reason"]

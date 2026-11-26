@@ -48,7 +48,7 @@ motor selection or a safety result.
 - **Date:** 2026-11-26.
 - **Command:** `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the local
   `wrist.osim` (SHA-256 `b3d33973…f6aa`).
-- **Result:** 1307 passed, 0 skipped, 0 failed.
+- **Result:** 1314 passed, 0 skipped, 0 failed.
 - **Environment:** OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`), Python 3.12, numpy 2.4.6, scipy 1.18.1
   (`env/griplab-win-64.lock.txt`), Windows 11.
 
@@ -182,7 +182,7 @@ A case is a JSON file (schema `griplab-case/0.1`). See `cases/` for working exam
 | `scope` | Which joints to report, which joint the actuator assists, the human contribution, the assist fraction, the solver, and what is excluded. |
 | `candidates` | Actuator mounts. Each has attachment point A and B (body and local point), an allowed direction (`push`, `pull` or `both`) and a source. |
 | `hardware` | Actuator ratings (push/pull force, min/max length, stroke), each with units and a source. Unknown ratings are `null`, and checks against them are `unassessed`. |
-| `tolerances` | Optional overrides of the numerical defaults. |
+| `tolerances` | Optional overrides of the numerical defaults (the defaults were approved as final on 2026-11-26). |
 | `pose_range` | Optional. Expands one explicit pose (`base`) into more poses; see below. |
 
 ### Pose sweeps
@@ -323,13 +323,15 @@ computed.
 | 4 | OpenSim version mismatch |
 | 5 | Completed, but some poses failed (partial) |
 | 6 | Completed, but the preserved-reference check failed |
+| 7 | Completed, but the per-candidate summaries or the candidate comparison could not be made |
 
-If more than one applies, the order is 1, then 6, then 5, then 0. A failed candidate mount does
+If more than one applies, the order is 1, then 6, then 5, then 7, then 0. A failed candidate mount does
 not change the exit code. The first summary line then reads
 `COMPLETED WITH CANDIDATE ERRORS: …`, and the error is in the CSV and the report.
 
-Summaries or the candidate comparison that could not be made do not change the exit code either
-(the poses and the bundle are still written). The first line then reads
+Summaries or the candidate comparison that could not be made give exit code 7. The poses and the
+bundle are still written, but the result you most likely wanted (which candidate is best across the
+motion) is missing. The first line then reads
 `COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made [synthetic_fixture]`
 (or `comparison not made`, or both; no summaries also means no comparison), never `OK:`.
 `report.json` records it under `post_processing`, and the log keeps its `note:` line.

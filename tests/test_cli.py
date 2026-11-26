@@ -965,7 +965,8 @@ def test_candidate_errors_outrank_post_processing_errors_but_the_line_is_printed
            "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
     )
     out = tmp_path / "out"
-    assert run_analytic(path, out) == 0
+    # the head shows candidate errors first, but the exit code reports the post-processing failure
+    assert run_analytic(path, out) == 7
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
     assert lines[1] == "POST-PROCESSING ERRORS: comparison not made: boom"

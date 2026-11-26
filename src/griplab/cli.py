@@ -3,8 +3,9 @@
 Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
 partial (at least one pose failed), 6 completed but a preserved-reference check failed
-(reference mismatch; outranks 5). Summaries or a comparison that were not made keep exit code 0
-but change the head line (``COMPLETED WITH POST-PROCESSING ERRORS``).
+(reference mismatch; outranks 5), 7 completed but the summaries or the candidate comparison were
+not made (post-processing errors; the head line reads ``COMPLETED WITH POST-PROCESSING ERRORS``).
+Precedence: 1 > 6 > 5 > 7 > 0. A failed candidate or an infeasible result keeps exit code 0.
 
 Head line, first match wins: ``FAILED``, ``REFERENCE MISMATCH``, ``PARTIAL``, ``COMPLETED WITH
 CANDIDATE ERRORS``, ``COMPLETED WITH POST-PROCESSING ERRORS``, ``COMPLETED, NO FEASIBLE CANDIDATE``,
@@ -64,6 +65,10 @@ EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
 # outranks EXIT_PARTIAL (missing poses). The bundle is still written, with the mismatch recorded.
 EXIT_REFERENCE_MISMATCH = 6
+# A completed run whose summaries or candidate comparison were not made (Michael, 2026-11-26).
+# The poses and the bundle are written; the missing step is in report.json `post_processing`.
+# Below EXIT_PARTIAL: missing poses outrank a missing summary.
+EXIT_POST_PROCESSING = 7
 
 _INPUT_ERRORS = frozenset(
     {
@@ -416,7 +421,7 @@ def _post_processing_failures(run) -> list[str]:
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
     n, total = run.n_failed_poses, len(run.case.poses)
-    # A candidate that failed (exit code stays 0) must never leave the head reading as a clean OK.
+    # A candidate that failed (exit code 0) must never leave the head reading as a clean OK.
     cand_failed = sum(1 for p in run.poses for c in p.candidates if c.error is not None)
     failed_note = f", {cand_failed} candidate(s) failed" if cand_failed else ""
     post_failed = _post_processing_failures(run)
@@ -437,8 +442,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
                  or (r["status"] == "failed" and r["candidate_id"]))
         )
         label = _source_label(run)
-        # A completed run with failed candidates, or with summaries or a comparison that were not
-        # made, is never headed "OK:" (exit code stays 0). Candidate errors outrank the other.
+        # A completed run with failed candidates (exit 0), or with summaries or a comparison that
+        # were not made (exit 7), is never headed "OK:". Candidate errors outrank the other here.
         if cand_failed:
             ok, tail = _HEAD_CANDIDATE_ERRORS, failed_note
         elif post_failed:
@@ -580,7 +585,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return EXIT_FAILED
     if _mismatched_checks(run):
         return EXIT_REFERENCE_MISMATCH
-    return EXIT_PARTIAL if run.partial else EXIT_OK
+    if run.partial:
+        return EXIT_PARTIAL
+    if _post_processing_failures(run):
+        return EXIT_POST_PROCESSING
+    return EXIT_OK
 
 
 # ------------------------------------------------------------------ entry point

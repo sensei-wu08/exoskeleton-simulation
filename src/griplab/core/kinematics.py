@@ -70,7 +70,9 @@ def holding_torques(J: np.ndarray, force: Sequence[float]) -> np.ndarray:
     return -J_arr @ F
 
 
-def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
+def step_check(
+    tau_fine, tau_coarse, abs_tol: float, rel_tol: float, labels: Sequence[str] | None = None
+) -> Check:
     """Compare torques from the fine and coarse derivative steps.
 
     Passes when every element satisfies |d_i| <= abs_tol + rel_tol * |tau_fine_i|.
@@ -78,8 +80,12 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
     its allowance (largest |d_i| / allowance_i). So `value` is that element's absolute
     difference (not necessarily the global maximum difference) and `threshold` is its
     allowance, and the check passes exactly when value <= threshold.
+    With ``labels`` (one name per element, e.g. the coordinate order), the check's message names
+    that worst element: ``"worst element: <label>"`` on a pass, appended in brackets on a fail
+    (or says that no element differs when every difference is 0).
     Non-finite input fails with value=None, threshold=None and Reason.NON_FINITE.
-    Raises ValueError if the arrays are not 1-D of equal length, or a tolerance is not a
+    Raises ValueError if the arrays are not 1-D of equal length, labels do not match their length,
+    or a tolerance is not a
     finite number >= 0 (bool and non-numeric values are rejected too).
     """
     fine = np.asarray(tau_fine, dtype=np.float64)
@@ -89,6 +95,8 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
             "tau_fine and tau_coarse must be 1-D arrays of equal length, "
             f"got shapes {fine.shape} and {coarse.shape}"
         )
+    if labels is not None and len(labels) != fine.shape[0]:
+        raise ValueError(f"labels must have one name per element, got {len(labels)} for {fine.shape[0]}")
     for name, tol in (("abs_tol", abs_tol), ("rel_tol", rel_tol)):
         if isinstance(tol, bool) or not isinstance(tol, (int, float, np.integer, np.floating)):
             raise ValueError(f"{name} must be a number, got {type(tol).__name__}")
@@ -108,8 +116,15 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
     worst = int(np.argmax(ratio))
     value = float(diff[worst])
     threshold = float(allow[worst])
+    if labels is None:
+        where = None
+    elif value == 0.0:  # every difference is 0: argmax would name the first element arbitrarily
+        where = "no element differs between the derivative steps"
+    else:
+        where = f"worst element: {labels[worst]}"
     if value <= threshold:
-        return Check("derivative_step", Outcome.PASS, value, threshold, "N·m")
+        return Check("derivative_step", Outcome.PASS, value, threshold, "N·m", message=where)
+    message = f"torque changed by {value:g} N·m between derivative steps (allowed {threshold:g})"
     return Check(
         "derivative_step",
         Outcome.FAIL,
@@ -117,5 +132,5 @@ def step_check(tau_fine, tau_coarse, abs_tol: float, rel_tol: float) -> Check:
         threshold,
         "N·m",
         Reason.STEP_CHECK_FAILED,
-        f"torque changed by {value:g} N·m between derivative steps (allowed {threshold:g})",
+        message if where is None else f"{message} ({where})",
     )

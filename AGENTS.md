@@ -89,7 +89,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
   - check: `pass | fail | unassessed | not_applicable`
   - feasibility: `unassessed | feasible | infeasible | not_applicable`
   - source: `computed | reference | synthetic_fixture`
-- **Default tolerances.** Each can be overridden per case under `tolerances`. Never hard-code them at the call site.
+- **Default tolerances.** Approved as final by Michael on 2026-11-26. Each can be overridden per case under `tolerances`. Never hard-code them at the call site.
   - derivative steps: 1e-5 and 5e-6 rad
   - step check: `|Δτ| ≤ 1e-6 + 1e-4·|τ|`
   - residual: 1e-6 N·m
@@ -139,4 +139,5 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
 - The load frame is chosen per case, which Michael decided on 25 Nov. `load.force_frame` is either `"ground"` (fixed in the world) or a body name (rotates with that body). Never assume one when a case doesn't say. Every report states which frame it used.
 - A run where any pose failed exits with code 5 (`partial`). Never report it as a clean success.
 - A completed run whose preserved-reference check fails exits with code 6 (reference mismatch). Never report it as a clean success.
+- A completed run whose summaries or candidate comparison were not made exits with code 7 (post-processing errors; Michael, 2026-11-26). Precedence 1 > 6 > 5 > 7 > 0. Never report it as a clean success.
 - Keep it small. Do not add a UI, an HTTP server, dynamics, speed calculations without time data, or automatic candidate search unless Michael asks.
