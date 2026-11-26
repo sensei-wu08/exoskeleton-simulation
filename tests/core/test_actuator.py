@@ -72,7 +72,8 @@ def test_endpoint_forces_equal_opposite_and_effect_equals_R_f(finger0):  # G4.4 
         assert fa + fb == pytest.approx([0, 0, 0], abs=0)
         assert fb == pytest.approx(f * e, abs=0)
         expected = transmission(ja, jb, e) * f
-        assert generalized_effect(ja, jb, fa, fb) == pytest.approx(expected, abs=1e-15)
+        # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
+        assert generalized_effect(ja, jb, fa, fb) == pytest.approx(expected, abs=1e-9)
     assert transmission(ja, jb, e) == pytest.approx([0.0, -0.010, 0.0], abs=1e-9)
 
 
@@ -88,7 +89,8 @@ def test_planar_moment_about_pip_matches(finger0):
         # with the exact geometric moment only to FD noise (~1e-12 here, platform dependent).
         # 1e-9 matches the transmission tolerance used in the test above.
         assert moment[2] == pytest.approx(r_pip * f, abs=1e-9)
-        assert moment[:2] == pytest.approx([0.0, 0.0], abs=1e-12)
+        # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
+        assert moment[:2] == pytest.approx([0.0, 0.0], abs=1e-9)
 
 
 def test_endpoint_geometry_direct():
