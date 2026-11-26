@@ -785,6 +785,21 @@ def test_candidate_source_in_the_report_is_the_feasibility_source():
     assert _cand(run).source is Source.SYNTHETIC_FIXTURE
 
 
+def test_computed_mount_is_weakened_only_by_synthetic_hardware():
+    # isolates the hardware rule: the mount is computed, so only the hardware can weaken it
+    def case(hw_source):
+        raw = raw_case()
+        raw["candidates"][0]["source"] = "computed"
+        raw["hardware"]["source"] = hw_source
+        return parse_case(raw)
+
+    cr = _cand(run_pipeline(case("synthetic_test_only"), _ComputedFinger()))
+    assert cr.geometry.source is Source.COMPUTED
+    assert cr.source is Source.SYNTHETIC_FIXTURE  # synthetic hardware weakens it
+    cr = _cand(run_pipeline(case("vendor datasheet"), _ComputedFinger()))
+    assert cr.source is Source.COMPUTED  # non-synthetic hardware leaves it computed
+
+
 def test_errored_candidate_source_is_the_declared_mount_source():
     run = run_pipeline(_two_target_case(), PlanarFinger())
     cr = _cand(run)

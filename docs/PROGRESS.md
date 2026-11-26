@@ -3,7 +3,7 @@
 ## 2026-11-26 - S5 (Tasks 15-16) done; CP3 passed; review minors fixed
 - Tasks done in S5:
   - 15: the end-to-end mounting run. The pipeline now evaluates every candidate at every pose (geometry, single-joint force, limit checks, feasibility), isolates a failed candidate from the others, and writes candidate rows to `per_pose.csv` and candidates (with a verdict that names the mount and hardware sources) to `report.json`.
-  - 16: the OpenSim cross-check and the preview export. On the real model the placeholder `pip-dorsal` mount needs +14.909 N (a push) at the first-case pose, labelled `synthetic_fixture` (placeholder mount, placeholder hardware). OpenSim's own path-actuator component agrees to about 1e-11 N, with `P2P_PUSH_SIGN = +1`. The preview export of the mount is covered by tests, including rollback edge cases.
+  - 16: the OpenSim cross-check and the preview export. On the real model the placeholder `pip-dorsal` mount needs +14.909 N (a push) at the first-case pose, labelled `synthetic_fixture` (placeholder mount, placeholder hardware). OpenSim's own path-actuator component agrees with griplab's transmission R to about 1e-11 m/rad (joint torque per newton of actuator force), with `P2P_PUSH_SIGN = +1`. The preview export of the mount is covered by tests, including rollback edge cases.
 - CP3 (fresh reviewer): passed. The Minors below are fixed in the commit `fix: CP3 review minors`:
   - The `residual_torque:<coord>` CSV row no longer says `ok` when the residual check failed. Its status follows the check (`ok` for pass, `fail`, `unassessed`) and a failed check gives its reason.
   - Each candidate in `report.json` has its own `source` (the weaker of its mount and the hardware, the same rule as the required-force row; an errored candidate has its declared mount source). The report's top-level `source` is the demand source, and the report docstring says so.
@@ -17,8 +17,8 @@
   - A failed candidate does not change the exit code (0). It is shown in the head line (`COMPLETED WITH CANDIDATE ERRORS`), the summary lines and the report.
   - Hardware is synthetic when its source starts with `synthetic`, in any letter case.
   - The required-force row's source is the weaker of the mount and the hardware (synthetic hardware gives `synthetic_fixture` even for a computed mount).
-- Tests: 937 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
-- Last commit: see `git log --oneline -1`. No tag was made in this fix round; `cp-3` is not placed yet.
+- Tests: 938 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: see `git log --oneline -1`. Tag `cp-3` marks the end of S5 (after the CP3 fixes).
 - Next: S6 = Tasks 17-18 (pose sweep and candidate comparison), then CP4. Compare sweep results with tolerances, never exact equality.
 
 ## 2026-11-25 - S4 (Tasks 12-14) done: actuator geometry, force solver, limit checks

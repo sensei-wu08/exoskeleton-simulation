@@ -255,8 +255,8 @@ def hardware_label(hw: Hardware | None) -> str:
 
 def hardware_is_synthetic(hw: Hardware | None) -> bool:
     """True for a placeholder hardware profile: its source is ``synthetic_test_only`` (or any
-    other ``synthetic...`` value, in any letter case). Its ratings are invented, so a result judged against them
-    is not a computed result however the mount and the load were obtained. A profile with any
+    other ``synthetic...`` value, in any letter case). Its ratings are invented, so a result
+    judged against them is not a computed result however the mount and the load were obtained. A profile with any
     other source string is not flagged; there is no list of trusted sources yet."""
     return hw is not None and hw.source.lower().startswith("synthetic")
 
