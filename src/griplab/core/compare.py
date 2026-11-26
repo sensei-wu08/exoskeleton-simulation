@@ -57,12 +57,13 @@ def peak_force_N(summary: CandidateSummary) -> float | None:
 
 
 def _ineligible_reasons(s: CandidateSummary) -> tuple[Reason, ...]:
-    """Why an infeasible candidate is out: the summary's own reasons, its failing checks and the
-    causes of any unsolved pose (a direction-change warning is not a cause). A real run always
+    """Why an infeasible candidate is out: the summary's own ``reasons`` when it has any, else
+    (a hand-made summary) its failing checks and the causes of any unsolved pose (a
+    direction-change warning is not a cause). A real run always
     records one; a summary that records none is refused rather than given an invented reason."""
+    if s.reasons:  # the summary's own record is the authority; nothing else is added to it
+        return tuple(dict.fromkeys(s.reasons))
     seen: dict[Reason, None] = {}
-    for reason in s.reasons:
-        seen.setdefault(reason)
     for c in s.checks:
         if c.outcome is Outcome.FAIL and c.reason is not None:
             seen.setdefault(c.reason)
@@ -95,6 +96,7 @@ def compare_candidates(
 ) -> Comparison:
     """Rank ``summaries`` (see the module docstring).
 
+    A feasible summary whose peak is unknown (no solved force) is listed as unassessed.
     Feasible candidates sort by ``max(max_push_N or 0, max_pull_N or 0)`` ascending, then by
     stroke ascending (an unknown stroke after any number); full ties keep the input order.
     Raises GripLabError(INVALID_INPUT, field ``objective``) for an unknown objective, and
@@ -106,14 +108,16 @@ def compare_candidates(
         )
     feasible, ineligible, unassessed = [], {}, []
     for s in summaries:
-        if s.feasibility is Feasibility.FEASIBLE:
+        if s.feasibility is Feasibility.FEASIBLE and peak_force_N(s) is None:
+            unassessed.append(s.candidate_id)  # no solved force: the peak is unknown, never ranked
+        elif s.feasibility is Feasibility.FEASIBLE:
             feasible.append(s)
         elif s.feasibility is Feasibility.INFEASIBLE:
             ineligible[s.candidate_id] = _ineligible_reasons(s)
         else:  # UNASSESSED, and NOT_APPLICABLE (nothing modelled to judge it by)
             unassessed.append(s.candidate_id)
     feasible.sort(
-        key=lambda s: (peak_force_N(s) or 0.0, s.stroke_m is None, 0.0 if s.stroke_m is None else s.stroke_m)
+        key=lambda s: (peak_force_N(s), s.stroke_m is None, 0.0 if s.stroke_m is None else s.stroke_m)
     )
     return Comparison(
         objective=objective,

@@ -78,10 +78,11 @@ def test_none_stroke_sorts_after_any_number_and_full_ties_keep_input_order():
     assert c.ranked == ("known", "unknown-stroke", "tie-1", "tie-2")
 
 
-def test_a_none_peak_counts_as_zero_for_ranking():
-    # the plan's formula max(push or 0, pull or 0): a candidate with no solved force ranks first
+def test_a_feasible_summary_with_an_unknown_peak_is_unassessed_never_ranked():
+    # Ruling 15: no solved force means the peak is unknown; an unknown never wins
     c = compare_candidates([feasible("five", 5.0), feasible("none", None)])
-    assert c.ranked == ("none", "five")
+    assert c.ranked == ("five",) and c.unassessed == ("none",)
+    assert compare_candidates([feasible("none", None)]).ranked == ()
 
 
 def test_zero_feasible_gives_an_empty_ranking():
@@ -111,6 +112,14 @@ def test_ineligible_reasons_come_from_the_failing_checks_and_the_warnings():
     assert c.ineligible["by-pose"] == (Reason.DIRECTION_NOT_ALLOWED,)  # de-duplicated
     # a direction change is a warning about a flip, not a cause of infeasibility
     assert c.ineligible["by-warning"] == (Reason.ZERO_LEVERAGE,)
+
+
+def test_recorded_reasons_win_over_checks_and_warnings():
+    # an errored pose's error is a warning here, but it is not why the candidate is infeasible
+    fail = Check("force_limit", Outcome.FAIL, 25.0, 20.0, "N", Reason.FORCE_LIMIT_EXCEEDED)
+    s = infeasible("c", reasons=(Reason.DIRECTION_NOT_ALLOWED,), checks=(fail,),
+                   warnings=((Reason.MISSING_FIELD, "grid-0002: no solved force"),))
+    assert compare_candidates([s]).ineligible["c"] == (Reason.DIRECTION_NOT_ALLOWED,)
 
 
 def test_an_infeasible_summary_with_no_reason_is_refused_not_given_an_invented_one():

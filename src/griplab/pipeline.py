@@ -189,7 +189,12 @@ def run_pipeline(
     # placeholder, so a candidate is never summarised on its successful poses alone.
     run.summaries = summarise_run(run)
     # One honest ranking of the tested candidates (feasible ones only); None with nothing to rank.
-    run.comparison = compare_candidates(run.summaries) if run.summaries else None
+    run.comparison = None
+    if run.summaries:
+        try:
+            run.comparison = compare_candidates(run.summaries)
+        except GripLabError as exc:  # a refused comparison never costs the run its results
+            run.logs.append(f"comparison not made: {exc.message}")
     return run
 
 

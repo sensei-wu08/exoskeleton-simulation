@@ -252,7 +252,7 @@ def test_per_pose_csv_is_written_with_rows(tmp_path):
     assert "failed,missing_field" in text
 
 
-def test_candidates_are_reported_with_their_sources_not_as_comparison(tmp_path):
+def test_candidates_are_reported_with_their_sources_and_a_labelled_comparison(tmp_path):
     out = tmp_path / "out"
     assert run_analytic(write_case(tmp_path), out) == 0
     rep = report_of(out)

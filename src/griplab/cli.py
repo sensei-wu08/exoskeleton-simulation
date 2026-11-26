@@ -368,7 +368,7 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     for pose in run.poses:
         lines.extend(_candidate_line(pose.pose_id, cr) for cr in pose.candidates)
     lines.extend(_summary_line(s) for s in run.summaries if s.n_poses > 1)
-    if run.comparison is not None and any(s.n_poses > 1 for s in run.summaries):
+    if run.comparison is not None:
         lines.append(_comparison_line(run))
     lines.extend(f"note: {line}" for line in run.logs)
     return lines

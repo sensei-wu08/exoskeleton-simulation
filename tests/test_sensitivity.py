@@ -60,3 +60,13 @@ def test_sensitivity_rejects_a_bad_factor_before_running():
 def test_sensitivity_result_is_plain_data():
     s = sampling_sensitivity(parse_case(planar_sweep_raw()), PlanarFinger, factor=2)
     json.dumps(s.changes, default=str)  # the changes block is JSON-friendly
+
+
+def test_refined_case_resolves_a_relative_model_path_like_the_coarse_case(tmp_path):
+    raw = planar_sweep_raw()
+    raw["model"]["path"] = "wrist.osim"  # relative: resolved against the case file's directory
+    case = parse_case(raw, base_dir=tmp_path)
+    assert case.model.path == str((tmp_path / "wrist.osim").resolve())
+    s = sampling_sensitivity(case, PlanarFinger, factor=2)
+    assert s.fine.case.model.path == s.coarse.case.model.path == case.model.path
+    assert s.fine.case.model == case.model

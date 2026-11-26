@@ -10,8 +10,8 @@ change here does not prove that nothing lies between the poses.
 from __future__ import annotations
 
 from collections.abc import Callable
+import dataclasses
 from dataclasses import dataclass
-from pathlib import Path
 
 from griplab.core.backend import KinematicsBackend
 from griplab.core.case import Case, parse_case
@@ -39,12 +39,12 @@ def sampling_sensitivity(
     case: Case,
     backend_factory: Callable[[], KinematicsBackend],
     factor: int = 2,
-    base_dir: Path | None = None,
 ) -> SamplingSensitivity:
     """Run ``case`` as written and again ``factor`` times more finely sampled.
 
-    ``backend_factory`` is called once per run, so each run gets its own backend. ``base_dir``
-    resolves a relative model path when the refined case is parsed. The case is not modified.
+    ``backend_factory`` is called once per run, so each run gets its own backend. The refined
+    case takes the coarse case's already-resolved ``model`` reference, so a relative model path
+    is resolved the same way for both runs. The case is not modified.
     Raises GripLabError(MISSING_FIELD, ``pose_range``) when the case has no pose range, and
     GripLabError(INVALID_INPUT) for a bad factor, both before anything runs.
     """
@@ -52,7 +52,7 @@ def sampling_sensitivity(
         raise GripLabError(Reason.MISSING_FIELD, "the case has no pose_range to refine", "pose_range")
     raw = dict(case.raw)
     raw["pose_range"] = refine_pose_range(case.pose_range, factor)
-    fine_case = parse_case(raw, base_dir)
+    fine_case = dataclasses.replace(parse_case(raw), model=case.model)
     coarse = run_pipeline(case, backend_factory())
     fine = run_pipeline(fine_case, backend_factory())
     return SamplingSensitivity(

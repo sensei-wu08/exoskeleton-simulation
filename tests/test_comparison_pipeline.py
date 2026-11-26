@@ -78,6 +78,34 @@ def test_cli_comparison_line_names_nobody_when_nothing_is_feasible(tmp_path, cap
                     "(1 unassessed, 0 infeasible, not ranked) [synthetic_fixture]")
 
 
-def test_cli_single_pose_run_has_no_comparison_line(tmp_path, capsys):
+def test_cli_single_pose_run_with_candidates_also_prints_the_comparison_line(tmp_path, capsys):
     code, lines = _run_cli(tmp_path, raw_analytic(), "one", capsys)
-    assert code == 0 and not any(ln.startswith("comparison:") for ln in lines)
+    assert code == 0
+    (line,) = [ln for ln in lines if ln.startswith("comparison:")]
+    assert line.startswith("comparison: best among tested candidates:") and line.endswith("[synthetic_fixture]")
+
+
+def test_a_refused_comparison_leaves_none_and_a_log_line_and_the_run_goes_on(monkeypatch):
+    import griplab.pipeline as pipeline
+    from griplab.core.states import Execution, GripLabError
+
+    def refuse(summaries):
+        raise GripLabError(Reason.INVALID_INPUT, "candidate 'x' is infeasible but records no reason", "summaries")
+
+    monkeypatch.setattr(pipeline, "compare_candidates", refuse)
+    run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())
+    assert run.comparison is None and run.execution is Execution.COMPLETED and run.summaries
+    assert "comparison not made: candidate 'x' is infeasible but records no reason" in run.logs
+
+
+def test_cli_still_writes_the_bundle_when_the_comparison_is_refused(tmp_path, capsys, monkeypatch):
+    import griplab.pipeline as pipeline
+    from griplab.core.states import GripLabError
+
+    monkeypatch.setattr(pipeline, "compare_candidates",
+                        lambda s: (_ for _ in ()).throw(GripLabError(Reason.INVALID_INPUT, "boom", "summaries")))
+    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "refused", capsys)
+    assert code == 0 and "note: comparison not made: boom" in lines
+    assert not any(ln.startswith("comparison:") for ln in lines)
+    (bundle,) = [p for p in (tmp_path / "out-refused").iterdir() if not p.name.startswith(".")]
+    assert (bundle / "COMPLETE.json").is_file()
