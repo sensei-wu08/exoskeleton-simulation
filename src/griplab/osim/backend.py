@@ -198,6 +198,14 @@ class OpenSimBackend:
         except GripLabError as restore_err:
             original.add_note(f"additionally, restoring the previous pose failed: {restore_err}")
 
+    def save_state(self):
+        """Exact copy of every generalised coordinate (independent and dependent)."""
+        return self._save_q()
+
+    def restore_state(self, state) -> None:
+        """Put the saved coordinates back bit-for-bit, with no re-assembly."""
+        self._restore_q(state)
+
     def _query(self, what: str, fn):
         """Run an OpenSim geometry query on a Position-realised state; failures become GripLabError."""
         try:

@@ -422,3 +422,16 @@ def test_raw_assembly_exception_is_classified(lm, first_case):
 
 def test_construction_sets_assembly_accuracy(lm, backend):
     assert lm.model.get_assembly_accuracy() == 1e-12
+
+
+def test_save_and_restore_state_is_bit_exact_including_dependent_coordinates(backend, first_case):
+    pose = first_case.poses[0].values_rad
+    backend.set_pose(pose)
+    saved = backend.save_state()
+    q0 = _q(backend)
+    backend.set_pose(dict(pose, PIP_flex=0.2, flexion=0.3))  # drags the dependent coordinates
+    assert _q(backend) != q0
+    backend.restore_state(saved)
+    assert _q(backend) == q0 and backend.current_pose() == backend.current_pose()
+    backend.restore_state(saved)  # the saved copy can be restored again
+    assert _q(backend) == q0

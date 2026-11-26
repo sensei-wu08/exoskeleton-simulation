@@ -224,6 +224,40 @@ def _format_value(value: float) -> str:
     return f"{value:.6g}"
 
 
+def _source_label(run) -> str:
+    """The bracketed source note for the head line, or "" when everything is computed.
+
+    A computed run whose candidates use a synthetic mount is not 'computed' end to end, so the
+    mount's source is named (hard rule 2).
+    """
+    if run.source is not Source.COMPUTED:
+        return f" [{run.source.value}]"
+    mounts = sorted(
+        {
+            c.geometry.source.value
+            for p in run.poses
+            for c in p.candidates
+            if c.geometry is not None and c.geometry.source is not Source.COMPUTED
+        }
+    )
+    return f" [mount {', '.join(mounts)}]" if mounts else ""
+
+
+def _candidate_line(pose_id: str, cr) -> str:
+    """``<pose> <candidate> <coordinate>: <force> N (<push|pull>) — <verdict>``.
+
+    The verdict carries the feasibility, its reasons and the sources.
+    """
+    if cr.error is not None:
+        return f"{pose_id} {cr.candidate_id}: failed ({cr.error.value}): {cr.message}"
+    sol = cr.solution
+    if sol.force_N is None:
+        shown = f"unknown ({(sol.reason or Reason.LOAD_UNKNOWN).value})"
+    else:
+        shown = f"{_format_value(sol.force_N)} N ({sol.direction})"
+    return f"{pose_id} {cr.candidate_id} {sol.coordinate}: {shown} — {cr.verdict}"
+
+
 def _summary_lines(run, rows: list[dict]) -> list[str]:
     n, total = run.n_failed_poses, len(run.case.poses)
     if run.execution is Execution.FAILED:
@@ -231,11 +265,13 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     elif run.partial:
         head = f"PARTIAL: {n} of {total} poses failed"
     else:
-        unknown = sum(1 for r in rows if r["status"] == "unassessed" and r["value"] is None)
-        label = "" if run.source is Source.COMPUTED else f" [{run.source.value}]"
+        unknown = sum(
+            1 for r in rows if r["value"] is None and r["status"] in ("unassessed", "infeasible")
+        )
+        label = _source_label(run)
         if unknown:
             head = f"OK: {total} pose(s) run, {unknown} output(s) unknown{label}"
-        elif run.source is Source.COMPUTED:
+        elif run.source is Source.COMPUTED and not label:
             head = f"OK: {total} pose(s) computed"
         else:
             head = f"OK: {total} pose(s) run{label}"
@@ -253,6 +289,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         )
     messages = {p.pose_id: p.message for p in run.poses if p.error is not None}
     for r in rows:
+        if r["candidate_id"]:
+            continue  # candidates get their own lines below, with their verdicts
         if r["status"] == "failed":
             shown = f"failed ({r['reason']})"
             if messages.get(r["pose_id"]):
@@ -262,6 +300,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         else:
             shown = f"{_format_value(r['value'])} {r['unit']}"
         lines.append(f"{r['pose_id']}  {r['output']}: {shown} [{r['status']}]")
+    for pose in run.poses:
+        lines.extend(_candidate_line(pose.pose_id, cr) for cr in pose.candidates)
     lines.extend(f"note: {line}" for line in run.logs)
     return lines
 

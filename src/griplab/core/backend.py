@@ -92,6 +92,20 @@ class KinematicsBackend(Protocol):
 
     def current_pose(self) -> dict[str, float]: ...
 
+    def save_state(self) -> object:
+        """An opaque, exact copy of the whole current configuration, including dependent
+        coordinates. Only `restore_state` on the same backend may use it."""
+        ...
+
+    def restore_state(self, state: object) -> None:
+        """Put back a `save_state` copy exactly: no re-assembly, so every bit is as saved.
+
+        `set_pose` cannot do this: it re-assembles, and on OpenSim the dependent coordinates
+        then differ by about 1e-16 depending on the previous state. The pipeline restores a
+        saved state before each candidate so a candidate's numbers do not depend on which
+        candidates ran before it."""
+        ...
+
     def point_in_ground(self, body: str, local: Vec3) -> np.ndarray: ...
 
     def vector_to_ground(self, frame: str, vec: Vec3) -> np.ndarray: ...

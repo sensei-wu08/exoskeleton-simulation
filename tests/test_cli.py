@@ -181,6 +181,31 @@ def test_cli_first_case_load_only(tmp_path, model_path):
     assert rep["model"]["hash_status"] == "match"
 
 
+PIP_SYNTHETIC = REPO / "cases" / "first_case_pip_synthetic.json"
+
+
+@pytest.mark.opensim
+def test_first_case_synthetic_mount_runs_with_honest_labels(tmp_path, model_path, capsys):
+    assert cli.main(["run", "cases/first_case_pip_synthetic.json", "--out", str(tmp_path),
+                     "--model", str(model_path)]) == 0
+    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text(encoding="utf-8"))
+    cand = rep["poses"][0]["candidates"][0]
+    assert cand["geometry"]["source"] == "synthetic_fixture" and rep["hardware_source"] == "synthetic_test_only"
+    order = cand["geometry"]["coordinate_order"]
+    R = cand["geometry"]["transmission_m_per_rad"][order.index("PIP_flex")]
+    tau = rep["poses"][0]["demand"]["assistance_Nm"][0]
+    assert cand["solution"]["force_N"] == pytest.approx(tau / R, rel=1e-12)
+    assert cand["solution"]["direction"] == "push" and cand["feasibility"] == "feasible"
+    assert cand["verdict"] == "feasible — synthetic mount, synthetic hardware"
+    assert rep["source"] == "computed"  # the load demand is computed; the mount is not
+    out = capsys.readouterr().out
+    first = out.splitlines()[0]
+    assert first == "OK: 1 pose(s) run [mount synthetic_fixture]"
+    assert "ref pip-dorsal PIP_flex:" in out and "(push)" in out
+    assert "feasible — synthetic mount, synthetic hardware" in out
+    assert rep["reference_comparison"]["check"]["outcome"] == "pass"
+
+
 # ------------------------------------------------------------------ extra cases
 
 
@@ -211,7 +236,11 @@ def test_summary_is_answer_first_with_values_units_status_and_path(tmp_path, cap
     assert "holding_torque:PIP_flex" in text and "N·m" in text and "[ok]" in text
     assert "0.035" in text
     assert lines[-1].endswith(str(only_bundle(out)))
-    assert any("candidate(s) not evaluated" in line for line in lines)
+    assert not any("not evaluated" in line for line in lines)
+    assert (
+        "ref planar-1 PIP_flex: -3.5 N (pull) — feasible — synthetic mount, synthetic hardware"
+        in lines
+    )
 
 
 def test_per_pose_csv_is_written_with_rows(tmp_path):
@@ -222,13 +251,55 @@ def test_per_pose_csv_is_written_with_rows(tmp_path):
     assert "failed,missing_field" in text
 
 
-def test_candidates_never_reported_as_assessed(tmp_path):
+def test_candidates_are_reported_with_their_sources_not_as_comparison(tmp_path):
     out = tmp_path / "out"
     assert run_analytic(write_case(tmp_path), out) == 0
     rep = report_of(out)
-    assert rep["summaries"] == [] and rep["comparison"] is None
-    assert any("not evaluated" in line for line in rep["logs"])
-    assert all(p["candidates"] == [] for p in rep["poses"])
+    assert rep["summaries"] == [] and rep["comparison"] is None  # not built yet
+    assert not any("not evaluated" in line for line in rep["logs"])
+    (cand,) = rep["poses"][0]["candidates"]
+    assert cand["geometry"]["source"] == "synthetic_fixture"
+    assert rep["hardware_source"] == "synthetic_test_only"
+    assert cand["feasibility"] == "feasible"
+    assert cand["verdict"] == "feasible — synthetic mount, synthetic hardware"
+    csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
+    assert "required_force:PIP_flex" in csv_text and "planar-1" in csv_text
+
+
+def test_unknown_load_candidate_summary_line_names_the_cause(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        "ref planar-1 PIP_flex: unknown (load_unknown) — unassessed [load_unknown]"
+        " — synthetic mount, synthetic hardware" in lines
+    )
+
+
+def test_infeasible_candidate_still_exits_0_and_says_why(tmp_path, capsys):
+    path = write_case(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["hardware"]["max_pull"] = 1
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert run_analytic(path, tmp_path / "out") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        "ref planar-1 PIP_flex: -3.5 N (pull) — infeasible [force_limit_exceeded]"
+        " — synthetic mount, synthetic hardware" in lines
+    )
+
+
+def test_candidate_error_is_in_the_summary_and_bundle_with_exit_0(tmp_path, capsys):
+    path = write_case(
+        tmp_path,
+        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+    )
+    out = tmp_path / "out"
+    assert run_analytic(path, out) == 0
+    text = capsys.readouterr().out
+    assert "ref planar-1: failed (unsupported_scope): use solver: coupled" in text
+    (cand,) = report_of(out)["poses"][0]["candidates"]
+    assert cand["error"] == "unsupported_scope" and cand["solution"] is None
 
 
 def test_unexpected_pipeline_error_exit_1_with_bundle(tmp_path, monkeypatch):
@@ -581,7 +652,8 @@ def test_wrong_reference_model_hash_exit_2_before_any_pose(tmp_path, capsys):
 def test_run_without_a_load_does_not_say_computed(tmp_path, capsys):
     assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
     first = capsys.readouterr().out.splitlines()[0]
-    assert first == "OK: 1 pose(s) run, 4 output(s) unknown [synthetic_fixture]"
+    # 4 load outputs plus the candidate's required force and residual torque
+    assert first == "OK: 1 pose(s) run, 6 output(s) unknown [synthetic_fixture]"
     assert "computed" not in first
 
 
@@ -592,13 +664,15 @@ def test_analytic_run_with_everything_known_is_labelled_not_computed(tmp_path, c
     assert "computed" not in first
 
 
-def _summary_run(source):
+def _summary_run(source, with_candidates=False):
     from griplab.core.case import parse_case
     from griplab.core.states import Source
     from griplab.pipeline import run_pipeline
 
-    case = parse_case(json.loads(FIXTURE.read_text(encoding="utf-8")))
-    run = run_pipeline(case, PlanarFinger())
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if not with_candidates:
+        raw["candidates"] = []
+    run = run_pipeline(parse_case(raw), PlanarFinger())
     run.source = Source(source)
     return run
 
@@ -613,6 +687,13 @@ def test_computed_source_with_unknowns_has_no_source_suffix():
     rows = [dict(r, value=None, status="unassessed") for r in cli.per_pose_rows(run, "h")]
     head = cli._summary_lines(run, rows)[0]
     assert head == f"OK: 1 pose(s) run, {len(rows)} output(s) unknown"
+
+
+def test_computed_run_with_a_synthetic_mount_never_says_computed():
+    run = _summary_run("computed", with_candidates=True)
+    head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
+    assert head == "OK: 1 pose(s) run [mount synthetic_fixture]"
+    assert "computed" not in head
 
 
 def test_reference_source_is_labelled_not_computed():

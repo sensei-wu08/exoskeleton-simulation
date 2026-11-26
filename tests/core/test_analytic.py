@@ -268,3 +268,14 @@ def test_well_formed_list_and_array_vectors_still_work(posed_finger):
     a = posed_finger.point_in_ground("Iphalanx1", [0.01, 0.0, 0.0])
     b = posed_finger.point_in_ground("Iphalanx1", np.array([0.01, 0.0, 0.0]))
     assert np.allclose(a, b)
+
+
+def test_save_and_restore_state_is_exact():
+    f = PlanarFinger(); pose = {"MCP2_flex": 0.3, "PIP_flex": 0.6, "DIP_flex": 0.2}; f.set_pose(pose)
+    saved = f.save_state()
+    f.set_pose({"MCP2_flex": 0.1, "PIP_flex": 0.2, "DIP_flex": 0.3})
+    f.restore_state(saved)
+    assert f.current_pose() == pose
+    saved["PIP_flex"] = 9.0  # the saved copy is independent of what the caller does to it later
+    f.restore_state(f.save_state())
+    assert f.current_pose() == pose

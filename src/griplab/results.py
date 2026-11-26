@@ -22,6 +22,10 @@ class CandidateResult:
     feasibility: Feasibility = Feasibility.UNASSESSED
     error: Reason | None = None
     message: str | None = None
+    # Why the feasibility is what it is (from the modelled checks), and a one-line verdict that
+    # carries the sources: "feasible — synthetic mount, synthetic hardware".
+    reasons: tuple[Reason, ...] = ()
+    verdict: str | None = None
 
 
 @dataclass

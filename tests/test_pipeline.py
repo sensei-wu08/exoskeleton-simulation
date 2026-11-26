@@ -9,7 +9,9 @@ import pytest
 
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
-from griplab.core.states import Check, Execution, GripLabError, Outcome, Reason, Source
+from griplab.core.states import (
+    Check, Execution, Feasibility, GripLabError, Outcome, Reason, Source,
+)
 from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
 from griplab.report import PER_POSE_COLUMNS, input_sha256
 from griplab.results import RunResult
@@ -90,18 +92,19 @@ def test_each_pose_starts_from_its_own_values():
     assert run.poses[1].error is Reason.MISSING_FIELD and run.poses[1].demand is None
 
 
-def test_candidates_are_not_evaluated_and_the_log_says_so():
+def test_candidates_are_evaluated_so_the_not_evaluated_log_line_is_gone():
     case = analytic_case_with_poses([dict(ZERO)])
     assert len(case.candidates) == 1
     run = run_pipeline(case, PlanarFinger())
-    assert all(p.candidates == [] and p.coupled is None for p in run.poses)
-    assert "1 candidate(s) not evaluated: candidate evaluation arrives in a later version" in run.logs
+    assert not any("not evaluated" in line for line in run.logs)
+    assert all(len(p.candidates) == 1 and p.coupled is None for p in run.poses)
 
 
 def test_no_candidate_log_line_without_candidates():
     case = analytic_case_with_poses([dict(ZERO)], candidates=[])
     run = run_pipeline(case, PlanarFinger())
     assert not any("not evaluated" in line for line in run.logs)
+    assert run.poses[0].candidates == []
 
 
 def test_load_unknown_is_a_demand_not_an_error():
@@ -287,7 +290,7 @@ def rows_for(run: RunResult):
 
 
 def test_per_pose_rows_columns_and_values():
-    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], candidates=[]), PlanarFinger())
     rows = rows_for(run)
     assert all(tuple(r) == PER_POSE_COLUMNS for r in rows)
     by_output = {r["output"]: r for r in rows}
@@ -305,7 +308,7 @@ def test_per_pose_rows_columns_and_values():
 
 
 def test_per_pose_rows_unknown_is_null_with_reason():
-    case = analytic_case_with_poses([dict(ZERO)], load=None)
+    case = analytic_case_with_poses([dict(ZERO)], load=None, candidates=[])
     rows = rows_for(run_pipeline(case, PlanarFinger()))
     assert rows and all(r["value"] is None for r in rows)
     assert all(r["status"] == "unassessed" and r["reason"] == "load_unknown" for r in rows)
@@ -343,7 +346,7 @@ def test_per_pose_rows_failed_reference_check_row_carries_the_difference():
 
 
 def test_per_pose_rows_regression_row_takes_the_runs_source_not_reference():
-    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _ComputedFinger())
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], candidates=[]), _ComputedFinger())
     run.poses[0].reference_check = Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m")
     assert {r["source"] for r in rows_for(run)} == {"computed"}
 
@@ -416,3 +419,284 @@ def test_declared_reference_says_the_matching_pose_failed_when_it_did(monkeypatc
     assert run.poses[0].error is Reason.MISSING_FIELD and run.poses[0].reference_check is None
     assert "reference declared but not compared: the matching pose(s) failed" in run.logs
     assert not any("no pose matches" in line for line in run.logs)
+
+
+# ------------------------------------------------------------------ Task 15: mounting
+
+DASH = "—"
+
+
+def _cand(run, pose=0, k=0):
+    return run.poses[pose].candidates[k]
+
+
+def _outcomes(cr):
+    return {c.name: c.outcome for c in cr.checks}
+
+
+def test_analytic_end_to_end_values():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    cr = _cand(run)
+    assert cr.error is None
+    assert cr.solution.force_N == pytest.approx(-3.5) and cr.geometry.length_m == pytest.approx(0.04)
+    assert cr.solution.coordinate == "PIP_flex" and cr.solution.direction == "pull"
+    assert cr.feasibility is Feasibility.FEASIBLE
+    assert cr.geometry.coordinate_order == ("MCP2_flex", "PIP_flex", "DIP_flex")
+    assert _outcomes(cr)["collision"] is Outcome.UNASSESSED
+    assert [c.name for c in cr.checks][:5] == [
+        "direction", "force_limit", "length_range", "residual:PIP_flex", "transmission_vs_dLdq",
+    ]
+    assert cr.verdict == f"feasible {DASH} synthetic mount, synthetic hardware"
+
+
+def test_unknown_load_blocks_only_mounting():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], load=None), PlanarFinger())
+    cr = _cand(run)
+    assert run.execution is Execution.COMPLETED and run.poses[0].error is None
+    assert cr.feasibility is Feasibility.UNASSESSED and cr.reasons == (Reason.LOAD_UNKNOWN,)
+    assert cr.solution.force_N is None and cr.solution.reason is Reason.LOAD_UNKNOWN
+    out = _outcomes(cr)
+    assert out["direction"] is out["force_limit"] is out["residual:PIP_flex"] is Outcome.UNASSESSED
+    assert out["length_range"] is Outcome.PASS  # geometry is known without a load
+    assert cr.geometry is not None
+
+
+def test_unresolved_assistance_blocks_mounting_with_its_own_reason():
+    case = analytic_case_with_poses(
+        [dict(ZERO)], **{"scope.human_contribution_Nm": {"PIP_flex": None}}
+    )
+    run = run_pipeline(case, PlanarFinger())
+    cr = _cand(run)
+    assert run.poses[0].demand.holding_Nm is not None  # load-only results still proceed
+    assert cr.feasibility is Feasibility.UNASSESSED
+    assert cr.reasons == (Reason.ASSISTANCE_UNRESOLVED,)
+
+
+def _two_target_case():
+    return analytic_case_with_poses(
+        [dict(ZERO)],
+        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+    )
+
+
+def test_more_than_one_target_with_single_solver_is_unsupported_scope_per_candidate():
+    run = run_pipeline(_two_target_case(), PlanarFinger())
+    cr = _cand(run)
+    assert run.execution is Execution.COMPLETED and run.poses[0].error is None
+    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.message == "use solver: coupled"
+    assert cr.solution is None and cr.feasibility is Feasibility.UNASSESSED
+
+
+def test_coupled_solver_is_not_available_yet():
+    case = analytic_case_with_poses([dict(ZERO)], **{"scope.solver": "coupled"})
+    cr = _cand(run_pipeline(case, PlanarFinger()))
+    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.feasibility is Feasibility.UNASSESSED
+
+
+def test_no_hardware_leaves_hardware_limits_unassessed_missing_field():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], hardware=None), PlanarFinger())
+    cr = _cand(run)
+    by = {c.name: c for c in cr.checks}
+    assert by["force_limit"].outcome is Outcome.UNASSESSED
+    assert by["force_limit"].reason is Reason.MISSING_FIELD
+    assert by["length_range"].outcome is Outcome.UNASSESSED
+    assert by["length_range"].reason is Reason.MISSING_FIELD
+    assert cr.feasibility is Feasibility.UNASSESSED and Reason.MISSING_FIELD in cr.reasons
+    assert cr.verdict.endswith("synthetic mount, no hardware profile")
+
+
+def test_forbidden_direction_is_infeasible_at_the_full_force():
+    raw = raw_case()
+    raw["candidates"][0]["allowed_direction"] = "push"  # the analytic case needs a pull
+    cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
+    assert cr.feasibility is Feasibility.INFEASIBLE
+    assert cr.solution.force_N == pytest.approx(-3.5)
+    assert cr.solution.produced_Nm == 0.0 and cr.solution.residual_Nm == pytest.approx(0.035)
+    assert Reason.DIRECTION_NOT_ALLOWED in cr.reasons
+    assert cr.verdict.startswith("infeasible [direction_not_allowed")
+
+
+def test_force_over_the_rating_is_infeasible_and_not_clamped():
+    raw = raw_case()
+    raw["hardware"]["max_pull"] = 1
+    cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
+    assert cr.feasibility is Feasibility.INFEASIBLE
+    assert cr.solution.force_N == pytest.approx(-3.5)  # the required value, not the rating
+    assert cr.reasons == (Reason.FORCE_LIMIT_EXCEEDED,)
+
+
+class _NoLeverage(PlanarFinger):
+    """Endpoint Jacobians are zero on the candidate's bodies: the actuator moves nothing."""
+
+    def point_jacobian(self, body, local, coordinates, step):
+        out = super().point_jacobian(body, local, coordinates, step)
+        return out * 0.0 if body in ("Iphalanx1", "Iphalanx2") else out
+
+
+def test_zero_leverage_keeps_its_cause_end_to_end():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _NoLeverage())
+    cr = _cand(run)
+    assert cr.error is None and cr.solution.reason is Reason.ZERO_LEVERAGE
+    assert cr.solution.force_N is None and cr.feasibility is Feasibility.INFEASIBLE
+    assert Reason.ZERO_LEVERAGE in cr.reasons and Reason.ASSISTANCE_UNRESOLVED not in cr.reasons
+    by = {c.name: c for c in cr.checks}
+    assert by["force_limit"].reason is Reason.ZERO_LEVERAGE  # the real cause, not an invented one
+    (row,) = [r for r in rows_for(run) if r["output"] == "required_force:PIP_flex"]
+    assert row["value"] is None and row["status"] == "infeasible"
+    assert "zero_leverage" in row["reason"]
+
+
+def test_one_bad_candidate_does_not_stop_the_others():
+    raw = raw_case()
+    bad = json.loads(json.dumps(raw["candidates"][0]))
+    bad["id"] = "same-body"
+    bad["b"]["body"] = bad["a"]["body"]
+    raw["candidates"] = [bad, raw["candidates"][0]]
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    first, second = run.poses[0].candidates
+    assert run.execution is Execution.COMPLETED and not run.partial
+    assert first.candidate_id == "same-body" and first.error is Reason.SAME_BODY
+    assert first.geometry is None and first.feasibility is Feasibility.UNASSESSED
+    assert second.error is None and second.feasibility is Feasibility.FEASIBLE
+    assert any("1 candidate evaluation(s) failed" in line for line in run.logs)
+
+
+def test_each_pose_gets_each_candidate():
+    case = analytic_case_with_poses([dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 30}])
+    run = run_pipeline(case, PlanarFinger())
+    assert [[c.candidate_id for c in p.candidates] for p in run.poses] == [["planar-1"]] * 2
+    assert [c.pose_id for p in run.poses for c in p.candidates] == ["p0", "p1"]
+
+
+def test_exact_state_is_restored_before_every_candidate_and_after_the_last():
+    events = []
+
+    class Spy(PlanarFinger):
+        def save_state(self):
+            events.append("save")
+            return super().save_state()
+
+        def restore_state(self, state):
+            events.append("restore")
+            super().restore_state(state)
+
+        def point_in_ground(self, body, local):
+            if body == "Iphalanx1":  # a candidate's endpoint A (the load is on Iphalanx3)
+                events.append(("A", local[0]))
+            return super().point_in_ground(body, local)
+
+    raw = raw_case()
+    second = json.loads(json.dumps(raw["candidates"][0]))
+    second["id"] = "planar-2"
+    second["a"]["point_local"] = [0.03, 0.01, 0.0]
+    raw["candidates"].append(second)
+    run_pipeline(parse_case(raw), Spy())
+    firsts = [i for i, e in enumerate(events) if isinstance(e, tuple)]
+    for x in (0.025, 0.03):
+        i = next(i for i in firsts if events[i][1] == x)
+        assert events[i - 1] == "restore"  # nothing else touches the state in between
+    assert events[0] == "save" and events[-1] == "restore" and events.count("save") == 1
+
+
+def test_candidate_result_does_not_depend_on_candidate_order_analytic():
+    raw = raw_case()
+    second = json.loads(json.dumps(raw["candidates"][0]))
+    second["id"] = "planar-2"
+    second["a"]["point_local"] = [0.03, 0.01, 0.0]
+    raw["candidates"] = [raw["candidates"][0], second]
+    fwd = run_pipeline(parse_case(raw), PlanarFinger()).poses[0].candidates
+    raw["candidates"].reverse()
+    rev = run_pipeline(parse_case(raw), PlanarFinger()).poses[0].candidates
+    by_id = {c.candidate_id: c for c in rev}
+    for c in fwd:
+        assert c.geometry == by_id[c.candidate_id].geometry
+        assert c.solution == by_id[c.candidate_id].solution
+
+
+def test_candidate_rows_in_per_pose_csv():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    rows = [r for r in rows_for(run) if r["candidate_id"] == "planar-1"]
+    by = {r["output"]: r for r in rows}
+    assert set(by) == {
+        "required_force:PIP_flex", "residual_torque:PIP_flex", "actuator_length",
+        "transmission:MCP2_flex", "transmission:PIP_flex", "transmission:DIP_flex",
+    }
+    f = by["required_force:PIP_flex"]
+    assert f["value"] == pytest.approx(-3.5) and f["unit"] == "N" and f["status"] == "feasible"
+    assert f["source"] == "synthetic_fixture" and f["pose_id"] == "p0"
+    assert by["actuator_length"]["value"] == pytest.approx(0.04) and by["actuator_length"]["unit"] == "m"
+    assert all(tuple(r) == PER_POSE_COLUMNS for r in rows)
+
+
+def test_candidate_rows_unknown_have_status_and_reason():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], load=None), PlanarFinger())
+    by = {r["output"]: r for r in rows_for(run) if r["candidate_id"]}
+    for out in ("required_force:PIP_flex", "residual_torque:PIP_flex"):
+        assert by[out]["value"] is None
+        assert by[out]["status"] == "unassessed" and by[out]["reason"] == "load_unknown"
+    assert by["actuator_length"]["value"] is not None
+
+
+def test_candidate_error_row_is_failed_with_reason():
+    run = run_pipeline(_two_target_case(), PlanarFinger())
+    (r,) = [r for r in rows_for(run) if r["candidate_id"]]
+    assert r["output"] == "candidate" and r["value"] is None
+    assert r["status"] == "failed" and r["reason"] == "unsupported_scope"
+    assert r["source"] == "synthetic_fixture"
+
+
+def test_report_candidates_have_geometry_solution_checks_and_sources():
+    from griplab.report import to_jsonable
+
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    cand = to_jsonable(run.poses[0])["candidates"][0]
+    assert cand["geometry"]["source"] == "synthetic_fixture"
+    assert cand["geometry"]["coordinate_order"] == ["MCP2_flex", "PIP_flex", "DIP_flex"]
+    assert cand["solution"]["direction"] == "pull" and cand["feasibility"] == "feasible"
+    assert cand["verdict"] == f"feasible {DASH} synthetic mount, synthetic hardware"
+    assert cand["reasons"] == [] and cand["error"] is None
+    assert "collision" in {c["name"] for c in cand["checks"]}
+
+
+def test_candidate_verdict_never_says_computed_for_a_synthetic_mount():
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _ComputedFinger())
+    cr = _cand(run)
+    assert cr.geometry.source is Source.SYNTHETIC_FIXTURE
+    assert "computed" not in cr.verdict and "synthetic mount" in cr.verdict
+    # the load rows say computed (that is the run's source); the candidate rows say what the mount is
+    by_cand = {r["source"] for r in rows_for(run) if r["candidate_id"]}
+    assert by_cand == {"synthetic_fixture"}
+
+
+@pytest.mark.opensim
+def test_real_model_candidate_numbers_do_not_depend_on_candidate_order(lm):
+    from fixtures.seeds import DIP_DORSAL
+    from model_helpers import backend_for, model_copy
+
+    path = Path(__file__).parents[1] / "cases" / "first_case_pip_synthetic.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    dip = json.loads(json.dumps(raw["candidates"][0]))
+    dip["id"] = "dip-dorsal"
+    dip["a"] = {"body": DIP_DORSAL.a.body, "point_local": list(DIP_DORSAL.a.point_local_m), "unit": "m"}
+    dip["b"] = {"body": DIP_DORSAL.b.body, "point_local": list(DIP_DORSAL.b.point_local_m), "unit": "m"}
+    raw["candidates"] = [raw["candidates"][0], dip]
+    fwd = run_pipeline(parse_case(raw), backend_for(lm, model_copy(lm))).poses[0].candidates
+    raw["candidates"].reverse()
+    rev = run_pipeline(parse_case(raw), backend_for(lm, model_copy(lm))).poses[0].candidates
+    assert [c.error for c in fwd + rev] == [None] * 4
+    by_id = {c.candidate_id: c for c in rev}
+    for c in fwd:
+        o = by_id[c.candidate_id]
+        g, h = c.geometry, o.geometry
+        # Positions, length and direction are bit-identical in any candidate order.
+        assert (g.p_a_ground_m, g.p_b_ground_m, g.length_m, g.unit_e) == (
+            h.p_a_ground_m, h.p_b_ground_m, h.length_m, h.unit_e)
+        # The transmission comes from finite differences through OpenSim's assembler, which
+        # keeps internal state: entries for the coupled wrist coordinates move by ~2e-9 m/rad
+        # between runs even from an identical state (see test_state_restored_and_order_independent).
+        assert g.transmission_m_per_rad == pytest.approx(h.transmission_m_per_rad, abs=1e-8)
+        assert (c.solution.force_N is None) == (o.solution.force_N is None)
+        if c.solution.force_N is not None:  # the dip mount has no leverage on PIP_flex: no force
+            assert c.solution.force_N == pytest.approx(o.solution.force_N, rel=1e-9)
+        assert c.feasibility is o.feasibility and c.solution.reason is o.solution.reason

@@ -104,6 +104,12 @@ class PlanarFinger:
     def current_pose(self) -> dict[str, float]:
         return dict(self._pose)
 
+    def save_state(self) -> dict[str, float]:
+        return dict(self._pose)
+
+    def restore_state(self, state: dict[str, float]) -> None:
+        self._pose = dict(state)
+
     # -- geometry -------------------------------------------------------------
     def _body_index(self, name: str) -> int:
         """-1 for ground, 0 for metacarpal2, 1..3 for the phalanges."""
