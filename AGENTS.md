@@ -121,7 +121,15 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
   - Dispatch a fresh reviewer on the most capable model. Give it only the spec, the plan and `git diff <previous cp tag>..HEAD`. Never give it your own reports.
   - Continue once every finding is fixed or Michael waives it.
   - Rerun the tests with `--require-opensim`, then run `git tag cp-<n>`.
-- Commit with a `feat:`, `fix:`, `test:`, `docs:` or `chore:` prefix. **Do not push, or add a remote, without Michael's explicit say-so.**
+- Commit with a `feat:`, `fix:`, `test:`, `docs:`, `chore:` or `refactor:` prefix.
+- **What may be pushed** (Michael, 2026-11-26). Under the pull-request rule below, pushing a work branch, opening a PR against `main` and merging it once CI is green are standing permission. These still need Michael's explicit say-so:
+  - pushing to `main` directly;
+  - force-pushing or rewriting published history;
+  - adding a remote;
+  - deleting or retagging published tags;
+  - changing repository settings.
+
+  This supersedes the plan's "local git only; never push" global constraint.
 - **Every change lands through a pull request** (Michael, 2026-11-26). Work on a branch, push the branch, open a PR against `main`, and merge only when every CI check is green. Never push to `main` directly, and never merge a red or pending PR. CI (`.github/workflows/ci.yml`) runs the suite without OpenSim, so the OpenSim tests skip there; the local `--require-opensim` run stays the real-model gate. Report both results.
 - Creating the `griplab` conda env (about 300 MB) needs Michael's go-ahead first.
 - Do not install packages into any environment other than `griplab`. Leave `exo-opensim` untouched.
