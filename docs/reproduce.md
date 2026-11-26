@@ -17,13 +17,13 @@ discrepancy (see the end).
 
 - Windows 10 or 11, 64-bit. Nothing else is claimed to work.
 - `conda` (miniforge or similar) and internet access to `conda-forge` and `opensim-org`.
-  The environment is about 300 MB.
+  The download is large (OpenSim and its dependencies); allow time and disk space.
 - The repository, at the commit you were asked to reproduce. Record it:
 
       git rev-parse HEAD
 
 - The OpenSim model file `wrist.osim`. It is **never committed** (no `.osim` or `.vtp` files are
-  in the repository). Get it from Michael and keep it outside the repository.
+  in the repository). Get it from the project owner and keep it outside the repository.
   The geometry (`*.vtp`) files are not needed; their absence only gives display warnings.
 
 Run every command from the repository root: the tests and case files use paths relative to it.
@@ -42,6 +42,12 @@ Commands below are for PowerShell. For Git Bash, use `export GRIPLAB_MODEL=...` 
 `env/griplab-win-64.lock.txt` is a conda explicit lockfile. It pins Python 3.12.16, numpy 2.4.6,
 scipy 1.18.1, pytest and OpenSim 4.6 (`opensim-4.6-py312np24`). Do not substitute newer packages:
 OpenSim 4.6 needs numpy 2.4.
+
+Note: building directly from this lockfile has not been exercised on a fresh environment in this
+repo. The README "Setup" builds from `env/exo-opensim-win-64.lock.txt` and then installs extra
+packages; `griplab-win-64.lock.txt` is the record of the environment that results. So your first
+run is also the test of this path. If `conda create` fails, record it as a discrepancy (step "Record
+the outcome") and fall back to the README "Setup" commands.
 
 ### 2. Install griplab
 

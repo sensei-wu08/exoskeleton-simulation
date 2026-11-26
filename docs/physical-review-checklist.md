@@ -135,9 +135,10 @@ Notes:
 
 ## 4. Support assumptions
 
-Every result assumes `"supports": "ideal fixed supports on all non-target coordinates"`, with
-zero human contribution and 100% of the external-load demand given to the device
-(`human_contribution_Nm` 0, `assist_fraction` 1.0).
+Every case in `cases/` sets `"supports": "ideal fixed supports on all non-target coordinates"`,
+zero human contribution (`human_contribution_Nm` 0) and 100% of the external-load demand given to
+the device (`assist_fraction` 1.0). These are values chosen per case file, not fixed by the code;
+a case could set others.
 
 - [ ] For the first case: only `PIP_flex` is a target. The other nine independent coordinates are
       held fixed by ideal supports that can carry any torque. Is that acceptable for this task?

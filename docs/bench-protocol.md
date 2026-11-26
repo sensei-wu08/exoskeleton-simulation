@@ -48,9 +48,28 @@ uncertainty), a way to lock the other joints at known angles (these are the "ide
 what holds them and what torque it can carry), a known applied load at a known point on the
 distal link, and an in-line force sensor in the actuator's axis, with pin joints at A and B.
 
-If the fixture cannot use these dimensions, predict it by hand (below) and with a short script
-that calls `PlanarFinger(lengths_m=...)`. The `griplab run --backend analytic` command always uses
-the default dimensions. The script is not provided.
+The `griplab run --backend analytic` command always uses these default dimensions. If the fixture
+has other link lengths, either build it to 45 / 25 / 20 mm, or get the prediction with a few lines
+of Python (run from the repository root with the `griplab` environment active):
+
+    from pathlib import Path
+    from griplab.core.analytic import PlanarFinger
+    from griplab.core.case import load_case
+    from griplab.pipeline import run_pipeline
+
+    case = load_case(Path("bench_case.json"))                                  # your bench case
+    run = run_pipeline(case, PlanarFinger(lengths_m=(0.045, 0.025, 0.020)))    # your lengths, m
+    for pose in run.poses:
+        for c in pose.candidates:
+            if c.error is not None:
+                print(pose.pose_id, c.candidate_id, "error:", c.error.value, c.message)
+            else:
+                print(pose.pose_id, c.candidate_id, "f_N", c.solution.force_N,
+                      "L_m", c.geometry.length_m, "R_m_per_rad", c.geometry.transmission_m_per_rad)
+
+This prints the force (N, push positive), length (m) and leverage per coordinate (m/rad). It writes
+no result bundle, so keep the printed output with the bench record. The backend is the analytic
+test finger, so treat the values as `synthetic_fixture`, as in a `griplab run --backend analytic` bundle.
 
 **Stage B: real model geometry.** A fixture built to the `Wrist_Model` finger (for example 3D-printed
 segments to the model's geometry), with mounts at real, measured body-local points. This stage
