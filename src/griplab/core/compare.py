@@ -47,16 +47,19 @@ class Comparison:
 
 
 def peak_force_N(summary: CandidateSummary) -> float | None:
-    """The larger of the largest push and the largest pull; None when neither is known."""
+    """The larger of the largest push and the largest pull.
+
+    A candidate whose solved forces are all a real 0 has a peak of 0.0; None only when no pose
+    has a solved force (the peak is unknown)."""
     if summary.max_push_N is None and summary.max_pull_N is None:
-        return None
+        return 0.0 if summary.n_solved > 0 else None
     return max(summary.max_push_N or 0.0, summary.max_pull_N or 0.0)
 
 
 def _ineligible_reasons(s: CandidateSummary) -> tuple[Reason, ...]:
     """Why an infeasible candidate is out: the summary's own reasons, its failing checks and the
-    causes of any unsolved pose (a direction-change warning is not a cause). Never empty:
-    a hand-made summary that records no reason gets MISSING_FIELD (the reason is not recorded)."""
+    causes of any unsolved pose (a direction-change warning is not a cause). A real run always
+    records one; a summary that records none is refused rather than given an invented reason."""
     seen: dict[Reason, None] = {}
     for reason in s.reasons:
         seen.setdefault(reason)
@@ -66,7 +69,13 @@ def _ineligible_reasons(s: CandidateSummary) -> tuple[Reason, ...]:
     for reason, _ in s.warnings:
         if reason is not Reason.FORCE_DIRECTION_CHANGE:
             seen.setdefault(reason)
-    return tuple(seen) or (Reason.MISSING_FIELD,)
+    if not seen:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"candidate {s.candidate_id!r} is infeasible but its summary records no reason",
+            "summaries",
+        )
+    return tuple(seen)
 
 
 def _rationale(objective: str, summaries: Sequence[CandidateSummary]) -> str:
@@ -88,7 +97,8 @@ def compare_candidates(
 
     Feasible candidates sort by ``max(max_push_N or 0, max_pull_N or 0)`` ascending, then by
     stroke ascending (an unknown stroke after any number); full ties keep the input order.
-    Raises GripLabError(INVALID_INPUT, field ``objective``) for an unknown objective.
+    Raises GripLabError(INVALID_INPUT, field ``objective``) for an unknown objective, and
+    GripLabError(INVALID_INPUT, field ``summaries``) for an infeasible summary with no reason.
     """
     if objective not in OBJECTIVES:
         raise GripLabError(

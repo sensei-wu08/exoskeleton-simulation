@@ -237,6 +237,8 @@ class CandidateSummary:
     (the stroke check says why). ``source`` is the weakest per-pose source label. ``reasons``
     is why an INFEASIBLE candidate is infeasible (the failing summary checks and the reasons of
     its infeasible poses, de-duplicated, first seen first); empty for any other feasibility.
+    ``n_solved`` counts the poses with a solved force, so a candidate whose every force is a real
+    0 (both maxima ``None``) can be told from one with no solved force at all.
     """
 
     candidate_id: str
@@ -258,6 +260,7 @@ class CandidateSummary:
     sampling_note: str
     source: Source | None = None
     reasons: tuple[Reason, ...] = ()
+    n_solved: int = 0
 
 
 _SOURCE_STRENGTH = {Source.SYNTHETIC_FIXTURE: 0, Source.COMPUTED: 1, Source.REFERENCE: 2}
@@ -462,6 +465,7 @@ def summarise_candidate(
         sampling_note=SAMPLING_NOTE,
         source=weakest_source(r.source for r in results),
         reasons=_infeasible_reasons(results, checks) if feasibility is Feasibility.INFEASIBLE else (),
+        n_solved=len(forces),
     )
 
 

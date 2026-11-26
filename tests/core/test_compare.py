@@ -21,7 +21,7 @@ SYN = Source.SYNTHETIC_FIXTURE
 
 
 def summary(cid, peak=None, stroke=None, feas=Feasibility.FEASIBLE, source=SYN, pull=None,
-            checks=(), warnings=(), reasons=()):
+            checks=(), warnings=(), reasons=(), n_solved=0):
     """A hand-made summary. ``peak`` is the push, ``pull`` an optional pull magnitude."""
     return CandidateSummary(
         candidate_id=cid, n_poses=3, n_failed=0, max_push_N=peak, max_pull_N=pull,
@@ -29,7 +29,7 @@ def summary(cid, peak=None, stroke=None, feas=Feasibility.FEASIBLE, source=SYN, 
         worst_residual_pose=None, direction_changes=(), max_length_rate_m_per_s=None,
         speed_reason=Reason.NOT_TIMED, checks=tuple(checks), warnings=tuple(warnings),
         feasibility=feas, sampling_note="discrete samples only; no continuous-motion guarantee",
-        source=source, reasons=tuple(reasons),
+        source=source, reasons=tuple(reasons), n_solved=n_solved,
     )
 
 
@@ -42,6 +42,7 @@ def unassessed(cid="unassessed", peak=1.0, stroke=0.01, **kw):
 
 
 def infeasible(cid="infeasible", peak=0.5, stroke=0.01, **kw):
+    kw.setdefault("reasons", (Reason.FORCE_LIMIT_EXCEEDED,))  # a real run always records why
     return summary(cid, peak, stroke, Feasibility.INFEASIBLE, **kw)
 
 
@@ -100,17 +101,59 @@ def test_ineligible_reasons_come_from_the_failing_checks_and_the_warnings():
     fail = Check("force_limit", Outcome.FAIL, 25.0, 20.0, "N", Reason.FORCE_LIMIT_EXCEEDED)
     ok = Check("stroke", Outcome.PASS)
     c = compare_candidates([
-        infeasible("by-check", checks=(ok, fail)),
+        summary("by-check", 1.0, 0.01, Feasibility.INFEASIBLE, checks=(ok, fail)),
         infeasible("by-pose", reasons=(Reason.DIRECTION_NOT_ALLOWED, Reason.DIRECTION_NOT_ALLOWED)),
-        infeasible("by-warning", warnings=((Reason.ZERO_LEVERAGE, "grid-0003: no solved force"),
-                                           (Reason.FORCE_DIRECTION_CHANGE, "grid-0004"))),
-        infeasible("nothing-recorded"),
+        summary("by-warning", 1.0, 0.01, Feasibility.INFEASIBLE,
+                warnings=((Reason.ZERO_LEVERAGE, "grid-0003: no solved force"),
+                          (Reason.FORCE_DIRECTION_CHANGE, "grid-0004"))),
     ])
     assert c.ineligible["by-check"] == (Reason.FORCE_LIMIT_EXCEEDED,)
     assert c.ineligible["by-pose"] == (Reason.DIRECTION_NOT_ALLOWED,)  # de-duplicated
     # a direction change is a warning about a flip, not a cause of infeasibility
     assert c.ineligible["by-warning"] == (Reason.ZERO_LEVERAGE,)
-    assert c.ineligible["nothing-recorded"] != ()  # never an empty tuple
+
+
+def test_an_infeasible_summary_with_no_reason_is_refused_not_given_an_invented_one():
+    bare = summary("bare", 1.0, 0.01, Feasibility.INFEASIBLE)  # no reasons, checks or warnings
+    with pytest.raises(GripLabError) as ei:
+        compare_candidates([feasible(), bare])
+    assert ei.value.reason is Reason.INVALID_INPUT and "bare" in ei.value.message
+    # only a direction-change warning is not a cause either
+    flip_only = summary("flip", 1.0, 0.01, Feasibility.INFEASIBLE,
+                        warnings=((Reason.FORCE_DIRECTION_CHANGE, "grid-0004"),))
+    with pytest.raises(GripLabError):
+        compare_candidates([flip_only])
+
+
+def test_an_all_zero_force_candidate_has_a_zero_peak_not_none():
+    zero = summary("zero", None, 0.01, n_solved=3)  # three solved poses, none pushes or pulls
+    unknown = summary("unknown", None, 0.01, n_solved=0)  # no pose has a solved force
+    assert peak_force_N(zero) == 0.0 and peak_force_N(unknown) is None
+    assert peak_force_N(summary("p", 2.0, 0.01, n_solved=3)) == 2.0
+    c = compare_candidates([feasible("five", 5.0, n_solved=3), zero])
+    assert c.ranked == ("zero", "five")
+
+
+def test_compare_runs_zero_peak_change_is_zero_and_unsolved_is_none():
+    z = lambda: hand_run([("g1", 0.0, {"c": None})], [summary("c", None, 0.01, n_solved=1)])  # noqa: E731
+    assert compare_runs(z(), z())["c"]["peak_force_change_N"] == 0.0
+    grown = hand_run([("g1", 0.0, {"c": None})], [summary("c", 4.0, 0.01, n_solved=1)])
+    assert compare_runs(z(), grown)["c"]["peak_force_change_N"] == 4.0
+    none = hand_run([("g1", 0.0, {"c": None})], [summary("c", None, 0.01, n_solved=0)])
+    assert compare_runs(none, grown)["c"]["peak_force_change_N"] is None
+    assert compare_runs(z(), none)["c"]["peak_force_change_N"] is None
+
+
+def test_summarise_candidate_counts_solved_poses():
+    from griplab.core.case import Tolerances
+    from griplab.core.sweep import summarise_candidate
+    zero_run = [CandidateResult("c", f"p{i}", None, ForceSolution("PIP_flex", 0.0, 0.01, 0.0, "none", 0.0, 0.0,
+                                Feasibility.FEASIBLE, None, "s"), [], Feasibility.FEASIBLE) for i in range(2)]
+    unsolved = [CandidateResult("c", "p9", error=Reason.MISSING_FIELD, message="x")]
+    s = summarise_candidate("c", zero_run, {}, "independent_grid", None, Tolerances())
+    assert s.n_solved == 2 and s.max_push_N is None and s.max_pull_N is None and peak_force_N(s) == 0.0
+    u = summarise_candidate("c", unsolved, {}, "independent_grid", None, Tolerances())
+    assert u.n_solved == 0 and peak_force_N(u) is None
 
 
 def test_rationale_names_objective_eligibility_unresolved_checks_and_the_source():
