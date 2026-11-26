@@ -112,15 +112,19 @@ def input_sha256(raw: dict) -> str:
 def post_processing_record(run: RunResult) -> dict:
     """Did the summaries and the comparison get made? A script can check this field.
 
-    Each step is ``{"status": "ok" | "failed" | "not_applicable", "reason": str | None}``. The
-    reason is the failure's message (never empty) and is ``None`` otherwise. ``not_applicable``
-    means the case has no candidates, so there is nothing to summarise or compare. A single-pose
+    Each step is ``{"status": "ok" | "failed" | "not_applicable", "reason": str | None}``. For
+    ``failed`` the reason is the failure's message (never empty). ``not_applicable`` means there
+    is nothing to summarise or compare: either the case has no candidates (reason ``None``) or
+    the run's kind says so (a coupled run solves its candidates together and never ranks them
+    against each other; the reason says that). Otherwise the reason is ``None``. A single-pose
     run with a candidate still gets both (the CLI only prints the summary line for several poses).
     """
     record = {}
     for step in ("summaries", "comparison"):
         if step in run.post_processing:
             record[step] = {"status": "failed", "reason": run.post_processing[step] or "unknown failure"}
+        elif step in run.post_processing_not_applicable:
+            record[step] = {"status": "not_applicable", "reason": run.post_processing_not_applicable[step]}
         elif not run.case.candidates:
             record[step] = {"status": "not_applicable", "reason": None}
         else:
@@ -186,6 +190,7 @@ def build_report(
         "summaries": run.summaries,
         "comparison": run.comparison,
         "post_processing": post_processing_record(run),
+        "coupled_warnings": run.coupled_warnings,
         "reference_comparison": None
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},

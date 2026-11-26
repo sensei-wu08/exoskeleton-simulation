@@ -71,6 +71,7 @@ class Reason(StrEnum):
     OVER_ACTUATED = "over_actuated"
     NON_UNIQUE = "non_unique"
     APPROXIMATE_ONLY = "approximate_only"
+    SOLVER_FAILED = "solver_failed"
     UNSUPPORTED_SCOPE = "unsupported_scope"
     OUTPUT_EXISTS = "output_exists"
     REFERENCE_MISMATCH = "reference_mismatch"

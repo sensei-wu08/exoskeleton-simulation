@@ -40,10 +40,10 @@ motor selection or a safety result.
 | M0 | Load the real model, verify a pose, reproduce the first-case holding torques, CLI and result bundle | **Done** (checkpoint `cp-2`) |
 | M1 | Actuator geometry and leverage, force solver, limit checks, end-to-end mount run, OpenSim actuator cross-check | **Done** (checkpoint `cp-3`) |
 | M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (checkpoint `cp-4`) |
-| M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Next** |
-| V | Verification and handover evidence pack | Planned |
+| M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Done** (reviewed; checkpoint CP5 comes after Task 20) |
+| V | Verification and handover evidence pack | **Next** (plan Task 20) |
 
-The test suite has 1122 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
+The test suite has 1247 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
 Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ### What has been verified
@@ -214,15 +214,71 @@ not only at the jump from the explicit pose to the grid. If either run has a pos
 with no solved force for a candidate, the numeric changes are `null` and `incomplete` is `true`
 with the reason. A finer grid is still a sample.
 
+### Coupled runs (several joints, several actuators)
+
+`"solver": "coupled"` treats the candidates as one set of actuators acting together on several
+`target_coordinates`. It solves `R f = tau` for all joints at once, where `R` is the leverage
+matrix (rows are the target joints, columns the actuators) and `tau` the assistance torque per
+joint. `cases/first_case_coupled_synthetic.json` is the three-placeholder-mount example
+(`mcp-dorsal`, `pip-dorsal`, `dip-dorsal`). It uses the first-case pose, load and demand
+coordinates, so the preserved-reference check runs and passes.
+
+- **Exact:** if the force limits allow it, the answer with the smallest total force (`sum |f|`)
+  is used, status `exact`. When there are more actuators than joints, or the matrix is rank
+  deficient, the split of force between actuators is not unique; only the residual and the total
+  force are guaranteed, and the diagnostics (`over_actuated`, `non_unique`, ...) say so.
+- **Approximate:** if the limits make an exact answer impossible, a bounded least-squares fit is
+  used, status `approximate`. It is always `infeasible`, and every joint's residual is shown.
+  Nothing is clamped and then called a success.
+- **Unassessed:** an unknown demand (no load, or a missing human contribution) or a candidate
+  whose geometry failed gives forces `null` with the reason. The set is never solved on the
+  surviving candidates alone.
+- **Support torque:** the torque the actuators put on every coordinate that is not a target
+  (including coordinates outside `demand_coordinates`, such as `MCP2_lateral`) is reported as
+  `support_torque_Nm`. The ideal supports are assumed to absorb it; it is not judged. The
+  demand the human keeps, `(1 − assist_fraction)·(hold − human)`, is `unassigned_demand_Nm`.
+- **Candidates are not alternatives.** Each candidate keeps its geometry, but its feasibility is
+  `not_applicable` ("solved as a coupled set; see coupled"; a candidate with its own error is
+  `unassessed`, as in a single run); the verdict lives in each pose's
+  `coupled` block. There are no per-candidate summaries and no comparison (`post_processing`
+  records both as `not_applicable` with the reason). `series.csv` has one row per actuator and
+  pose with the coupled force and length; residuals belong to joints, so they are in
+  `per_pose.csv` (`coupled_residual_torque:<joint>`) and the report.
+- **Approximate poses:** the actuators of an approximate result show the fitted force, never
+  "the required force". An actuator sitting on a bound has its `direction` and `force_limit`
+  checks `unassessed` (`approximate_only`: "held at its bound by the bounded fit; the required
+  force is not known"). In `series.csv` such rows carry the status
+  `approximate_bounded_fit_not_required_force`, not the exact-row status. A set that was not
+  solved because one actuator's geometry failed marks its healthy actuators
+  `coupled_set_not_solved`; the failing one is named in its own row and in the report.
+- **Sweeps:** on a multi-pose coupled run every result carries a `motion_wide` check that is
+  `unassessed` (stroke and speed across poses are not checked), so no pose reads `feasible`.
+  Where an actuator's force changes sign between two exactly solved poses (zero forces and
+  approximate poses are skipped), the run reports `force_direction_change` with the actuator and
+  pose ids: in `report.json` under `coupled_warnings`, in a log line and in a CLI `warning:` line,
+  with the note "discrete samples only; no continuous-motion guarantee". Sampling sensitivity is
+  not available for a coupled case (`unsupported_scope`).
+- **Zero leverage:** an actuator is warned about only if it has no leverage on any target; a
+  target no actuator reaches is reported as `zero_leverage` and `rank_deficient` in that pose's
+  diagnostics.
+
+The CLI prints one `coupled <pose>: ...` line per pose, for example
+
+    coupled ref: exact (min_total_force_L1) forces mcp-dorsal +12.4528 N, pip-dorsal +14.9092 N, dip-dorsal +4.23206 N; max |residual| 1.85627e-11 N·m; max |support torque| 0.0475154 N·m on MCP2_lateral; feasibility feasible [synthetic_fixture]
+
+The residual digits (`1.85627e-11`) and the tiny support torques on the other non-target
+coordinates are solver and finite-difference round-off, not physical torque; only the
+`MCP2_lateral` value (about 0.0475 N·m) is a real load on a support.
+
 ### The result bundle
 
 Each run writes a new folder `<out>/<run_id>/`. An existing folder is never overwritten.
 
 | File | Contents |
 |---|---|
-| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`; `not_applicable` means the case has no candidates), logs. |
-| `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. |
-| `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, then one `<coord>_<unit>` column for each coordinate the pose range varies (for example `PIP_flex_deg`: the requested value, in the base pose's unit, on every row including failed poses), then `force_N`, `length_m`, `residual_Nm`, `status`, `source`. A case without a pose range has no coordinate columns. An explicit pose that lacks a varied coordinate gets an empty cell there and a `status` reason (`missing_field` unless the row already has one). An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length, residual and coordinate values are all known (it says nothing about feasibility). |
+| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`, except that `not_applicable` may carry the reason it does not apply: a coupled run says "coupled solver: candidates are solved together, not compared", and a case with no candidates has nothing to summarise, reason `null`), logs. |
+| `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. A coupled run adds `coupled_force` (per actuator), `coupled_residual_torque:<joint>`, `coupled_support_torque:<coordinate>` and `coupled_unassigned_demand:<joint>` rows (see "Coupled runs"). |
+| `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, then one `<coord>_<unit>` column for each coordinate the pose range varies (for example `PIP_flex_deg`: the requested value, in the base pose's unit, on every row including failed poses), then `force_N`, `length_m`, `residual_Nm`, `status`, `source`. A case without a pose range has no coordinate columns. An explicit pose that lacks a varied coordinate gets an empty cell there and a `status` reason (`missing_field` unless the row already has one). An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length, residual and coordinate values are all known (it says nothing about feasibility). A coupled run has one row per actuator and pose with the coupled force and length, an empty `residual_Nm` (residuals belong to joints: see `per_pose.csv`) and a status of `per_joint_residuals_see_per_pose_csv`, `approximate_bounded_fit_not_required_force`, `coupled_set_not_solved` or the reason a number is unknown; it is never `ok`. |
 | `COMPLETE.json` | Written last, and only when the run completed. |
 
 Every value carries a **source**: `computed`, `reference` or `synthetic_fixture`. A result

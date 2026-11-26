@@ -48,6 +48,13 @@ def sampling_sensitivity(
     Raises GripLabError(MISSING_FIELD, ``pose_range``) when the case has no pose range, and
     GripLabError(INVALID_INPUT) for a bad factor, both before anything runs.
     """
+    if case.scope.solver == "coupled":
+        raise GripLabError(
+            Reason.UNSUPPORTED_SCOPE,
+            "sampling sensitivity compares candidates one by one; it is not available for "
+            "solver 'coupled' (a coupled set is solved together)",
+            "scope.solver",
+        )
     if case.pose_range is None:
         raise GripLabError(Reason.MISSING_FIELD, "the case has no pose_range to refine", "pose_range")
     raw = dict(case.raw)

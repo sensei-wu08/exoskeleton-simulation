@@ -5,8 +5,8 @@ The real-model dorsal seeds (PIP_DORSAL, DIP_DORSAL, MCP_DORSAL and the `seed_ca
 alias) are built here from the plan's Global Constraints numbers (metres, dorsal = local -x
 on this model, probed 25 Nov, all synthetic_fixture placeholders) because their case files do
 not exist yet. PIP_DORSAL now also lives, unchanged, in cases/first_case_pip_synthetic.json
-(test_seeds.py checks the two agree exactly). Task 19 will move DIP_DORSAL and MCP_DORSAL into
-cases/first_case_coupled_synthetic.json.
+(test_seeds.py checks the two agree exactly). MCP_DORSAL, PIP_DORSAL and DIP_DORSAL also live,
+unchanged, in cases/first_case_coupled_synthetic.json (test_coupled_pipeline.py checks that).
 """
 from pathlib import Path
 

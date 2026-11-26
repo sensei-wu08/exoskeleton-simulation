@@ -45,7 +45,7 @@ def _finite(x: float, name: str) -> float:
     return x + 0.0  # -0.0 becomes 0.0
 
 
-def _rating(hw: Hardware | None, attr: str) -> float | None:
+def rating(hw: Hardware | None, attr: str) -> float | None:
     """A hardware limit as a finite non-negative float, or None when unknown.
 
     A negative or non-finite limit can only come from a Hardware built without the parser
@@ -76,8 +76,8 @@ def check_force_limit(
     LIMIT_UNKNOWN.
     """
     name, unit = "force_limit", "N"
-    push_limit = _rating(hw, "max_push_N")
-    pull_limit = _rating(hw, "max_pull_N")
+    push_limit = rating(hw, "max_push_N")
+    pull_limit = rating(hw, "max_pull_N")
     if force_N is None:
         return Check(
             name, Outcome.UNASSESSED, None, None, unit, unknown_reason, "required force unknown"
@@ -115,8 +115,8 @@ def check_length_range(
     UNASSESSED with `unknown_reason` (keyword-only, required: name the upstream cause).
     """
     name, unit = "length_range", "m"
-    lo = _rating(hw, "min_length_m")
-    hi = _rating(hw, "max_length_m")
+    lo = rating(hw, "min_length_m")
+    hi = rating(hw, "max_length_m")
     if length_m is None:
         return Check(name, Outcome.UNASSESSED, None, None, unit, unknown_reason, "length unknown")
     L = _finite(length_m, "length_m")
@@ -160,7 +160,7 @@ def check_stroke(
     upstream cause) and names the pose index.
     """
     name, unit = "stroke", "m"
-    limit = _rating(hw, "stroke_m")
+    limit = rating(hw, "stroke_m")
     lengths = list(lengths_m)
     if len(lengths) < 2:
         for i, x in enumerate(lengths):
@@ -213,7 +213,7 @@ def check_speed(
     over the rating FAILS with SPEED_EXCEEDED at the measured value; nothing is clamped.
     """
     name, unit = "speed", "m/s"
-    limit = _rating(hw, "speed_m_per_s")
+    limit = rating(hw, "speed_m_per_s")
     if rate_m_per_s is None:
         if speed_reason is None:
             raise GripLabError(
