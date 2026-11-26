@@ -354,6 +354,53 @@ def test_preview_failed_model_write_leaves_no_files(tmp_path, lm, actuated, exis
         assert not out.exists()
 
 
+class _PartialPrint(_FailingPrint):
+    """printToXML writes a truncated temp file, then reports failure."""
+
+    def printToXML(self, path):
+        Path(path).write_text("<OpenSimDocument partial", encoding="utf-8")
+        return False
+
+
+@pytest.mark.parametrize("existing_dir", [False, True])
+def test_preview_partial_model_write_leaves_no_files(tmp_path, lm, actuated, existing_dir):
+    m, _ = actuated
+    out = tmp_path / "prev"
+    if existing_dir:
+        out.mkdir()
+    with pytest.raises(GripLabError) as ei:
+        export_preview(_PartialPrint(m), out, _provenance(lm))
+    assert ei.value.reason is Reason.INVALID_INPUT
+    if existing_dir:
+        assert list(out.iterdir()) == []
+    else:
+        assert not out.exists()
+
+
+def test_preview_readme_appearing_after_model_rename(tmp_path, lm, actuated, monkeypatch):
+    # PREVIEW_README.txt appears after preview.osim is in place, just before the second rename.
+    import griplab.osim.component as component
+
+    m, _ = actuated
+    out = tmp_path / "prev"
+    out.mkdir()
+    real_replace = component.os.replace
+
+    def racing_replace(src, dst):
+        real_replace(src, dst)
+        if Path(dst).name == "preview.osim":
+            (out / "PREVIEW_README.txt").write_text("someone else's", encoding="utf-8")
+
+    monkeypatch.setattr(component.os, "replace", racing_replace)
+    with pytest.raises(GripLabError) as ei:
+        export_preview(m, out, _provenance(lm))
+    monkeypatch.undo()
+    assert ei.value.reason is Reason.OUTPUT_EXISTS
+    assert (out / "PREVIEW_README.txt").read_text(encoding="utf-8") == "someone else's"
+    # this call's preview.osim and both temp files are gone
+    assert [p.name for p in out.iterdir()] == ["PREVIEW_README.txt"]
+
+
 @pytest.mark.parametrize("prov", [None, "sha", ["source_model_sha256"]])
 def test_preview_non_mapping_provenance(tmp_path, actuated, prov):
     m, _ = actuated
