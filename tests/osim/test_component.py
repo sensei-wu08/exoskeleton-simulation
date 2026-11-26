@@ -2,6 +2,7 @@
 (G6.1-G6.6). Every test builds its own actuated copy; the session model is never changed."""
 import dataclasses
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +14,8 @@ from griplab.core.states import GripLabError, Reason
 from griplab.osim.component import (
     ACTUATOR_NAME,
     P2P_PUSH_SIGN,
+    _control_index,
+    _speed_index_map,
     actuator_record_force,
     build_actuated_model,
     component_generalized_forces,
@@ -92,7 +95,7 @@ def test_record_values_expose_applied_force(actuated, pose):  # G0.5 "both endpo
     m, s = actuated
     for control in (1.0, -1.0, 2.5, 0.0):
         f = actuator_record_force(m, s, pose, control)
-        assert abs(f) == pytest.approx(abs(control * 1.0), abs=1e-12)  # optimal_force = 1
+        assert f == pytest.approx(control * 1.0, abs=1e-12)  # signed; optimal_force = 1
 
 
 def test_disabled_forces_and_single_actuator(actuated):
@@ -187,3 +190,110 @@ def test_model_without_actuator_is_rejected(lm, pose):
     with pytest.raises(GripLabError) as ei:
         component_generalized_forces(m, s, pose, 1.0, COORDS3)
     assert ei.value.reason is Reason.INVALID_INPUT
+
+
+# --- review minors --------------------------------------------------------------------------
+
+DEPENDENT = "rotaxis_auxprfem_r3"  # a constrained coordinate on this model (see test_backend.py)
+
+
+def test_audit_indices(actuated):
+    # The audit's numbers: control 25 of 26, u-indices 11/12/13.
+    m, s = actuated
+    assert m.getNumControls() == 26
+    assert _control_index(m) == 25
+    assert _speed_index_map(m, s, COORDS3) == {"MCP2_flex": 11, "PIP_flex": 12, "DIP_flex": 13}
+
+
+def test_dependent_coordinate_rejected(actuated, pose):
+    m, s = actuated
+    with pytest.raises(GripLabError) as ei:
+        component_generalized_forces(m, s, {**pose, DEPENDENT: 0.0}, 1.0, COORDS3)
+    assert ei.value.reason is Reason.DEPENDENT_COORDINATE
+    with pytest.raises(GripLabError) as ei:
+        component_generalized_forces(m, s, pose, 1.0, [*COORDS3, DEPENDENT])
+    assert ei.value.reason is Reason.DEPENDENT_COORDINATE
+
+
+def test_unknown_pose_key_rejected(actuated, pose):
+    m, s = actuated
+    with pytest.raises(GripLabError) as ei:
+        component_generalized_forces(m, s, {**pose, "PIP_flx": 0.1}, 1.0, COORDS3)
+    assert ei.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert "PIP_flex" in str(ei.value)  # suggestion
+
+
+def test_same_body_rejected(lm):
+    cand = dataclasses.replace(
+        seed_candidate, b=dataclasses.replace(seed_candidate.b, body="Iphalanx1")
+    )
+    with pytest.raises(GripLabError) as ei:
+        build_actuated_model(lm, cand)
+    assert ei.value.reason is Reason.SAME_BODY
+
+
+@pytest.mark.parametrize("end", ["a", "b"])
+def test_ground_endpoint_unsupported(lm, end):
+    att = getattr(seed_candidate, end)
+    cand = dataclasses.replace(seed_candidate, **{end: dataclasses.replace(att, body="ground")})
+    with pytest.raises(GripLabError) as ei:
+        build_actuated_model(lm, cand)
+    assert ei.value.reason is Reason.UNSUPPORTED_SCOPE
+    assert "ground endpoints are not supported by the OpenSim cross-check" in str(ei.value)
+
+
+def test_locked_coordinate(actuated, pose):
+    # The real model has no locked coordinate on this path, so lock PIP_flex on the private copy.
+    m, s = actuated
+    tau = component_generalized_forces(m, s, pose, 1.0, COORDS3)
+    pip = m.getCoordinateSet().get("PIP_flex")
+    pip.setLocked(s, True)
+    assert pip.getLocked(s)
+    # the held value is accepted and gives the same answer
+    assert component_generalized_forces(m, s, pose, 1.0, COORDS3) == pytest.approx(tau, abs=1e-12)
+    moved = {**pose, "PIP_flex": pose["PIP_flex"] + 0.1}
+    with pytest.raises(GripLabError) as ei:
+        component_generalized_forces(m, s, moved, 1.0, COORDS3)
+    assert ei.value.reason is Reason.UNSUPPORTED_SCOPE
+
+
+def test_preview_refuses_to_overwrite(tmp_path, lm, actuated):
+    m, _ = actuated
+    out = tmp_path / "prev"
+    out.mkdir()
+    (out / "PREVIEW_README.txt").write_text("mine", encoding="utf-8")
+    with pytest.raises(GripLabError) as ei:
+        export_preview(m, out, _provenance(lm))
+    assert ei.value.reason is Reason.OUTPUT_EXISTS
+    assert sorted(p.name for p in out.iterdir()) == ["PREVIEW_README.txt"]
+    assert (out / "PREVIEW_README.txt").read_text(encoding="utf-8") == "mine"
+
+
+@pytest.mark.parametrize("existing_dir", [False, True])
+def test_preview_failed_readme_leaves_no_files(tmp_path, lm, actuated, monkeypatch, existing_dir):
+    m, _ = actuated
+    out = tmp_path / "prev"
+    if existing_dir:
+        out.mkdir()
+
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    with pytest.raises(GripLabError) as ei:
+        export_preview(m, out, _provenance(lm))
+    monkeypatch.undo()
+    assert ei.value.reason is Reason.INVALID_INPUT
+    if existing_dir:
+        assert list(out.iterdir()) == []  # the caller's folder stays, empty
+    else:
+        assert not out.exists()  # the folder this call made is removed again
+
+
+@pytest.mark.parametrize("prov", [None, "sha", ["source_model_sha256"]])
+def test_preview_non_mapping_provenance(tmp_path, actuated, prov):
+    m, _ = actuated
+    with pytest.raises(GripLabError) as ei:
+        export_preview(m, tmp_path / "p", prov)
+    assert ei.value.reason is Reason.INVALID_INPUT
+    assert not (tmp_path / "p").exists()

@@ -11,6 +11,7 @@ opensim is imported lazily, inside the functions, so importing this module never
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,10 @@ def _opensim():
     return osim
 
 
-def _wrap(exc: Exception, what: str, reason: Reason = Reason.MODEL_PARSE_ERROR) -> GripLabError:
+def _wrap(exc: Exception, what: str, reason: Reason) -> GripLabError:
+    """An OpenSim failure as a GripLabError. Build-time failures use MODEL_PARSE_ERROR; runtime
+    failures at a pose (coordinates, controls, inverse dynamics) use ASSEMBLY_MISMATCH, as
+    osim/backend.py does."""
     return GripLabError(reason, f"{what}: {type(exc).__name__}: {exc}")
 
 
@@ -70,11 +74,18 @@ def build_actuated_model(lm: LoadedModel, candidate: Candidate) -> tuple[Any, An
     except GripLabError:
         raise
     except Exception as exc:
-        raise _wrap(exc, "cannot read the model's forces and bodies") from exc
+        raise _wrap(exc, "cannot read the model's forces and bodies", Reason.MODEL_PARSE_ERROR) from exc
 
     for end in (candidate.a, candidate.b):
-        if end.body not in bodies:
+        if end.body == "ground":
             # PointToPointActuator attaches to Bodies only; ground is not in the BodySet.
+            raise GripLabError(
+                Reason.UNSUPPORTED_SCOPE,
+                "ground endpoints are not supported by the OpenSim cross-check "
+                "(PointToPointActuator attaches to model bodies only)",
+                field=end.body,
+            )
+        if end.body not in bodies:
             raise unknown_name_error(Reason.BODY_NOT_FOUND, "body", end.body, bodies)
     if candidate.a.body == candidate.b.body:
         raise GripLabError(
@@ -101,7 +112,7 @@ def build_actuated_model(lm: LoadedModel, candidate: Candidate) -> tuple[Any, An
         model.set_assembly_accuracy(ASSEMBLY_ACCURACY)
         state = model.initSystem()
     except Exception as exc:
-        raise _wrap(exc, "cannot build the actuated model") from exc
+        raise _wrap(exc, "cannot build the actuated model", Reason.MODEL_PARSE_ERROR) from exc
     return model, state
 
 
@@ -125,7 +136,7 @@ def _coordinates(model, state) -> tuple[dict[str, Any], frozenset[str]]:
         coords = {cs.get(i).getName(): cs.get(i) for i in range(cs.getSize())}
         dependent = frozenset(n for n, c in coords.items() if c.isDependent(state))
     except Exception as exc:
-        raise _wrap(exc, "cannot read the model's coordinates") from exc
+        raise _wrap(exc, "cannot read the model's coordinates", Reason.ASSEMBLY_MISMATCH) from exc
     return coords, dependent
 
 
@@ -199,8 +210,29 @@ def _u_index_map(osim, state, coords, coordinates: Sequence[str]) -> dict[str, i
     except GripLabError:
         raise
     except Exception as exc:
-        raise _wrap(exc, "cannot map coordinates to generalized speeds") from exc
+        raise _wrap(exc, "cannot map coordinates to generalized speeds", Reason.ASSEMBLY_MISMATCH) from exc
     return out
+
+
+def _speed_index_map(model, state, coordinates: Sequence[str]) -> dict[str, int]:
+    """Coordinate -> generalized-speed index for `coordinates` (validated). Leaves U at zero."""
+    coords, dependent = _coordinates(model, state)
+    _check_output_coordinates(coords, dependent, coordinates)
+    return _u_index_map(_opensim(), state, coords, coordinates)
+
+
+def _check_output_coordinates(coords, dependent, coordinates: Sequence[str]) -> None:
+    for name in coordinates:
+        if name not in coords:
+            raise unknown_name_error(Reason.COORDINATE_NOT_FOUND, "coordinate", name, coords)
+    for name in coordinates:
+        if name in dependent:
+            raise GripLabError(
+                Reason.DEPENDENT_COORDINATE,
+                f"{name!r} is a dependent (constrained) coordinate; its generalized force is "
+                "not reported independently",
+                field=name,
+            )
 
 
 def _control_index(model) -> int:
@@ -214,7 +246,7 @@ def _control_index(model) -> int:
                 return idx
             idx += a.numControls()
     except Exception as exc:
-        raise _wrap(exc, "cannot read the model's actuators") from exc
+        raise _wrap(exc, "cannot read the model's actuators", Reason.ASSEMBLY_MISMATCH) from exc
     raise GripLabError(
         Reason.INVALID_INPUT,
         f"the model has no {ACTUATOR_NAME!r}; build it with build_actuated_model",
@@ -232,9 +264,7 @@ def _prepare(model, state, pose_rad, control, coordinates):
         raise GripLabError(Reason.INVALID_INPUT, f"duplicate coordinate names in {coordinates!r}")
     idx = _control_index(model)
     coords, dependent = _coordinates(model, state)
-    for name in coordinates:
-        if name not in coords:
-            raise unknown_name_error(Reason.COORDINATE_NOT_FOUND, "coordinate", name, coords)
+    _check_output_coordinates(coords, dependent, coordinates)
     _set_pose(model, state, coords, dependent, pose_rad)
     umap = _u_index_map(osim, state, coords, coordinates)
     try:
@@ -245,7 +275,7 @@ def _prepare(model, state, pose_rad, control, coordinates):
         model.realizeDynamics(state)
         act = model.getForceSet().get(ACTUATOR_NAME)
     except Exception as exc:
-        raise _wrap(exc, "OpenSim could not apply the actuator control") from exc
+        raise _wrap(exc, "OpenSim could not apply the actuator control", Reason.ASSEMBLY_MISMATCH) from exc
     return osim, umap, act
 
 
@@ -262,7 +292,7 @@ def raw_inverse_dynamics_at_control(
         tau = osim.InverseDynamicsSolver(model).solve(state, osim.Vector(state.getNU(), 0.0))
         out = np.array([-tau.get(umap[n]) for n in coordinates], dtype=np.float64) + 0.0
     except Exception as exc:
-        raise _wrap(exc, "OpenSim inverse dynamics failed") from exc
+        raise _wrap(exc, "OpenSim inverse dynamics failed", Reason.ASSEMBLY_MISMATCH) from exc
     if not np.all(np.isfinite(out)):
         raise GripLabError(Reason.NON_FINITE, "OpenSim inverse dynamics returned a non-finite value")
     return out
@@ -291,19 +321,25 @@ def actuator_record_force(model, state, pose_rad: Mapping[str, float], control: 
         vals = act.getRecordValues(state)
         f = float(vals.get(0))
     except Exception as exc:
-        raise _wrap(exc, "cannot read the actuator's record values") from exc
+        raise _wrap(exc, "cannot read the actuator's record values", Reason.ASSEMBLY_MISMATCH) from exc
     return f
 
 
 # -- preview export --------------------------------------------------------------------------
 
-def export_preview(model, out_dir: Path, provenance: dict) -> Path:
+def export_preview(model, out_dir: Path, provenance: Mapping[str, Any]) -> Path:
     """Write `preview.osim` and `PREVIEW_README.txt` into `out_dir`; return the .osim path.
 
     `provenance` must carry source_model_sha256, candidate_id and candidate_source; every key is
     copied into the README. Nothing is written outside `out_dir`, and existing files are never
     overwritten (OUTPUT_EXISTS).
     """
+    if not isinstance(provenance, Mapping):
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"preview provenance must be a mapping, not {type(provenance).__name__}",
+            field="provenance",
+        )
     missing = [k for k in _REQUIRED_PROVENANCE if not provenance.get(k)]
     if missing:
         raise GripLabError(
@@ -345,11 +381,34 @@ def export_preview(model, out_dir: Path, provenance: dict) -> Path:
         "",
         "Provenance:",
     ]
-    lines += [f"  {k}: {provenance[k]}" for k in sorted(provenance)]
+    lines += [f"  {k}: {provenance[k]}" for k in sorted(provenance, key=str)]
+
+    # Write both files under temporary names, then rename. On any failure every file this call
+    # created is removed (and the folder too, if this call made it), so nothing is left half-done.
+    created_dir = not out_dir.exists()
+    tmp_model = out_dir / f".{PREVIEW_MODEL}.tmp"
+    tmp_readme = out_dir / f".{PREVIEW_README}.tmp"
+    made: list[Path] = []
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        model.printToXML(str(model_path))
-        readme_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        made.append(tmp_model)
+        if model.printToXML(str(tmp_model)) is False or not tmp_model.is_file():
+            raise OSError(f"OpenSim did not write {tmp_model}")
+        made.append(tmp_readme)
+        tmp_readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp_model, model_path)
+        made.append(model_path)
+        os.replace(tmp_readme, readme_path)
     except Exception as exc:
+        for p in made:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as cleanup:
+                exc.add_note(f"additionally, could not remove {p}: {cleanup}")
+        if created_dir:
+            try:
+                out_dir.rmdir()
+            except OSError:
+                pass  # not empty or not removable: leave it
         raise _wrap(exc, f"cannot write the preview to {out_dir}", Reason.INVALID_INPUT) from exc
     return model_path

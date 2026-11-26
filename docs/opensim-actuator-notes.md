@@ -24,6 +24,9 @@ Building (`build_actuated_model`):
   `set_points_are_global(False)`, `set_pointA(Vec3)`, `set_pointB(Vec3)`, `set_optimal_force(1.0)`.
 - `model.addForce(act)`, `model.set_assembly_accuracy(1e-12)`, `model.initSystem()`.
 
+Ground endpoints are rejected with `unsupported_scope`: the actuator attaches to model bodies
+only, and ground is not in the BodySet. Both ends on one body is `same_body`.
+
 Evaluating (`raw_inverse_dynamics_at_control`, `component_generalized_forces`):
 
 1. `Coordinate.setValue(state, v, False)` for every independent coordinate (none may be omitted),
