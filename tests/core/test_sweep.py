@@ -622,10 +622,10 @@ def test_sweep_cases_expand_to_twenty_poses(model_path):
 
 
 @pytest.mark.opensim
-def test_real_model_pip_dorsal_flips_between_60_and_90(tmp_path, model_path, backend):
+def test_real_model_pip_dorsal_flips_between_60_and_90(tmp_path, model_path, fresh_backend):
     case = load_case(REPO / "cases" / "first_case_pip_sweep.json")
     assert case.load.force_frame == "ground"
-    run = run_pipeline(case, backend)
+    run = run_pipeline(case, fresh_backend)
     assert run.execution.value == "completed" and not run.partial
     (s,) = run.summaries
     assert s.n_poses == 20 and s.n_failed == 0
