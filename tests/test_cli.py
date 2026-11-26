@@ -883,16 +883,18 @@ def test_declared_reference_hash_is_recorded_normalised(tmp_path, model_path):
 # ------------------------------------------------------------------ CP3 fix round
 
 
-def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, capsys):
-    ref_dir = Path(cli._reference.DEFAULT_REFERENCE_PATH).parent.parent
-    before = sorted(p.name for p in ref_dir.iterdir())
+def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, fake_reference_dir, capsys):
+    # Uses the fake reference dir (like the smoke/audit tests) so a regression can never write
+    # into the real, preserved reference/ directory.
+    ref_dir = fake_reference_dir
+    before = sorted(p.name for p in ref_dir.rglob("*"))
     target = ref_dir / "first-case" / "cp3-refusal-probe"
     code = cli.main(["run", str(write_case(tmp_path)), "--out", str(target), "--backend", "analytic"])
     assert code == 2
     err = capsys.readouterr().err
-    assert err.startswith("error: invalid_input:") and "out" in err
-    assert not target.exists() and not (ref_dir / "first-case" / "cp3-refusal-probe").exists()
-    assert sorted(p.name for p in ref_dir.iterdir()) == before
+    assert err.startswith("error: invalid_input:") and "(field: out)" in err and "reference" in err
+    assert not target.exists()
+    assert sorted(p.name for p in ref_dir.rglob("*")) == before
     # the reference directory itself is refused too
     assert cli.main(["run", str(write_case(tmp_path)), "--out", str(ref_dir),
                      "--backend", "analytic"]) == 2
