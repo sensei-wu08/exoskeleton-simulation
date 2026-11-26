@@ -28,6 +28,10 @@ jobs:
       # numpy and scipy are deliberately unpinned; the log says which versions this run used.
       - name: Show numpy and scipy versions
         run: python -c "import numpy, scipy; print('numpy', numpy.__version__); print('scipy', scipy.__version__)"
+      # Notes any difference from env/griplab-win-64.lock.txt in the log and the job summary.
+      # A difference never fails the job; an unreadable lockfile does.
+      - name: Note CI versus local lockfile versions
+        run: python .github/scripts/version_note.py env/griplab-win-64.lock.txt
       - name: Test (OpenSim and real-model tests skip in CI)
         run: python -m pytest -q -p no:cacheprovider -rs 2>&1 | tee pytest.log
       - name: Test floor (at least 900 passed, at most 150 skipped)

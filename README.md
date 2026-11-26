@@ -335,6 +335,12 @@ after it. The comparison line already shows that no candidate was ranked.
     python -m pytest -q                        # OpenSim tests skip without opensim or the model
     python -m pytest -q --require-opensim      # those skips become failures
 
+CI (GitHub Actions, Ubuntu and Windows, no OpenSim) installs the latest numpy and scipy, while the
+local env is locked to numpy 2.4 because OpenSim 4.6 requires it. Tests therefore compare
+finite-difference and solver values with at least 1e-9 tolerance, and each CI log says which
+versions differ from the lockfile. The local `--require-opensim` run remains the trusted gate. See
+[CI versus local versions](docs/reproducibility-notes.md#ci-versus-local-versions).
+
 The suite has three layers:
 - numerical correctness on an analytic planar finger, with values worked out by hand;
 - real OpenSim execution on the wrist model;

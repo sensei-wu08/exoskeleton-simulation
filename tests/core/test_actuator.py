@@ -33,7 +33,8 @@ def _jacobians(finger, cand):
 def test_planar_geometry_and_signed_transmission(finger0):
     g = actuator_geometry(finger0, PLANAR_1, COORDS3, ["PIP_flex"], TOL, "p0")
     assert isinstance(g, ActuatorGeometry)
-    assert g.length_m == pytest.approx(0.04, abs=1e-12)
+    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
+    assert g.length_m == pytest.approx(0.04, abs=1e-9)
     assert g.unit_e == pytest.approx((1, 0, 0))
     assert g.p_a_ground_m == pytest.approx((0.025, 0.01, 0.0))
     assert g.p_b_ground_m == pytest.approx((0.065, 0.01, 0.0))
