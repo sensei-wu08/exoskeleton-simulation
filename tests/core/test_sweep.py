@@ -605,14 +605,88 @@ def test_series_rows_columns_and_values():
     run = run_pipeline(parse_case(raw), PlanarFinger())
     rows = series_rows(run)
     assert len(rows) == 4  # 1 explicit + 3 path, one candidate
-    assert list(rows[0]) == ["candidate_id", "pose_id", "pose_index", "time_s", "force_N", "length_m",
-                             "residual_Nm", "status", "source"]
+    assert list(rows[0]) == ["candidate_id", "pose_id", "pose_index", "time_s", "PIP_flex_deg", "force_N",
+                             "length_m", "residual_Nm", "status", "source"]
     assert [r["pose_index"] for r in rows] == [0, 1, 2, 3]
     assert rows[0]["time_s"] == "" and [r["time_s"] for r in rows[1:]] == pytest.approx([0, 1, 2])
     pose1 = run.poses[1].candidates[0]
     assert rows[1]["force_N"] == pose1.solution.force_N and rows[1]["length_m"] == pose1.geometry.length_m
     assert rows[1]["residual_Nm"] == pose1.solution.residual_Nm and rows[1]["status"] == "ok"
     assert all(r["source"] == Source.SYNTHETIC_FIXTURE.value for r in rows)
+
+
+def test_series_has_one_requested_coordinate_column_per_varied_coordinate():
+    raw = sweep_raw({"base": "ref", "mode": "independent_grid",
+                     "vary": {"PIP_flex": {"start": 0, "stop": 20, "step": 10, "unit": "deg"},
+                              "DIP_flex": {"start": 0, "stop": 5, "step": 5, "unit": "deg"}}})
+    rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
+    assert list(rows[0])[3:6] == ["time_s", "PIP_flex_deg", "DIP_flex_deg"]
+    assert [(r["pose_id"], r["PIP_flex_deg"], r["DIP_flex_deg"]) for r in rows] == [
+        ("ref", 0.0, 0.0), ("grid-0001", 0.0, 0.0), ("grid-0002", 0.0, 5.0), ("grid-0003", 10.0, 0.0),
+        ("grid-0004", 10.0, 5.0), ("grid-0005", 20.0, 0.0), ("grid-0006", 20.0, 5.0)]
+
+
+def test_series_without_a_pose_range_has_no_coordinate_columns():
+    rows = series_rows(run_pipeline(parse_case(raw_analytic()), PlanarFinger()))
+    assert list(rows[0]) == ["candidate_id", "pose_id", "pose_index", "time_s", "force_N", "length_m",
+                             "residual_Nm", "status", "source"]
+
+
+def test_series_coordinate_values_use_the_base_unit_and_the_explicit_pose_own_value():
+    raw = sweep_raw({"base": "ref", "mode": "independent_grid",
+                     "vary": {"PIP_flex": {"start": 0, "stop": math.pi / 2, "step": math.pi / 4, "unit": "rad"}}})
+    raw["poses"].append({"id": "other", "unit": "rad", "time_s": None,
+                         "values": {"MCP2_flex": 0, "PIP_flex": math.pi / 6, "DIP_flex": 0}})
+    rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
+    got = {r["pose_id"]: r["PIP_flex_deg"] for r in rows}
+    # the base pose is in degrees, so the column is in degrees; the explicit pose given in radians
+    # is shown in degrees too (converted once, from its own value)
+    assert got["ref"] == 0.0 and got["other"] == pytest.approx(30.0)
+    assert [got[f"grid-000{i}"] for i in (1, 2, 3)] == pytest.approx([0.0, 45.0, 90.0])
+
+
+def test_series_coordinate_column_is_in_radians_for_a_radian_base():
+    raw = sweep_raw({"base": "ref", "mode": "independent_grid",
+                     "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 45, "unit": "deg"}}})
+    raw["poses"][0] = {"id": "ref", "unit": "rad", "time_s": None, "values": {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}}
+    rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
+    assert "PIP_flex_rad" in rows[0] and "PIP_flex_deg" not in rows[0]
+    assert [r["PIP_flex_rad"] for r in rows[1:]] == pytest.approx([0.0, math.pi / 4, math.pi / 2])
+
+
+def test_series_failed_poses_keep_their_requested_coordinate():
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}})
+    rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
+    (bad,) = [r for r in rows if r["force_N"] == ""]
+    assert bad["pose_id"] == "grid-0003" and bad["PIP_flex_deg"] == 100.0  # asked for, not reached
+    assert bad["status"] == Reason.INVALID_INPUT.value
+
+
+def test_series_explicit_pose_lacking_the_coordinate_has_an_empty_cell_and_a_reason():
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw["poses"].append({"id": "bare", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0}})
+    rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
+    (bare,) = [r for r in rows if r["pose_id"] == "bare"]
+    assert bare["PIP_flex_deg"] == ""  # never defaulted to 0
+    assert bare["status"] not in ("", "ok")  # the row says why something is unknown
+    others = [r for r in rows if r["pose_id"] != "bare"]
+    assert all(r["PIP_flex_deg"] != "" for r in others)
+
+
+def test_series_row_with_known_numbers_but_a_missing_coordinate_is_not_ok(monkeypatch):
+    # the pose ran (so every number is known) yet lacks the varied coordinate: status names it
+    import griplab.core.sweep as sweep
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    ref = run.case.poses[0]
+    stripped = NamedPose(ref.id, {k: v for k, v in ref.values_rad.items() if k != "PIP_flex"},
+                         {k: v for k, v in ref.source_values.items() if k != "PIP_flex"}, ref.source_unit, ref.time_s)
+    import dataclasses
+    run.case = dataclasses.replace(run.case, poses=(stripped, *run.case.poses[1:]))
+    rows = sweep.series_rows(run)
+    assert rows[0]["PIP_flex_deg"] == "" and rows[0]["force_N"] != ""
+    assert rows[0]["status"] == Reason.MISSING_FIELD.value
+    assert rows[1]["status"] == "ok"
 
 
 def test_series_unknown_force_carries_its_reason():

@@ -565,6 +565,7 @@ def summarise_run(run: RunResult) -> list[CandidateSummary]:
     ]
 
 
+# The fixed columns. The requested-coordinate columns (``coordinate_columns``) go after time_s.
 SERIES_COLUMNS = (
     "candidate_id", "pose_id", "pose_index", "time_s", "force_N", "length_m", "residual_Nm",
     "status", "source",
@@ -572,18 +573,47 @@ SERIES_COLUMNS = (
 STATUS_OK = "ok"
 
 
+def coordinate_columns(case: Case) -> list[tuple[str, str, str]]:
+    """``(coordinate, column name, unit)`` for each coordinate the pose range varies, in ``vary``
+    order. The column is ``<coordinate>_<unit>`` (``PIP_flex_deg``) and the unit is the base
+    pose's own, the one the expanded poses are written in. No pose range gives no columns."""
+    if not case.pose_range:
+        return []
+    base = next((p for p in case.poses if p.id == case.pose_range["base"]), None)
+    if base is None:  # cannot happen for a parsed case; never guess a unit
+        return []
+    return [(name, f"{name}_{base.source_unit}", base.source_unit) for name in case.pose_range["vary"]]
+
+
+def _requested_cell(pose: NamedPose, coord: str, unit: str) -> float | None:
+    """The pose's requested value of ``coord`` in ``unit``; ``None`` if the pose lacks it (never
+    defaulted). A pose already in ``unit`` shows its value exactly as written."""
+    if coord not in pose.values_rad:
+        return None
+    if pose.source_unit == unit and coord in pose.source_values:
+        return pose.source_values[coord]
+    return math.degrees(pose.values_rad[coord]) if unit == "deg" else pose.values_rad[coord]
+
+
 def series_rows(run: RunResult) -> list[dict]:
     """The plot-ready table: one row per candidate and pose, in run order.
 
-    Columns are ``SERIES_COLUMNS``. An unknown number is ``""`` (an empty CSV cell), never 0,
-    and its row's ``status`` names the reason (the error of a failed pose or candidate, else
-    the solver's reason, e.g. ``load_unknown``); ``status`` is ``ok`` only when the force, the
-    length and the residual are all known. ``status`` says whether the numbers exist, not
-    whether the candidate is feasible there: a force over the rating is still ``ok``. ``source``
-    is that candidate result's own source label. ``pose_index`` is the pose's place in the case.
+    Columns are ``candidate_id``, ``pose_id``, ``pose_index``, ``time_s``, one
+    ``<coordinate>_<unit>`` column per coordinate the pose range varies (the *requested* value
+    in the base pose's unit, filled on every row including failed poses), then ``force_N``,
+    ``length_m``, ``residual_Nm``, ``status``, ``source``. An unknown number is ``""`` (an empty
+    CSV cell), never 0, and its row's ``status`` names the reason (the error of a failed pose or
+    candidate, else the solver's reason, e.g. ``load_unknown``). An explicit pose that lacks a
+    varied coordinate gets an empty cell for it, and its status is ``missing_field`` unless the
+    row already has a reason. ``status`` is ``ok`` only when the force, the length, the residual
+    and the coordinate values are all known. It says whether the numbers exist, not whether the
+    candidate is feasible there: a force over the rating is still ``ok``. ``source`` is that
+    candidate result's own source label. ``pose_index`` is the pose's place in the case.
     """
     case = run.case
     times = {p.id: p.time_s for p in case.poses}
+    poses = {p.id: p for p in case.poses}
+    columns = coordinate_columns(case)
     rows: list[dict] = []
     for cand in case.candidates:
         for index, cr in enumerate(candidate_results(run, cand)):
@@ -591,10 +621,13 @@ def series_rows(run: RunResult) -> list[dict]:
             force = None if sol is None else sol.force_N
             residual = None if sol is None else sol.residual_Nm
             length = _length(cr)
+            coords = {col: _requested_cell(poses[cr.pose_id], name, unit) for name, col, unit in columns}
             if cr.error is not None:
                 status = cr.error.value
             elif force is None or residual is None or length is None:
                 status = _unsolved_reason(cr).value
+            elif any(v is None for v in coords.values()):
+                status = Reason.MISSING_FIELD.value
             else:
                 status = STATUS_OK
             rows.append(
@@ -603,6 +636,7 @@ def series_rows(run: RunResult) -> list[dict]:
                     "pose_id": cr.pose_id,
                     "pose_index": index,
                     "time_s": _cell_number(times.get(cr.pose_id)),
+                    **{col: _cell_number(v) for col, v in coords.items()},
                     "force_N": _cell_number(force),
                     "length_m": _cell_number(length),
                     "residual_Nm": _cell_number(residual),
