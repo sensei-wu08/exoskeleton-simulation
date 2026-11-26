@@ -167,6 +167,8 @@ def test_grid_validation(mutate, field, reason):
         (lambda p: p.update(samples=2.5), "pose_range.samples", Reason.INVALID_INPUT),
         (lambda p: p.update(samples=True), "pose_range.samples", Reason.INVALID_INPUT),
         (lambda p: p.update(duration_s=-1), "pose_range.duration_s", Reason.INVALID_INPUT),
+        (lambda p: p.update(duration_s=0), "pose_range.duration_s", Reason.INVALID_INPUT),
+        (lambda p: p.update(duration_s=-0.0), "pose_range.duration_s", Reason.INVALID_INPUT),
         (lambda p: p.update(duration_s="2"), "pose_range.duration_s", Reason.INVALID_INPUT),
         (lambda p: p["vary"]["PIP_flex"].update(step=5), "pose_range.vary.PIP_flex.step",
          Reason.INVALID_INPUT),

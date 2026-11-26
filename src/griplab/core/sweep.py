@@ -26,7 +26,7 @@ dotted field path)::
 * ``coordinated``: every varied coordinate steps together along ``numpy.linspace(start, stop,
   samples)`` (any direction), ids ``path-0001``... ``samples`` is an int >= 2 (a path of one
   sample is not a path), and a ``step`` key is refused rather than ignored. ``duration_s`` is
-  optional and >= 0: with it ``time_s = linspace(0, duration_s, samples)``, without it the
+  optional and > 0 (zero is refused, never read as untimed): with it ``time_s = linspace(0, duration_s, samples)``, without it the
   path is untimed.
 * A varied coordinate must be one the base pose lists (an omitted coordinate is never
   defaulted to 0). The base must be an explicit pose. At most ``MAX_EXPANDED_POSES`` poses.
@@ -135,8 +135,14 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
                 "pose_range.samples",
             )
         duration = num(top.get("duration_s"), "pose_range.duration_s", allow_null=True)
-        if duration is not None and duration < 0:
-            raise fail(Reason.INVALID_INPUT, f"duration must be >= 0, got {duration!r}", "pose_range.duration_s")
+        # A zero duration would put every sample at time 0: no speed can be computed from it, and
+        # it must not silently read as "untimed". Leave the key out (or null) for an untimed path.
+        if duration is not None and not duration > 0:
+            raise fail(
+                Reason.INVALID_INPUT,
+                f"duration must be > 0, got {duration!r}; omit duration_s for an untimed path",
+                "pose_range.duration_s",
+            )
 
     vary = top["vary"]
     if not isinstance(vary, dict):

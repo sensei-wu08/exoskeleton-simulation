@@ -171,8 +171,8 @@ pose lists (an omitted coordinate is never defaulted to 0). At most 10,000 poses
 
 - `independent_grid`: the Cartesian product of every varied coordinate's grid (ids `grid-0001`...).
 - `coordinated`: every varied coordinate moves together along `samples` points (ids `path-0001`...).
-  With `duration_s` the path is timed (`time_s` from 0 to `duration_s`); without it the path is
-  untimed.
+  With `duration_s` (which must be greater than 0) the path is timed (`time_s` from 0 to
+  `duration_s`); without it the path is untimed. `duration_s: 0` is refused, not read as untimed.
 - Everything is a set of discrete samples. Nothing between two poses is evaluated, so no result is
   a continuous-motion guarantee.
 
