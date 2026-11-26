@@ -186,8 +186,8 @@ never decided by the successful poses alone: a failed or unsolved pose makes it 
 **Speed.** On a timed coordinated path the summary has a `speed` check: the largest `|dL/dt|` is
 compared with `hardware.speed` (give it a `speed_unit` of `m/s` or `mm/s`). Over the rating is
 `fail` (`speed_exceeded`); a rate with no rating is `unassessed` (`limit_unknown`), so such a
-candidate is not ranked; without a timed path it is `not_applicable` (`not_timed` or
-`single_pose`). The rate comes from the sampled lengths only: it says nothing about dynamics.
+candidate is not ranked; without a usable timed path it is `not_applicable` (`not_timed`,
+`single_pose`, or the reason a pose on the path failed, e.g. `missing_field`). The rate comes from the sampled lengths only: it says nothing about dynamics.
 
 **Comparison.** Only `feasible` candidates are ranked, by the smallest peak force and then the
 smallest stroke. The result is labelled "best among tested candidates": the best of the ones you

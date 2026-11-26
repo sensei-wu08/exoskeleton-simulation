@@ -1,5 +1,43 @@
 # griplab progress
 
+## 2026-11-26 - S6 (Tasks 17-18) done; CP4 passed; M2 done
+- Tasks done in S6:
+  - 17: pose sweeps. A case can carry `pose_range` (`independent_grid` or `coordinated`, with an optional `duration_s`). The poses are expanded at parse time and run after the explicit ones. Each candidate gets a `CandidateSummary`:
+    - peak push and pull, length range and stroke, worst residual and its pose;
+    - direction changes (a warning with pose IDs, never a failure);
+    - length rate only on a timed coordinated path;
+    - summary checks and feasibility; the source label;
+    - the note "discrete samples only; no continuous-motion guarantee".
+
+    `series.csv` is now written as a plot-ready table, one row per candidate per pose; failed poses keep empty cells with a reason. New cases: `cases/first_case_pip_sweep.json` (load fixed in the world) and `cases/first_case_pip_sweep_bodyload.json` (load on the fingertip, turning with it). Each runs 20 poses (1 explicit + 19 grid).
+  - 18: candidate comparison and sampling sensitivity.
+    - `core/compare.py` ranks only `feasible` candidates, by peak force and then stroke. Infeasible candidates go to `ineligible` with their real reasons; unassessed ones are listed but never ranked. The label is always "best among tested candidates", and the rationale names the objective, the eligibility rule, the unmodelled checks and the source.
+    - `sensitivity.py` reruns a sweep at a finer step and reports how much the peak and stroke change, and any new flip or zero-leverage poses.
+- Measured on the real model with the placeholder `pip-dorsal` mount and synthetic hardware (all `synthetic_fixture`):
+  - The force switches from push to pull at grid-0015 (PIP 70°). Peak push is 98.8 N, peak pull 228.8 N, stroke 6.18 mm. The verdict is `infeasible` (`force_limit_exceeded`), so nothing is ranked. Near the switch the leverage is almost zero, so the force needed blows past the 20 N rating.
+  - With the load on the fingertip (body frame), the PIP torque is constant across the sweep (0.0544628 N·m, spread about 3e-11). With the load fixed in the world (ground frame), it varies from 0.0318 to 0.0550 N·m.
+  - On the analytic finger, halving the step from 5° to 2.5° raises the peak force from 72.1 N to 712.2 N. A coarse grid steps over the force spike near the zero crossing, and the sensitivity check is meant to catch exactly that.
+- CP4 (fresh reviewer, spec + plan + `cp-3..HEAD` only) confirmed all four criteria by running and reconciling bundles by hand. It raised one Important finding, now fixed: a timed sweep's length rate was never compared with the hardware speed rating. There is now a summary `speed` check: `fail` over the rating, `unassessed` with no rating, `not_applicable` without a timed path. Its minors are fixed too:
+  - the direction-change wording;
+  - the CLI shows "unknown" when no force was solved;
+  - "failed for this candidate" wording;
+  - the README;
+  - incomplete runs give no numeric sensitivity change;
+  - a failed candidate never claims `computed` on the analytic backend.
+- Decisions made in S6 (change if you disagree):
+  - Direction changes are counted in run order, so the explicit pose comes first. A jump from the explicit pose to the grid start can show as a change. It is a warning only, and the wording says so.
+  - Stroke is `null` with fewer than two known lengths.
+  - Speed only counts the timed path poses. Pairs with zero or negative time steps are skipped, and a failed path pose gives no speed.
+  - A timed sweep with no speed rating is `unassessed` and cannot be ranked.
+  - Refining a coordinated path uses samples = (samples − 1) × factor + 1, so the old samples stay on the new path.
+  - An unknown peak force is never ranked; a real zero peak stays 0.
+  - If the comparison cannot be made, the run still completes; the log says `comparison not made: ...`.
+  - The explicit `ref` pose (PIP 45°) also appears as `grid-0010`, as the plan specifies.
+- Process change (Michael, 26 Nov): every change now lands as a pull request and merges only when CI is green. GitHub Actions CI was added in PR #1; it runs the suite without OpenSim. The local `--require-opensim` run remains the real-model gate.
+- Tests: 1102 passed, 0 skipped, 0 failed (`--require-opensim`, model set), on the branch rebased onto `main` with CI.
+- Last commit: see `git log --oneline -1`. Tag `cp-4` marks the end of S6.
+- Next: S7 = Task 19 (coupled multi-joint solver).
+
 ## 2026-11-26 - S5 (Tasks 15-16) done; CP3 passed; review minors fixed
 - Tasks done in S5:
   - 15: the end-to-end mounting run. The pipeline now evaluates every candidate at every pose (geometry, single-joint force, limit checks, feasibility), isolates a failed candidate from the others, and writes candidate rows to `per_pose.csv` and candidates (with a verdict that names the mount and hardware sources) to `report.json`.
