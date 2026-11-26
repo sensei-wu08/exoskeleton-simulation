@@ -81,7 +81,8 @@ def step_check(
     difference (not necessarily the global maximum difference) and `threshold` is its
     allowance, and the check passes exactly when value <= threshold.
     With ``labels`` (one name per element, e.g. the coordinate order), the check's message names
-    that worst element: ``"worst element: <label>"`` on a pass, appended in brackets on a fail.
+    that worst element: ``"worst element: <label>"`` on a pass, appended in brackets on a fail
+    (or says that no element differs when every difference is 0).
     Non-finite input fails with value=None, threshold=None and Reason.NON_FINITE.
     Raises ValueError if the arrays are not 1-D of equal length, labels do not match their length,
     or a tolerance is not a
@@ -115,7 +116,12 @@ def step_check(
     worst = int(np.argmax(ratio))
     value = float(diff[worst])
     threshold = float(allow[worst])
-    where = None if labels is None else f"worst element: {labels[worst]}"
+    if labels is None:
+        where = None
+    elif value == 0.0:  # every difference is 0: argmax would name the first element arbitrarily
+        where = "no element differs between the derivative steps"
+    else:
+        where = f"worst element: {labels[worst]}"
     if value <= threshold:
         return Check("derivative_step", Outcome.PASS, value, threshold, "N·m", message=where)
     message = f"torque changed by {value:g} N·m between derivative steps (allowed {threshold:g})"

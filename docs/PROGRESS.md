@@ -6,7 +6,7 @@ Michael said yes to the three open decisions from S8.
   - Precedence: 1 > 6 > 5 > **7** > 0. A failed run, a reference mismatch or a missing pose still wins.
   - The head line (`COMPLETED WITH POST-PROCESSING ERRORS` or a higher head plus the `POST-PROCESSING ERRORS:` line) and `report.json` `post_processing` are unchanged.
   - A failed candidate or an infeasible result still exits 0. A coupled run's "not applicable" post-processing is not a failure, so it also stays 0.
-  - Nine existing tests that pinned exit 0 for post-processing failures now expect 7.
+  - Ten existing tests that pinned exit 0 for post-processing failures now expect 7. New tests cover a failed comparison alone (7) and a clean sweep (still 0).
   - The exit-code table is updated in README, AGENTS.md, the `cli.py` docstring and the plan's Global Constraints.
 - **The derivative-step check names its worst coordinate.**
   - `step_check` takes optional `labels`. The demand passes its coordinate order, so the check's `message` reads `worst element: <coordinate>` (appended in brackets on a fail).
@@ -15,7 +15,7 @@ Michael said yes to the three open decisions from S8.
   - On the real first case the worst element is usually `DIP_flex`. The fingertip joint carries the smallest holding torque, so its relative allowance is the tightest.
   - The actuator's R-versus-dL/dq check is unchanged; it writes its own message.
 - **The numerical tolerances are approved as final.** This is recorded in the spec, AGENTS.md, the README case-file table and `docs/traceability.md`. G0.3, G7.2 and G11.5 are no longer "partly human".
-- Tests: 1313 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1203 passed, 110 skipped. CI: see PR.
+- Tests: 1314 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1204 passed, 110 skipped. CI: see PR.
 - **Left for a person:**
   - the real attachment mapping (G0.2);
   - the second-computer run;
@@ -58,7 +58,7 @@ Michael said yes to the three open decisions from S8.
   - the bench check (`docs/bench-protocol.md`);
   - approving the numerical tolerances as final.
 - **Decisions for Michael:**
-  - Exit code 7 for post-processing errors (still open from the earlier entry; today they exit 0 with a `COMPLETED WITH POST-PROCESSING ERRORS` head).
+  - Exit code 7 for post-processing errors (resolved 2026-11-26: Michael said yes; such runs now exit 7).
   - Whether the step-check note should name the worst coordinate. It needs `Check` to carry the coordinate, which is a small core change.
 
 ## 2026-11-26 - no-feasible-candidate head line (branch `fix/no-feasible-candidate-head`, one PR)
@@ -102,7 +102,7 @@ Michael said yes to the three open decisions from S8.
   - If the summaries fail the comparison is also recorded as `failed` (reason `summaries were not made`), because there is nothing to compare. So the head names both; "summaries only" cannot happen from the pipeline.
   - A `summarise_run` that returns `[]` for a case with candidates, without raising, is also a failure (reason `no summaries produced`, logged as `summaries not made: no summaries produced`).
   - The existing `note:` / log lines are unchanged.
-- Exit code stays 0 for this case (codes 0-6 are fixed by the spec). **Michael: a dedicated exit code (7) is available for post-processing errors if you want one; it needs your approval.**
+- Exit code stays 0 for this case (codes 0-6 are fixed by the spec). **Michael: a dedicated exit code (7) is available for post-processing errors if you want one; it needs your approval.** (Resolved 2026-11-26: approved; exit 7.)
 - `compare_candidates` is now guarded like `summarise_run`: an unexpected exception (not only a `GripLabError`) logs `comparison not made: unexpected error: <Type>: <msg>`, leaves the comparison `None` and the run completes with the bundle written. Before, it aborted the run (exit 1, no bundle).
 
 ## 2026-11-26 - post-S6 review fixes (branch `fix/post-s6-review`, one PR)

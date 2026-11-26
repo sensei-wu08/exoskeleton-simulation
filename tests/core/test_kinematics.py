@@ -179,3 +179,9 @@ def test_step_check_without_labels_is_unchanged():
 def test_step_check_labels_must_match_the_arrays():
     with pytest.raises(ValueError):
         step_check([1.0, 2.0], [1.0, 2.0], 1e-6, 1e-4, labels=("only_one",))
+
+
+def test_step_check_names_no_worst_element_when_nothing_differs():
+    c = step_check([1.0, 2.0], [1.0, 2.0], 1e-6, 1e-4, labels=("MCP2_flex", "PIP_flex"))
+    assert c.outcome is Outcome.PASS and c.value == 0.0
+    assert c.message == "no element differs between the derivative steps"
