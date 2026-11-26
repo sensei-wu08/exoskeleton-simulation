@@ -7,7 +7,7 @@
   - If the summaries fail the comparison is also recorded as `failed` (reason `summaries were not made`), because there is nothing to compare. So the head names both; "summaries only" cannot happen from the pipeline.
   - The existing `note:` / log lines are unchanged.
 - Exit code stays 0 for this case (codes 0-6 are fixed by the spec). **Michael: a dedicated exit code (7) is available for post-processing errors if you want one; it needs your approval.**
-- Not changed, flagged: `compare_candidates` is guarded for `GripLabError` only, so an unexpected exception there still escapes `run_pipeline` (CLI exits 1, no bundle), unlike `summarise_run`, which also catches unexpected errors.
+- `compare_candidates` is now guarded like `summarise_run`: an unexpected exception (not only a `GripLabError`) logs `comparison not made: unexpected error: <Type>: <msg>`, leaves the comparison `None` and the run completes with the bundle written. Before, it aborted the run (exit 1, no bundle).
 
 ## 2026-11-26 - post-S6 review fixes (branch `fix/post-s6-review`, one PR)
 A final review of `main` after S6 found the items below; this PR fixes them. No new feature.

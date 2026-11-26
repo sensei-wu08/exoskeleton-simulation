@@ -211,6 +211,10 @@ def run_pipeline(
         except GripLabError as exc:  # a refused comparison never costs the run its results
             run.logs.append(f"comparison not made: {exc.message}")
             run.post_processing["comparison"] = exc.message.strip() or exc.reason.value
+        except Exception as exc:  # any other exception is a bug: say so, keep the run
+            reason = f"unexpected error: {type(exc).__name__}: {exc}"
+            run.logs.append(f"comparison not made: {reason}")
+            run.post_processing["comparison"] = reason
     return run
 
 

@@ -362,6 +362,25 @@ def test_a_failure_with_an_empty_message_never_writes_an_empty_reason(tmp_path, 
     assert pp["summaries"]["status"] == "failed" and pp["summaries"]["reason"].strip()
 
 
+def test_an_unexpected_comparison_bug_never_loses_the_run_or_the_bundle(tmp_path, capsys, monkeypatch):
+    import griplab.pipeline as pipeline
+
+    def bug(summaries):
+        raise RuntimeError("oops")
+
+    monkeypatch.setattr(pipeline, "compare_candidates", bug)
+    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmpbug", capsys)
+    assert code == 0
+    assert lines[0] == POST_HEAD + "comparison not made [synthetic_fixture]"
+    assert "note: comparison not made: unexpected error: RuntimeError: oops" in lines
+    assert not any(ln.startswith("comparison:") for ln in lines)
+    report = _report_of(tmp_path, "cmpbug")
+    assert report["comparison"] is None and report["summaries"]  # the summaries are kept
+    assert report["post_processing"]["summaries"] == {"status": "ok", "reason": None}
+    assert report["post_processing"]["comparison"] == {
+        "status": "failed", "reason": "unexpected error: RuntimeError: oops"}
+
+
 def test_post_processing_failures_are_recorded_on_the_run_result(monkeypatch):
     _refuse_comparison(monkeypatch, "boom")
     run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())
