@@ -700,3 +700,52 @@ def test_real_model_candidate_numbers_do_not_depend_on_candidate_order(lm):
         if c.solution.force_N is not None:  # the dip mount has no leverage on PIP_flex: no force
             assert c.solution.force_N == pytest.approx(o.solution.force_N, rel=1e-9)
         assert c.feasibility is o.feasibility and c.solution.reason is o.solution.reason
+
+
+def test_a_failing_restore_does_not_mask_an_unexpected_error():
+    from griplab.core.demand import compute_demand
+    from griplab.pipeline import _evaluate_candidates
+
+    class Broken(PlanarFinger):
+        restores = 0
+
+        def point_in_ground(self, body, local):
+            if body == "Iphalanx1":
+                raise RuntimeError("geometry blew up")
+            return super().point_in_ground(body, local)
+
+        def restore_state(self, state):
+            Broken.restores += 1
+            if Broken.restores > 1:  # the first restore (before the candidate) works
+                raise GripLabError(Reason.ASSEMBLY_MISMATCH, "cannot restore")
+            super().restore_state(state)
+
+    case = analytic_case_with_poses([dict(ZERO)])
+    backend = Broken()
+    pose = case.poses[0]
+    backend.set_pose(pose.values_rad)
+    demand = compute_demand(backend, case.load, case.scope, case.tolerances)
+    with pytest.raises(RuntimeError, match="geometry blew up") as e:
+        _evaluate_candidates(case, backend, pose, demand)
+    assert any("restoring" in n and "cannot restore" in n for n in e.value.__notes__)
+
+
+def test_a_failing_restore_after_a_clean_pass_is_reported_not_swallowed():
+    from griplab.core.demand import compute_demand
+    from griplab.pipeline import _evaluate_candidates
+
+    class Broken(PlanarFinger):
+        restores = 0
+
+        def restore_state(self, state):
+            Broken.restores += 1
+            if Broken.restores > 1:
+                raise GripLabError(Reason.ASSEMBLY_MISMATCH, "cannot restore")
+            super().restore_state(state)
+
+    case = analytic_case_with_poses([dict(ZERO)])
+    backend = Broken()
+    backend.set_pose(case.poses[0].values_rad)
+    demand = compute_demand(backend, case.load, case.scope, case.tolerances)
+    with pytest.raises(GripLabError, match="cannot restore"):
+        _evaluate_candidates(case, backend, case.poses[0], demand)

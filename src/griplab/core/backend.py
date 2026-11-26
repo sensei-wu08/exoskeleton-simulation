@@ -102,8 +102,10 @@ class KinematicsBackend(Protocol):
 
         `set_pose` cannot do this: it re-assembles, and on OpenSim the dependent coordinates
         then differ by about 1e-16 depending on the previous state. The pipeline restores a
-        saved state before each candidate so a candidate's numbers do not depend on which
-        candidates ran before it."""
+        saved state before each candidate, which makes endpoint positions, length and direction
+        bit-identical in any candidate order. A transmission computed from finite differences is
+        equal across orders only to about 1e-8 on OpenSim, because the assembler keeps internal
+        state that a restored Q does not reset."""
         ...
 
     def point_in_ground(self, body: str, local: Vec3) -> np.ndarray: ...

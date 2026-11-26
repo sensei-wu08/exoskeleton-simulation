@@ -1,4 +1,5 @@
 """The griplab CLI (G10.1, G10.2, G10.4): exit codes, bundles, smoke and audit."""
+import csv
 import json
 import re
 import subprocess
@@ -10,7 +11,7 @@ import pytest
 
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
-from griplab.core.states import Check, GripLabError, Outcome, Reason
+from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE = REPO / "tests" / "fixtures" / "analytic_case.json"
@@ -200,7 +201,7 @@ def test_first_case_synthetic_mount_runs_with_honest_labels(tmp_path, model_path
     assert rep["source"] == "computed"  # the load demand is computed; the mount is not
     out = capsys.readouterr().out
     first = out.splitlines()[0]
-    assert first == "OK: 1 pose(s) run [mount synthetic_fixture]"
+    assert first == "OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]"
     assert "ref pip-dorsal PIP_flex:" in out and "(push)" in out
     assert "feasible — synthetic mount, synthetic hardware" in out
     assert rep["reference_comparison"]["check"]["outcome"] == "pass"
@@ -300,6 +301,60 @@ def test_candidate_error_is_in_the_summary_and_bundle_with_exit_0(tmp_path, caps
     assert "ref planar-1: failed (unsupported_scope): use solver: coupled" in text
     (cand,) = report_of(out)["poses"][0]["candidates"]
     assert cand["error"] == "unsupported_scope" and cand["solution"] is None
+    # the head line must not read as a clean OK: the failed candidate is counted and named
+    assert text.splitlines()[0] == (
+        "OK: 1 pose(s) run, 1 output(s) unknown, 1 candidate(s) failed [synthetic_fixture]"
+    )
+    (row,) = [r for r in csv.DictReader(
+        (only_bundle(out) / "per_pose.csv").open(encoding="utf-8")) if r["candidate_id"]]
+    assert row["status"] == "failed" and row["value"] == "" and row["reason"] == "unsupported_scope"
+
+
+def test_failed_candidate_is_named_in_a_partial_head_line_too(tmp_path, capsys):
+    path = write_case(
+        tmp_path, TWO_POSES,
+        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+    )
+    assert run_analytic(path, tmp_path / "out") == 5
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "PARTIAL: 1 of 2 poses failed, 1 candidate(s) failed"
+    )
+
+
+class _ComputedFinger(PlanarFinger):
+    source = Source.COMPUTED
+
+
+def _computed_mount_run(hardware_source="synthetic_test_only"):
+    from griplab.core.case import parse_case
+    from griplab.pipeline import run_pipeline
+
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    raw["candidates"][0]["source"] = "computed"
+    raw["hardware"]["source"] = hardware_source
+    return run_pipeline(parse_case(raw), _ComputedFinger())
+
+
+def test_computed_mount_with_synthetic_hardware_is_not_headed_computed():
+    run = _computed_mount_run()
+    assert run.source.value == "computed"
+    assert run.poses[0].candidates[0].geometry.source.value == "computed"
+    rows = cli.per_pose_rows(run, "h")
+    head = cli._summary_lines(run, rows)[0]
+    assert head == "OK: 1 pose(s) run [hardware synthetic_test_only]"
+    assert "computed" not in head
+    by = {r["output"]: r for r in rows if r["candidate_id"]}
+    # the feasibility row takes the weaker of mount and hardware; geometry rows keep the mount's
+    assert by["required_force:PIP_flex"]["source"] == "synthetic_fixture"
+    assert by["actuator_length"]["source"] == "computed"
+
+
+def test_computed_mount_with_non_synthetic_hardware_may_say_computed():
+    run = _computed_mount_run(hardware_source="manufacturer datasheet")
+    rows = cli.per_pose_rows(run, "h")
+    assert cli._summary_lines(run, rows)[0] == "OK: 1 pose(s) computed"
+    assert {r["source"] for r in rows if r["candidate_id"]} == {"computed"}
 
 
 def test_unexpected_pipeline_error_exit_1_with_bundle(tmp_path, monkeypatch):
@@ -692,7 +747,7 @@ def test_computed_source_with_unknowns_has_no_source_suffix():
 def test_computed_run_with_a_synthetic_mount_never_says_computed():
     run = _summary_run("computed", with_candidates=True)
     head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
-    assert head == "OK: 1 pose(s) run [mount synthetic_fixture]"
+    assert head == "OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]"
     assert "computed" not in head
 
 

@@ -25,7 +25,7 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
-from griplab.pipeline import per_pose_rows, resolve_reference, run_pipeline
+from griplab.pipeline import hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
 from griplab.report import build_report, input_sha256, to_jsonable, write_bundle
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
@@ -227,11 +227,13 @@ def _format_value(value: float) -> str:
 def _source_label(run) -> str:
     """The bracketed source note for the head line, or "" when everything is computed.
 
-    A computed run whose candidates use a synthetic mount is not 'computed' end to end, so the
-    mount's source is named (hard rule 2).
+    A computed run whose candidates use a synthetic mount, or were judged against synthetic
+    hardware, is not 'computed' end to end, so the mount's source and the hardware's source are
+    named (hard rule 2). A run that is not computed is labelled with its own source only.
     """
     if run.source is not Source.COMPUTED:
         return f" [{run.source.value}]"
+    parts = []
     mounts = sorted(
         {
             c.geometry.source.value
@@ -240,7 +242,14 @@ def _source_label(run) -> str:
             if c.geometry is not None and c.geometry.source is not Source.COMPUTED
         }
     )
-    return f" [mount {', '.join(mounts)}]" if mounts else ""
+    if mounts:
+        parts.append(f"mount {', '.join(mounts)}")
+    hw = run.case.hardware
+    if hardware_is_synthetic(hw) and any(
+        c.solution is not None for p in run.poses for c in p.candidates
+    ):
+        parts.append(f"hardware {hw.source}")
+    return f" [{', '.join(parts)}]" if parts else ""
 
 
 def _candidate_line(pose_id: str, cr) -> str:
@@ -252,7 +261,7 @@ def _candidate_line(pose_id: str, cr) -> str:
         return f"{pose_id} {cr.candidate_id}: failed ({cr.error.value}): {cr.message}"
     sol = cr.solution
     if sol.force_N is None:
-        shown = f"unknown ({(sol.reason or Reason.LOAD_UNKNOWN).value})"
+        shown = f"unknown ({sol.reason.value})"  # a null force always carries the solver's reason
     else:
         shown = f"{_format_value(sol.force_N)} N ({sol.direction})"
     return f"{pose_id} {cr.candidate_id} {sol.coordinate}: {shown} — {cr.verdict}"
@@ -260,17 +269,28 @@ def _candidate_line(pose_id: str, cr) -> str:
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
     n, total = run.n_failed_poses, len(run.case.poses)
+    # A candidate that failed (exit code stays 0) must never leave the head reading as a clean OK.
+    cand_failed = sum(1 for p in run.poses for c in p.candidates if c.error is not None)
+    failed_note = f", {cand_failed} candidate(s) failed" if cand_failed else ""
     if run.execution is Execution.FAILED:
-        head = f"FAILED: run did not complete ({n} of {total} poses failed)"
+        head = f"FAILED: run did not complete ({n} of {total} poses failed){failed_note}"
     elif run.partial:
-        head = f"PARTIAL: {n} of {total} poses failed"
+        head = f"PARTIAL: {n} of {total} poses failed{failed_note}"
     else:
+        # Unknown outputs: unassessed or infeasible-without-a-value rows, and a failed
+        # candidate's row (its value is unknown too). A failed pose's row is counted by n above.
         unknown = sum(
-            1 for r in rows if r["value"] is None and r["status"] in ("unassessed", "infeasible")
+            1
+            for r in rows
+            if r["value"] is None
+            and (r["status"] in ("unassessed", "infeasible")
+                 or (r["status"] == "failed" and r["candidate_id"]))
         )
         label = _source_label(run)
         if unknown:
-            head = f"OK: {total} pose(s) run, {unknown} output(s) unknown{label}"
+            head = f"OK: {total} pose(s) run, {unknown} output(s) unknown{failed_note}{label}"
+        elif cand_failed:  # not reachable with rows from per_pose_rows; kept for hand-made rows
+            head = f"OK: {total} pose(s) run{failed_note}{label}"
         elif run.source is Source.COMPUTED and not label:
             head = f"OK: {total} pose(s) computed"
         else:

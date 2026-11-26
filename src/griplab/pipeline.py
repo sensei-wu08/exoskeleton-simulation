@@ -248,9 +248,28 @@ def mount_label(source: Source) -> str:
 def hardware_label(hw: Hardware | None) -> str:
     if hw is None:
         return "no hardware profile"
-    if hw.source == "synthetic_test_only":
+    if hardware_is_synthetic(hw):
         return "synthetic hardware"
     return f"hardware source {hw.source}"
+
+
+def hardware_is_synthetic(hw: Hardware | None) -> bool:
+    """True for a placeholder hardware profile: its source is ``synthetic_test_only`` (or any
+    other ``synthetic...`` value). Its ratings are invented, so a result judged against them
+    is not a computed result however the mount and the load were obtained. A profile with any
+    other source string is not flagged; there is no list of trusted sources yet."""
+    return hw is not None and hw.source.startswith("synthetic")
+
+
+def feasibility_source(mount: Source, hw: Hardware | None) -> Source:
+    """The source to print next to a feasibility: the weaker of the mount and the hardware.
+
+    Weakest first: ``synthetic_fixture`` (a synthetic mount or synthetic hardware), then the
+    mount's own source. With synthetic hardware the answer is ``synthetic_fixture`` even for a
+    computed mount, so a feasibility judged against placeholder ratings is never labelled
+    ``computed``. (The CSV rows that carry it are the required-force rows, whose status is the
+    feasibility; geometry rows keep the mount's own source.)"""
+    return Source.SYNTHETIC_FIXTURE if hardware_is_synthetic(hw) else mount
 
 
 def candidate_reasons(cr: CandidateResult) -> tuple[Reason, ...]:
@@ -293,8 +312,16 @@ def _evaluate_candidates(
     re-assembles; on OpenSim the dependent coordinates then drift by about 1e-16 and a plain
     ``set_pose`` of the same pose does not undo that (it assembles from where the last
     candidate left them). So the exact state is saved once and put back before each candidate,
-    and again after the last, so neither the candidate order nor the presence of candidates
-    changes any number: a candidate's result is bit-identical in any order.
+    and again after the last.
+
+    What this guarantees: a candidate's endpoint positions, length and direction are
+    bit-identical in any candidate order, and the presence of candidates does not change the
+    next pose's starting state. What it does not: the transmission is equal across orders only
+    to about 1e-8 m/rad on OpenSim, because its assembler keeps internal state that shifts the
+    finite differences (observed ~2e-9 on the coupled wrist coordinates).
+
+    A failing final restore never masks an error already propagating: it is attached to that
+    error with ``add_note``. Without one, the restore failure itself is raised.
     """
     if not case.candidates:
         return []
@@ -304,8 +331,13 @@ def _evaluate_candidates(
         for cand in case.candidates:
             backend.restore_state(saved)
             results.append(_evaluate_candidate(case, backend, pose, demand, cand))
-    finally:
-        backend.restore_state(saved)
+    except BaseException as original:
+        try:
+            backend.restore_state(saved)
+        except Exception as restore_err:
+            original.add_note(f"additionally, restoring the saved state failed: {restore_err}")
+        raise
+    backend.restore_state(saved)
     return results
 
 
@@ -338,14 +370,17 @@ def _evaluate_candidate(
         mount = geometry.source
 
         tau = demand.assistance_Nm[demand.target_coordinates.index(target)]
-        demand_reason = demand.reason or Reason.LOAD_UNKNOWN
+        if tau is None and demand.reason is None:
+            raise AssertionError("an unknown assistance target must carry the demand's reason")
         R = geometry.transmission_m_per_rad[geometry.coordinate_order.index(target)]
         sol = solve_single_joint(
             tau, R, cand.allowed_direction, case.tolerances, target, scope.supports,
-            unknown_reason=demand_reason,
+            unknown_reason=demand.reason,  # read only when tau is None, and then it is set
         )
         cr.solution = sol
-        upstream = sol.reason or demand_reason  # the real cause of anything unknown below
+        # The real cause of anything unknown below. It is read only when something is unknown,
+        # and then the solver's reason (zero leverage, unknown demand) or the demand's is set.
+        upstream = sol.reason or demand.reason
         checks = [
             check_direction(sol),
             check_force_limit(sol.force_N, hw, unknown_reason=upstream),
@@ -374,42 +409,61 @@ def _log_candidate_errors(run: RunResult) -> None:
         run.logs.append(f"{n} candidate evaluation(s) failed (see each candidate's error)")
 
 
+def _row(
+    case_id: str, input_hash: str, candidate_id: str, pose_id: str, output: str, value,
+    unit: str, status: str, reason: str, source: Source,
+) -> dict:
+    """The one place a ``per_pose.csv`` row is built (column order is ``PER_POSE_COLUMNS``)."""
+    return {
+        "case_id": case_id,
+        "candidate_id": candidate_id,
+        "pose_id": pose_id,
+        "output": output,
+        "value": value,
+        "unit": unit,
+        "status": status,
+        "reason": reason,
+        "source": source.value,
+        "input_sha256": input_hash,
+    }
+
+
 def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[dict]:
-    """Rows for one pose's candidates. ``source`` is the mount's label, never the run's: a
-    computed load with a synthetic mount is a synthetic_fixture result. The force row's status
-    is the candidate's feasibility, its reason the reasons behind it."""
+    """Rows for one pose's candidates.
+
+    ``source`` is never the run's: a computed load with a synthetic mount is a synthetic_fixture
+    result. Geometry rows (length, transmission) and the residual row carry the mount's source.
+    The required-force row's status is the candidate's feasibility, which was judged against the
+    hardware ratings, so its source is ``feasibility_source``: the weaker of mount and hardware
+    (synthetic hardware gives synthetic_fixture even for a computed mount). Its reason is the
+    reasons behind the feasibility.
+    """
     declared = {c.id: c for c in run.case.candidates}
+    hw = run.case.hardware
     rows: list[dict] = []
     for cr in pose.candidates:
+        mount = cr.geometry.source if cr.geometry is not None else declared[cr.candidate_id].source
 
-        def row(output, value, unit, status, reason, cr=cr):
-            source = cr.geometry.source if cr.geometry is not None else declared[cr.candidate_id].source
-            return {
-                "case_id": run.case.case_id,
-                "candidate_id": cr.candidate_id,
-                "pose_id": pose.pose_id,
-                "output": output,
-                "value": value,
-                "unit": unit,
-                "status": status,
-                "reason": reason,
-                "source": source.value,
-                "input_sha256": input_hash,
-            }
+        def row(output, value, unit, status, reason, source=mount, cr=cr):
+            return _row(run.case.case_id, input_hash, cr.candidate_id, pose.pose_id, output,
+                        value, unit, status, reason, source)
 
         if cr.error is not None:
             rows.append(row("candidate", None, "", STATUS_FAILED, cr.error.value))
             continue
         sol, geo = cr.solution, cr.geometry
         target = sol.coordinate
-        reasons = ", ".join(r.value for r in cr.reasons)
-        if sol.force_N is None and not reasons and sol.reason is not None:
-            reasons = sol.reason.value
-        rows.append(row(f"required_force:{target}", sol.force_N, "N", cr.feasibility.value, reasons))
+        # A null force always has reasons (an unknown demand or zero leverage), so the
+        # status/reason rule for unknowns holds without a fallback here.
+        rows.append(
+            row(f"required_force:{target}", sol.force_N, "N", cr.feasibility.value,
+                ", ".join(r.value for r in cr.reasons), feasibility_source(mount, hw))
+        )
+        # A null residual means an unknown demand, and then the solver carries its reason.
         rows.append(
             row(f"residual_torque:{target}", sol.residual_Nm, TORQUE_UNIT,
                 STATUS_OK if sol.residual_Nm is not None else STATUS_UNASSESSED,
-                "" if sol.residual_Nm is not None else (sol.reason or Reason.LOAD_UNKNOWN).value)
+                "" if sol.residual_Nm is not None else sol.reason.value)
         )
         rows.append(row("actuator_length", geo.length_m, "m", STATUS_OK, ""))
         for coord, r in zip(geo.coordinate_order, geo.transmission_m_per_rad, strict=True):
@@ -424,29 +478,17 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
     """One row per output for ``per_pose.csv``: ``write_bundle`` writes them as given.
 
     Load rows have ``candidate_id`` empty; each candidate adds rows with its id (required force,
-    residual torque, actuator length, transmission), labelled with the mount's source. A failed pose gets a single ``pose`` row with a
-    null value, status ``failed`` and its reason. An unknown value is null with status
+    residual torque, actuator length, transmission), labelled with the mount's source (the
+    required-force row with the weaker of mount and hardware, see ``_candidate_rows``). A failed
+    pose gets a single ``pose`` row with a null value, status ``failed`` and its reason. An unknown value is null with status
     ``unassessed`` and a reason (never 0). A pose with a reference check also gets one
     ``reference_regression`` row (max abs difference) so a mismatch is visible in the CSV. The
     difference is computed by this run, so the row carries the run's source; the report's
     ``reference_comparison`` block keeps ``source: "reference"`` for the reference record.
     """
-    case_id = run.case.case_id
-    source = run.source.value
-
     def row(pose_id, output, value, unit, status, reason):
-        return {
-            "case_id": case_id,
-            "candidate_id": "",
-            "pose_id": pose_id,
-            "output": output,
-            "value": value,
-            "unit": unit,
-            "status": status,
-            "reason": reason,
-            "source": source,
-            "input_sha256": input_hash,
-        }
+        return _row(run.case.case_id, input_hash, "", pose_id, output, value, unit, status,
+                    reason, run.source)
 
     rows: list[dict] = []
     for pose in run.poses:
