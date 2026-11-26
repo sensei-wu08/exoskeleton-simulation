@@ -1,5 +1,12 @@
 # griplab progress
 
+## 2026-11-26 - no-feasible-candidate head line (branch `fix/no-feasible-candidate-head`, one PR)
+- A run with candidates where none is feasible still exits 0, but the head line is `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, k infeasible, j unassessed [source]`, not `OK:`. Single pose: each `CandidateResult.feasibility`. Several poses: each summary's feasibility. `not_applicable` counts as neither feasible nor infeasible but is never feasible (the head adds `, m not applicable`); only a case with no candidates keeps `OK:`. The head and `feasible_candidates` come from the same function. A non-zero unknown-output count is appended (`, n output(s) unknown`).
+- Head order is now: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, post-processing errors, no feasible candidate, OK. No extra line is printed under a higher head.
+- `report.json` has `feasible_candidates` (ids, possibly `[]`; `null` plus `feasible_candidates_reason` only when a multi-pose run's summaries were not made).
+- Coupled runs (merged from main after S7, no rebase): the set is feasible only if its coupled result is feasible at every pose. Then `OK:` stays and `feasible_candidates` lists every actuator. Otherwise the head is `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, coupled set infeasible at k pose(s), unassessed at j [source]` and the list is `[]`. A coupled sweep is always unassessed (`motion_wide`), so it always gets this head.
+- Changed existing test: `tests/test_cli.py::test_run_without_a_load_does_not_say_computed`.
+
 ## 2026-11-26 - S7 (Task 19) done: coupled multi-joint solver; M3 done (branch `worktree-s7-coupled`, one PR)
 - Task 19 adds `scope.solver: "coupled"`. The candidates of a pose are one set of actuators acting on several target joints at once (`core/multijoint.py`). It solves `R f = tau`, where `R` is the leverage matrix (rows are target joints, columns are actuators):
   - **Exact:** the answer with the smallest total force (an L1 linear program, HiGHS). The status is `exact`.

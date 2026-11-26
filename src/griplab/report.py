@@ -20,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from griplab.core.states import GripLabError, Outcome, Reason, Source
+from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import pose_set_record, series_rows  # noqa: F401 (series_rows re-exported)
 from griplab.reference import ReferenceRecord
 from griplab.results import RunResult
@@ -132,6 +132,52 @@ def post_processing_record(run: RunResult) -> dict:
     return record
 
 
+def coupled_pose_feasibilities(run: RunResult) -> list[Feasibility]:
+    """The coupled set's feasibility at each pose that has a coupled result, in run order."""
+    return [p.coupled.feasibility for p in run.poses if p.coupled is not None]
+
+
+def candidate_feasibility(run: RunResult) -> tuple[dict[str, Feasibility] | None, str | None]:
+    """The feasibility that decides each candidate, by candidate id in case order, and why unknown.
+
+    A coupled run solves its candidates as one set: the set is feasible only if its coupled
+    result is feasible at every pose (so across the whole motion), and then every actuator is
+    listed; otherwise no actuator is (the set is ``infeasible`` if any pose is, else
+    ``unassessed``). A single-pose run uses the candidate's own result
+    (``CandidateResult.feasibility``). A multi-pose run uses its summary (``run.summaries``), so
+    only a candidate that is feasible across the motion counts. A candidate with no result (its pose failed) is ``unassessed``.
+    Returns ``(None, reason)`` when a multi-pose run's summaries were not made: the answer is
+    unknown, not "none feasible". A run without candidates returns ``({}, None)``.
+    """
+    ids = [c.id for c in run.case.candidates]
+    if not ids:
+        return {}, None
+    if run.case.scope.solver == "coupled":
+        poses = coupled_pose_feasibilities(run)
+        if len(poses) == len(run.case.poses) and all(f is Feasibility.FEASIBLE for f in poses):
+            whole = Feasibility.FEASIBLE
+        elif Feasibility.INFEASIBLE in poses:
+            whole = Feasibility.INFEASIBLE
+        else:
+            whole = Feasibility.UNASSESSED
+        return {i: whole for i in ids}, None
+    if len(run.case.poses) == 1:
+        own = {cr.candidate_id: cr.feasibility for p in run.poses for cr in p.candidates}
+        return {i: own.get(i, Feasibility.UNASSESSED) for i in ids}, None
+    if "summaries" in run.post_processing:
+        return None, f"summaries not made: {run.post_processing['summaries'] or 'unknown failure'}"
+    by_summary = {s.candidate_id: s.feasibility for s in run.summaries}
+    return {i: by_summary.get(i, Feasibility.UNASSESSED) for i in ids}, None
+
+
+def feasible_candidates(run: RunResult) -> tuple[list[str] | None, str | None]:
+    """The ids of the candidates found feasible (possibly empty), or ``(None, reason)`` if unknown."""
+    by_id, reason = candidate_feasibility(run)
+    if by_id is None:
+        return None, reason
+    return [i for i, f in by_id.items() if f is Feasibility.FEASIBLE], None
+
+
 def build_report(
     run: RunResult,
     *,
@@ -161,6 +207,7 @@ def build_report(
     ref_check = next((c for c in checks if c.outcome is not Outcome.PASS), None)
     if ref_check is None and checks:
         ref_check = checks[0]
+    feasible, feasible_reason = feasible_candidates(run)
     report = {
         "schema": REPORT_SCHEMA,
         "run_id": run_id,
@@ -190,6 +237,12 @@ def build_report(
         "summaries": run.summaries,
         "comparison": run.comparison,
         "post_processing": post_processing_record(run),
+        # Candidates feasible (single pose: their own result; several poses: their summary;
+        # coupled: every actuator when the set is feasible at every pose, else none).
+        # ``null`` with a reason only when the summaries were not made. The CLI head line is
+        # decided from the same function, so ``OK:`` never sits over an empty list.
+        "feasible_candidates": feasible,
+        "feasible_candidates_reason": feasible_reason,
         "coupled_warnings": run.coupled_warnings,
         "reference_comparison": None
         if ref_check is None

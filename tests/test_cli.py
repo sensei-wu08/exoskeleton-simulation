@@ -714,8 +714,9 @@ def test_wrong_reference_model_hash_exit_2_before_any_pose(tmp_path, capsys):
 def test_run_without_a_load_does_not_say_computed(tmp_path, capsys):
     assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
     first = capsys.readouterr().out.splitlines()[0]
-    # 4 load outputs plus the candidate's required force and residual torque
-    assert first == "OK: 1 pose(s) run, 6 output(s) unknown [synthetic_fixture]"
+    # no load: the candidate's force is unknown, so it is unassessed and nothing is feasible;
+    # 4 load outputs plus the candidate's required force and residual torque are unknown
+    assert first == "COMPLETED, NO FEASIBLE CANDIDATE: 1 pose(s) run, 0 infeasible, 1 unassessed, 6 output(s) unknown [synthetic_fixture]"
     assert "computed" not in first
 
 

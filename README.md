@@ -276,7 +276,7 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 
 | File | Contents |
 |---|---|
-| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`, except that `not_applicable` may carry the reason it does not apply: a coupled run says "coupled solver: candidates are solved together, not compared", and a case with no candidates has nothing to summarise, reason `null`), logs. |
+| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`, except that `not_applicable` may carry the reason it does not apply: a coupled run says "coupled solver: candidates are solved together, not compared", and a case with no candidates has nothing to summarise, reason `null`), `feasible_candidates` (the ids of the candidates found feasible, possibly an empty list: a single-pose run uses each candidate's own result, a multi-pose run its summary, a coupled run lists every actuator only when the set is feasible at every pose; `null` with `feasible_candidates_reason` only when the summaries were not made), logs. |
 | `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. A coupled run adds `coupled_force` (per actuator), `coupled_residual_torque:<joint>`, `coupled_support_torque:<coordinate>` and `coupled_unassigned_demand:<joint>` rows (see "Coupled runs"). |
 | `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, then one `<coord>_<unit>` column for each coordinate the pose range varies (for example `PIP_flex_deg`: the requested value, in the base pose's unit, on every row including failed poses), then `force_N`, `length_m`, `residual_Nm`, `status`, `source`. A case without a pose range has no coordinate columns. An explicit pose that lacks a varied coordinate gets an empty cell there and a `status` reason (`missing_field` unless the row already has one). An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length, residual and coordinate values are all known (it says nothing about feasibility). A coupled run has one row per actuator and pose with the coupled force and length, an empty `residual_Nm` (residuals belong to joints: see `per_pose.csv`) and a status of `per_joint_residuals_see_per_pose_csv`, `approximate_bounded_fit_not_required_force`, `coupled_set_not_solved` or the reason a number is unknown; it is never `ok`. |
 | `COMPLETE.json` | Written last, and only when the run completed. |
@@ -307,9 +307,27 @@ Summaries or the candidate comparison that could not be made do not change the e
 (or `comparison not made`, or both; no summaries also means no comparison), never `OK:`.
 `report.json` records it under `post_processing`, and the log keeps its `note:` line.
 
+A run with candidates where none is feasible also exits 0 (infeasible is a valid answer), but
+its first line reads
+`COMPLETED, NO FEASIBLE CANDIDATE: 20 pose(s) run, 1 infeasible, 0 unassessed [synthetic_fixture]`,
+never `OK:`. A single-pose run judges each candidate's own result; a sweep judges each candidate's
+summary, so only a candidate that is feasible across the whole motion counts. A coupled run
+(`solver: "coupled"`) judges the set as one: it is feasible only if its coupled result is feasible
+at every pose, and then `OK:` stays and `feasible_candidates` lists every actuator. Otherwise the
+line reads `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, coupled set infeasible at k pose(s),
+unassessed at j [source]` and the list is empty. A coupled sweep is always unassessed (the
+`motion_wide` check), so it always gets that head. A `not_applicable`
+candidate counts as neither feasible nor infeasible, and is never feasible (the head then adds
+`, m not applicable`). A non-zero count of unknown outputs follows the counts (`, 6 output(s)
+unknown`). The case with no candidates (a load-only run) keeps `OK:`. `OK:` therefore means at
+least one candidate is feasible, or there were none; the head and `feasible_candidates` come from
+the same function, so they cannot disagree. `report.json` lists the feasible ones under
+`feasible_candidates`.
+
 The first line is chosen in this order: `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate
-errors, post-processing errors, `OK`. When a higher one takes the first line, a post-processing
-failure still prints on its own `POST-PROCESSING ERRORS: …` line right after it.
+errors, post-processing errors, no feasible candidate, `OK`. When a higher one takes the first
+line, a post-processing failure still prints on its own `POST-PROCESSING ERRORS: …` line right
+after it. The comparison line already shows that no candidate was ranked.
 
 ## Tests
 
