@@ -26,6 +26,11 @@ class CandidateResult:
     # carries the sources: "feasible — synthetic mount, synthetic hardware".
     reasons: tuple[Reason, ...] = ()
     verdict: str | None = None
+    # The candidate's own source label: ``feasibility_source(mount, hardware)`` (the weaker of
+    # the mount and the hardware, the same rule as the CSV required-force row); an errored
+    # candidate carries its declared mount source. The report's top-level ``source`` is the
+    # demand/backend source and says nothing about a candidate.
+    source: Source | None = None
 
 
 @dataclass

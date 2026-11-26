@@ -255,10 +255,10 @@ def hardware_label(hw: Hardware | None) -> str:
 
 def hardware_is_synthetic(hw: Hardware | None) -> bool:
     """True for a placeholder hardware profile: its source is ``synthetic_test_only`` (or any
-    other ``synthetic...`` value). Its ratings are invented, so a result judged against them
+    other ``synthetic...`` value, in any letter case). Its ratings are invented, so a result judged against them
     is not a computed result however the mount and the load were obtained. A profile with any
     other source string is not flagged; there is no list of trusted sources yet."""
-    return hw is not None and hw.source.startswith("synthetic")
+    return hw is not None and hw.source.lower().startswith("synthetic")
 
 
 def feasibility_source(mount: Source, hw: Hardware | None) -> Source:
@@ -399,6 +399,7 @@ def _evaluate_candidate(
         _candidate_error(cr, exc.reason, message)
         cr.feasibility = Feasibility.UNASSESSED
     cr.reasons = candidate_reasons(cr)
+    cr.source = mount if cr.error is not None else feasibility_source(mount, hw)
     cr.verdict = candidate_verdict(cr.feasibility, cr.reasons, mount, hw)
     return cr
 
@@ -459,11 +460,15 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
             row(f"required_force:{target}", sol.force_N, "N", cr.feasibility.value,
                 ", ".join(r.value for r in cr.reasons), feasibility_source(mount, hw))
         )
-        # A null residual means an unknown demand, and then the solver carries its reason.
+        # The status follows the residual check: pass is ``ok``, fail and unassessed keep the
+        # check's own words (as the reference_regression row does), and a failed check carries
+        # its reason. A null residual means an unknown demand; the check's reason is then the
+        # solver's (or the demand's).
+        residual = next(c for c in cr.checks if c.name == f"residual:{target}")
         rows.append(
             row(f"residual_torque:{target}", sol.residual_Nm, TORQUE_UNIT,
-                STATUS_OK if sol.residual_Nm is not None else STATUS_UNASSESSED,
-                "" if sol.residual_Nm is not None else sol.reason.value)
+                STATUS_OK if residual.outcome is Outcome.PASS else residual.outcome.value,
+                residual.reason.value if residual.reason is not None else "")
         )
         rows.append(row("actuator_length", geo.length_m, "m", STATUS_OK, ""))
         for coord, r in zip(geo.coordinate_order, geo.transmission_m_per_rad, strict=True):

@@ -267,6 +267,10 @@ def _candidate_line(pose_id: str, cr) -> str:
     return f"{pose_id} {cr.candidate_id} {sol.coordinate}: {shown} — {cr.verdict}"
 
 
+_HEAD_OK = "OK:"
+_HEAD_CANDIDATE_ERRORS = "COMPLETED WITH CANDIDATE ERRORS:"
+
+
 def _summary_lines(run, rows: list[dict]) -> list[str]:
     n, total = run.n_failed_poses, len(run.case.poses)
     # A candidate that failed (exit code stays 0) must never leave the head reading as a clean OK.
@@ -287,17 +291,22 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
                  or (r["status"] == "failed" and r["candidate_id"]))
         )
         label = _source_label(run)
+        # A completed run with failed candidates is never headed "OK:" (exit code stays 0).
+        ok = _HEAD_CANDIDATE_ERRORS if cand_failed else _HEAD_OK
         if unknown:
-            head = f"OK: {total} pose(s) run, {unknown} output(s) unknown{failed_note}{label}"
+            head = f"{ok} {total} pose(s) run, {unknown} output(s) unknown{failed_note}{label}"
         elif cand_failed:  # not reachable with rows from per_pose_rows; kept for hand-made rows
-            head = f"OK: {total} pose(s) run{failed_note}{label}"
+            head = f"{ok} {total} pose(s) run{failed_note}{label}"
         elif run.source is Source.COMPUTED and not label:
-            head = f"OK: {total} pose(s) computed"
+            head = f"{ok} {total} pose(s) computed"
         else:
-            head = f"OK: {total} pose(s) run{label}"
+            head = f"{ok} {total} pose(s) run{label}"
     mismatched = _mismatched_checks(run)
-    if mismatched and head.startswith("OK:"):
-        head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len("OK:"):]
+    # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, OK.
+    for completed_head in (_HEAD_OK, _HEAD_CANDIDATE_ERRORS):
+        if mismatched and head.startswith(completed_head):
+            head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len(completed_head):]
+            break
     lines = [head]
     if mismatched:
         tolerance = next((c.threshold for c in mismatched if c.threshold is not None), None)
@@ -336,6 +345,7 @@ def _check_output_target(out_root: Path, run_id: str) -> None:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    _refuse_reference_dir(Path(args.out), "out")  # before anything is read or written
     out_root = Path(args.out).resolve()
     if os.path.lexists(out_root) and not out_root.is_dir():
         raise GripLabError(Reason.INVALID_INPUT, f"--out is not a directory: {out_root}", "out")

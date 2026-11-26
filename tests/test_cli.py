@@ -302,8 +302,10 @@ def test_candidate_error_is_in_the_summary_and_bundle_with_exit_0(tmp_path, caps
     (cand,) = report_of(out)["poses"][0]["candidates"]
     assert cand["error"] == "unsupported_scope" and cand["solution"] is None
     # the head line must not read as a clean OK: the failed candidate is counted and named
+    assert not text.splitlines()[0].startswith("OK:")
     assert text.splitlines()[0] == (
-        "OK: 1 pose(s) run, 1 output(s) unknown, 1 candidate(s) failed [synthetic_fixture]"
+        "COMPLETED WITH CANDIDATE ERRORS: 1 pose(s) run, 1 output(s) unknown,"
+        " 1 candidate(s) failed [synthetic_fixture]"
     )
     (row,) = [r for r in csv.DictReader(
         (only_bundle(out) / "per_pose.csv").open(encoding="utf-8")) if r["candidate_id"]]
@@ -876,3 +878,48 @@ def test_declared_reference_hash_is_recorded_normalised(tmp_path, model_path):
     case.write_text(json.dumps(raw), encoding="utf-8")
     assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
     assert report_of(tmp_path / "o")["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA
+
+
+# ------------------------------------------------------------------ CP3 fix round
+
+
+def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, capsys):
+    ref_dir = Path(cli._reference.DEFAULT_REFERENCE_PATH).parent.parent
+    before = sorted(p.name for p in ref_dir.iterdir())
+    target = ref_dir / "first-case" / "cp3-refusal-probe"
+    code = cli.main(["run", str(write_case(tmp_path)), "--out", str(target), "--backend", "analytic"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "out" in err
+    assert not target.exists() and not (ref_dir / "first-case" / "cp3-refusal-probe").exists()
+    assert sorted(p.name for p in ref_dir.iterdir()) == before
+    # the reference directory itself is refused too
+    assert cli.main(["run", str(write_case(tmp_path)), "--out", str(ref_dir),
+                     "--backend", "analytic"]) == 2
+
+
+def test_a_completed_run_with_a_candidate_error_is_not_headed_ok(tmp_path, capsys):
+    path = write_case(
+        tmp_path,
+        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+    )
+    assert run_analytic(path, tmp_path / "out") == 0  # exit code stays 0 (decision)
+    head = capsys.readouterr().out.splitlines()[0]
+    assert head.startswith("COMPLETED WITH CANDIDATE ERRORS: 1 pose(s) run")
+    assert "1 candidate(s) failed" in head and not head.startswith("OK:")
+
+
+def test_reference_mismatch_head_outranks_candidate_errors(tmp_path, monkeypatch, capsys):
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    path = write_case(
+        tmp_path,
+        **{"model.reference_sha256": ORIGINAL_MODEL_SHA,
+           "scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+    )
+    assert run_analytic(path, tmp_path / "out") == 6
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("REFERENCE MISMATCH:")
+    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
+    assert "1 candidate(s) failed" in lines[1]

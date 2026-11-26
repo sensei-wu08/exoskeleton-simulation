@@ -123,6 +123,11 @@ def build_report(
     ``reference`` is the preserved reference record. It is required when any pose carries a
     ``reference_check`` (ValueError otherwise: no silent null record). With several checks,
     the first one that did not pass is reported, else the first, so a failure is never hidden.
+
+    Schema note: the top-level ``source`` is the demand (backend) source: where the holding
+    torques came from. It says nothing about a candidate. Each candidate carries its own
+    ``source``, the weaker of its mount and the hardware profile (``feasibility_source``), or
+    its declared mount source when it errored.
     """
     case = run.case
     load = case.load

@@ -1,5 +1,26 @@
 # griplab progress
 
+## 2026-11-26 - S5 (Tasks 15-16) done; CP3 passed; review minors fixed
+- Tasks done in S5:
+  - 15: the end-to-end mounting run. The pipeline now evaluates every candidate at every pose (geometry, single-joint force, limit checks, feasibility), isolates a failed candidate from the others, and writes candidate rows to `per_pose.csv` and candidates (with a verdict that names the mount and hardware sources) to `report.json`.
+  - 16: the OpenSim cross-check and the preview export. On the real model the placeholder `pip-dorsal` mount needs +14.909 N (a push) at the first-case pose, labelled `synthetic_fixture` (placeholder mount, placeholder hardware). OpenSim's own path-actuator component agrees to about 1e-11 N, with `P2P_PUSH_SIGN = +1`. The preview export of the mount is covered by tests, including rollback edge cases.
+- CP3 (fresh reviewer): passed. The Minors below are fixed in the commit `fix: CP3 review minors`:
+  - The `residual_torque:<coord>` CSV row no longer says `ok` when the residual check failed. Its status follows the check (`ok` for pass, `fail`, `unassessed`) and a failed check gives its reason.
+  - Each candidate in `report.json` has its own `source` (the weaker of its mount and the hardware, the same rule as the required-force row; an errored candidate has its declared mount source). The report's top-level `source` is the demand source, and the report docstring says so.
+  - `run --out` is refused under `reference/` (exit 2, before anything is written), like `smoke` and `audit`.
+  - A completed run with failed candidates is headed `COMPLETED WITH CANDIDATE ERRORS: n pose(s) run, ..., k candidate(s) failed [source]`, not `OK:`. The exit code stays 0. Head order: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, OK.
+  - `hardware_is_synthetic` ignores letter case.
+  - `docs/reproducibility-notes.md` records that a result can depend at about 1e-9 relative on the previously evaluated pose.
+- Decisions made in S5 (change if you disagree):
+  - A direction the actuator cannot supply gives residual = the whole demand (tau), the force stays at its full value and the candidate is `infeasible`.
+  - All candidates at a pose start from the same saved state (`save_state`/`restore_state`), so candidate order does not change a result.
+  - A failed candidate does not change the exit code (0). It is shown in the head line (`COMPLETED WITH CANDIDATE ERRORS`), the summary lines and the report.
+  - Hardware is synthetic when its source starts with `synthetic`, in any letter case.
+  - The required-force row's source is the weaker of the mount and the hardware (synthetic hardware gives `synthetic_fixture` even for a computed mount).
+- Tests: 937 passed, 0 skipped, 0 failed (`--require-opensim`, model set).
+- Last commit: see `git log --oneline -1`. No tag was made in this fix round; `cp-3` is not placed yet.
+- Next: S6 = Tasks 17-18 (pose sweep and candidate comparison), then CP4. Compare sweep results with tolerances, never exact equality.
+
 ## 2026-11-25 - S4 (Tasks 12-14) done: actuator geometry, force solver, limit checks
 - Tasks done in S4 (pure maths in `core/`; nothing is wired into the pipeline yet; Task 15 does that):
   - 12: `core/actuator.py`, actuator geometry. Given the two attachment points A and B, it computes:

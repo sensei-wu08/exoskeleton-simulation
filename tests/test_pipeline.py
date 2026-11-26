@@ -749,3 +749,62 @@ def test_a_failing_restore_after_a_clean_pass_is_reported_not_swallowed():
     demand = compute_demand(backend, case.load, case.scope, case.tolerances)
     with pytest.raises(GripLabError, match="cannot restore"):
         _evaluate_candidates(case, backend, case.poses[0], demand)
+
+
+# ------------------------------------------------------------------ CP3 fix round
+
+
+def test_residual_row_status_follows_the_residual_check():
+    raw = raw_case()
+    raw["candidates"][0]["allowed_direction"] = "push"  # the analytic case needs a pull
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    by = {r["output"]: r for r in rows_for(run) if r["candidate_id"]}
+    row = by["residual_torque:PIP_flex"]
+    assert row["value"] == pytest.approx(0.035)
+    assert row["status"] == "fail" and row["reason"] == "residual_exceeds_tolerance"
+    # the passing and unknown cases keep their statuses
+    ok = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    row = {r["output"]: r for r in rows_for(ok) if r["candidate_id"]}["residual_torque:PIP_flex"]
+    assert row["status"] == "ok" and row["reason"] == ""
+    unk = run_pipeline(analytic_case_with_poses([dict(ZERO)], load=None), PlanarFinger())
+    row = {r["output"]: r for r in rows_for(unk) if r["candidate_id"]}["residual_torque:PIP_flex"]
+    assert row["status"] == "unassessed" and row["reason"] == "load_unknown"
+
+
+def test_candidate_source_in_the_report_is_the_feasibility_source():
+    from griplab.report import to_jsonable
+
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _ComputedFinger())
+    cand = to_jsonable(run.poses[0])["candidates"][0]
+    assert cand["source"] == "synthetic_fixture"  # synthetic mount and synthetic hardware
+
+    raw = raw_case()
+    raw["candidates"][0]["source"] = "computed"
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    # the analytic backend keeps the mount synthetic whatever is declared
+    assert _cand(run).source is Source.SYNTHETIC_FIXTURE
+
+
+def test_errored_candidate_source_is_the_declared_mount_source():
+    run = run_pipeline(_two_target_case(), PlanarFinger())
+    cr = _cand(run)
+    assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
+    raw = raw_case()
+    raw["candidates"][0]["source"] = "computed"
+    raw["hardware"]["source"] = "synthetic_test_only"
+    raw["scope"]["solver"] = "coupled"
+    cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
+    assert cr.error is not None and cr.source is Source.COMPUTED  # the declared mount, not hardware
+
+
+def test_hardware_is_synthetic_ignores_case():
+    from griplab.pipeline import hardware_is_synthetic
+
+    raw = raw_case()
+    hw = parse_case(raw).hardware
+    for source, expected in (("Synthetic placeholder", True), ("SYNTHETIC_TEST_ONLY", True),
+                             ("synthetic_test_only", True), ("vendor datasheet", False)):
+        assert hardware_is_synthetic(
+            parse_case({**raw, "hardware": {**raw["hardware"], "source": source}}).hardware
+        ) is expected
+    assert hardware_is_synthetic(None) is False and hw is not None
