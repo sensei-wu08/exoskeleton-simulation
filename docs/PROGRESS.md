@@ -19,7 +19,7 @@
   - the stroke wording (a range, not a maximum);
   - threshold counts are marked as per pose, with the motion-wide verdict next to them;
   - the script's `--out` help says it overwrites;
-  - four OpenSim-only and analytic-trigonometry test tolerances are tight again.
+  - test tolerances are tight again in two OpenSim-only checks (1e-15 and 1e-12, `tests/osim/test_component.py`) and five analytic trigonometry checks (1e-12, `tests/core/test_analytic.py`).
   The reviewer re-checked `reproduce.md` end to end, every traceability citation, and the Task 19 rules, and found them correct.
 - Rulings made in S8 (change any you disagree with):
   - A: a derivative step s runs as `steps_rad = (2s, s)`, since the second step is the one used; s = 5e-6 is the default pair.
