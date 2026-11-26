@@ -14,7 +14,7 @@ from griplab.core.states import (
     Check, Feasibility, GripLabError, Outcome, Reason, Source,
 )
 from griplab.core.sweep import (
-    SAMPLING_NOTE, CandidateSummary, expand_pose_range, series_rows, summarise_candidate,
+    MAX_EXPANDED_POSES, SAMPLING_NOTE, CandidateSummary, expand_pose_range, series_rows, summarise_candidate,
 )
 from griplab.pipeline import resolve_reference, run_pipeline
 from griplab.report import build_report, write_bundle
@@ -192,6 +192,12 @@ def test_a_non_dict_pose_range_is_rejected():
 # ------------------------------------------------------------------ parse_case integration
 
 
+def vary_a_coordinate_the_base_lacks(raw: dict) -> None:
+    """Drop DIP_flex from the base pose, then ask the range to vary it."""
+    del raw["poses"][0]["values"]["DIP_flex"]
+    raw["pose_range"]["vary"]["DIP_flex"] = {"start": 0, "stop": 1, "step": 1, "unit": "deg"}
+
+
 def test_parse_case_appends_expanded_poses_after_explicit_ones_and_keeps_raw():
     raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}})
     before = copy.deepcopy(raw)
@@ -200,6 +206,31 @@ def test_parse_case_appends_expanded_poses_after_explicit_ones_and_keeps_raw():
     assert case.pose_range == before["pose_range"]  # the raw range stays in the snapshot
     assert case.raw == before and len(case.raw["poses"]) == 1
     assert raw == before
+
+
+def test_failed_poses_never_claim_more_than_the_backend_had():
+    # A candidate declared "computed" on the analytic backend whose poses all fail: the
+    # placeholders carry the weaker of the declared mount and the run's source.
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw["candidates"][0]["source"] = "computed"
+    for pose in raw["poses"]:
+        del pose["values"]["DIP_flex"]  # every pose then fails with missing_field
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    assert run.source is Source.SYNTHETIC_FIXTURE
+    assert all(p.error is Reason.MISSING_FIELD for p in run.poses)
+    (s,) = run.summaries
+    assert s.n_failed == s.n_poses == 3
+    assert s.source is Source.SYNTHETIC_FIXTURE
+    rows = series_rows(run)
+    assert len(rows) == 3 and all(r["source"] == "synthetic_fixture" for r in rows)
+
+
+def test_grid_cap_counts_values_after_the_floor():
+    at_cap = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": MAX_EXPANDED_POSES - 0.5, "step": 1,
+                                           "unit": "deg"}}}
+    assert len(expand_pose_range(BASE, at_cap)) == MAX_EXPANDED_POSES  # span 9999.5 -> 10000 values
+    over = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": MAX_EXPANDED_POSES, "step": 1, "unit": "deg"}}}
+    expect_error(lambda: expand_pose_range(BASE, over), "pose_range.vary.PIP_flex.step")
 
 
 def test_parse_case_missing_base_is_a_missing_field():
@@ -216,8 +247,7 @@ def test_parse_case_without_pose_range_is_unchanged():
     "mutate, field",
     [
         (lambda r: r["pose_range"].update(base="nope"), "pose_range.base"),
-        (lambda r: r["pose_range"]["vary"].update(DIP_flex={"start": 0, "stop": 1, "step": 1, "unit": "deg"})
-         if r["poses"][0]["values"].pop("DIP_flex") is not None else None, "pose_range.vary.DIP_flex"),
+        (vary_a_coordinate_the_base_lacks, "pose_range.vary.DIP_flex"),
         (lambda r: r["poses"].append({"id": "grid-0003", "unit": "deg", "time_s": None,
                                       "values": dict(r["poses"][0]["values"])}), "pose_range"),
         (lambda r: r["pose_range"].update(mode="nope"), "pose_range.mode"),

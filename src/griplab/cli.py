@@ -25,8 +25,8 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
-from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
 from griplab.core.sweep import CandidateSummary
+from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
 from griplab.report import build_report, input_sha256, series_rows, to_jsonable, write_bundle
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5

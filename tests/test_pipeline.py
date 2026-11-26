@@ -9,6 +9,7 @@ import pytest
 
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
+from griplab.core.sweep import CandidateSummary
 from griplab.core.states import (
     Check, Execution, Feasibility, GripLabError, Outcome, Reason, Source,
 )
@@ -64,6 +65,8 @@ def test_clean_run_is_completed_and_not_partial():
     assert run.poses[0].error is None and run.poses[0].message is None
     assert run.poses[0].actual_rad == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
     assert len(run.summaries) == 1 and run.comparison is None  # one summary per candidate
+    assert isinstance(run.summaries[0], CandidateSummary)
+    assert run.summaries[0].candidate_id == "planar-1"
 
 
 def test_failed_pose_message_is_recorded():

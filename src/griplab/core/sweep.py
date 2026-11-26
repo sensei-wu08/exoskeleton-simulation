@@ -71,13 +71,14 @@ def _grid_values(entry: dict, path: str) -> list[float]:
     if start > stop:
         raise _fail(Reason.INVALID_INPUT, f"start {start!r} exceeds stop {stop!r}", f"{path}.start")
     span = (stop - start) / step
-    if not math.isfinite(span) or span + 1 > MAX_EXPANDED_POSES:
+    n = math.floor(span + _GRID_EPS) if math.isfinite(span) else None
+    # The cap counts the values (floor first): a fractional remainder adds none.
+    if n is None or n + 1 > MAX_EXPANDED_POSES:
         raise _fail(
             Reason.INVALID_INPUT,
             f"this grid has more than {MAX_EXPANDED_POSES} values; use a larger step",
             f"{path}.step",
         )
-    n = math.floor(span + _GRID_EPS)
     values = [start + i * step for i in range(n + 1)]
     if abs(values[-1] - stop) <= _GRID_EPS * max(1.0, abs(stop)):
         values[-1] = stop
@@ -446,10 +447,15 @@ def summarise_candidate(
 # ------------------------------------------------------------------ from a run
 
 
-def _placeholder(candidate, pose_id: str, reason: Reason, message: str) -> CandidateResult:
-    """The candidate's result at a pose that has none (the pose failed or was not run)."""
+def _placeholder(
+    candidate, run_source: Source, pose_id: str, reason: Reason, message: str
+) -> CandidateResult:
+    """The candidate's result at a pose that has none (the pose failed or was not run). Its
+    source is the weaker of the declared mount and the run's source: no result claims more than
+    the backend had."""
     return CandidateResult(
-        candidate.id, pose_id, error=reason, message=message, source=candidate.source,
+        candidate.id, pose_id, error=reason, message=message,
+        source=weakest_source((candidate.source, run_source)),
     )
 
 
@@ -466,12 +472,12 @@ def candidate_results(run: RunResult, candidate) -> list[CandidateResult]:
     out = []
     for pose_id, pose in _slots(run):
         if pose is None:
-            out.append(_placeholder(candidate, pose_id, Reason.CANCELLED, "pose not run"))
+            out.append(_placeholder(candidate, run.source, pose_id, Reason.CANCELLED, "pose not run"))
         elif pose.error is not None:
-            out.append(_placeholder(candidate, pose_id, pose.error, pose.message or ""))
+            out.append(_placeholder(candidate, run.source, pose_id, pose.error, pose.message or ""))
         else:
             found = next((c for c in pose.candidates if c.candidate_id == candidate.id), None)
-            out.append(found or _placeholder(candidate, pose_id, Reason.MISSING_FIELD, "no result"))
+            out.append(found or _placeholder(candidate, run.source, pose_id, Reason.MISSING_FIELD, "no result"))
     return out
 
 
