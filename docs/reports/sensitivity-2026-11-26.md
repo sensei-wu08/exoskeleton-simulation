@@ -5,7 +5,7 @@
 - Model path: `C:\Users\michael\Michael Doc\All Coding\Claude code\Prosthetics_research\Simulation - prosthetics y1\wrist.osim`
 - Model SHA-256: `b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa` (hash check against the case's pinned hash: match)
 - OpenSim version: 4.6-2026-03-31-d6972f9e6
-- Git commit: 0cba72b22b38f473ffcc16e5b4d79da52c4e1ebf (working tree clean)
+- Git commit: ec3288473b36a929881368d370940c63eb19a4aa (working tree clean)
 - Cases: one pose `cases/first_case_pip_synthetic.json` (`wrist-pip-static-001`, candidate `pip-dorsal`); sweep `cases/first_case_pip_sweep.json` (`wrist-pip-sweep-001`, 20 poses)
 - Source labels: backend result `computed`; attachment points `synthetic_fixture` (placeholders, not real mounting data); hardware profile synthetic-actuator-v0 (synthetic_test_only) (invented ratings); load `first-case provisional contact`. The forces and verdicts below are therefore labelled `synthetic_fixture`, not `computed`: only the kinematics (holding torque, R) come from the OpenSim model, and every attachment point and rating is a placeholder.
 - Scope: this is a numerical and assumption sensitivity of a static model, not a physical validation. It is not a safety, motor-selection or powered-testing result; physical_validation stays unassessed.
@@ -49,7 +49,7 @@ Case `wrist-pip-sweep-001`: the sweep as written (PIP_flex 0 to 90 deg, step 5 d
 
 ### Residual tolerance
 
-Case `wrist-pip-sweep-001` (PIP_flex 0 to 90 deg in 5 deg steps, 20 poses). The verdict of a pose is its candidate's feasibility, the solver's direction (push, pull, none or unknown) and the reasons behind them. Default run (residual tolerance 1e-06 N·m, near-zero R 1e-06 m/rad): [pip-dorsal] verdicts: 20 poses: 14 feasible, 6 infeasible; solver direction: 15 push, 5 pull.
+Case `wrist-pip-sweep-001` (PIP_flex 0 to 90 deg, step 5 deg; 20 poses). The verdict of a pose is its candidate's feasibility, the solver's direction (push, pull, none or unknown) and the reasons behind them. Default run (residual tolerance 1e-06 N·m, near-zero R 1e-06 m/rad): [pip-dorsal] verdicts: 20 poses: 14 feasible, 6 infeasible; solver direction: 15 push, 5 pull.
 
 - residual tolerance 1e-08 N·m: [pip-dorsal] verdicts: 20 poses: 14 feasible, 6 infeasible; solver direction: 15 push, 5 pull; no verdict changes from the default
 - residual tolerance 1e-06 N·m (the default value): [pip-dorsal] verdicts: 20 poses: 14 feasible, 6 infeasible; solver direction: 15 push, 5 pull; no verdict changes from the default
