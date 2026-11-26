@@ -39,11 +39,11 @@ motor selection or a safety result.
 |---|---|---|
 | M0 | Load the real model, verify a pose, reproduce the first-case holding torques, CLI and result bundle | **Done** (checkpoint `cp-2`) |
 | M1 | Actuator geometry and leverage, force solver, limit checks, end-to-end mount run, OpenSim actuator cross-check | **Done** (checkpoint `cp-3`) |
-| M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (CP4 findings fixed; `cp-4` tag not yet made) |
+| M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (checkpoint `cp-4`) |
 | M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Next** |
 | V | Verification and handover evidence pack | Planned |
 
-The test suite has 1102 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
+The test suite has 1122 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
 Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ### What has been verified
@@ -171,15 +171,16 @@ pose lists (an omitted coordinate is never defaulted to 0). At most 10,000 poses
 
 - `independent_grid`: the Cartesian product of every varied coordinate's grid (ids `grid-0001`...).
 - `coordinated`: every varied coordinate moves together along `samples` points (ids `path-0001`...).
-  With `duration_s` the path is timed (`time_s` from 0 to `duration_s`); without it the path is
-  untimed.
+  With `duration_s` (which must be greater than 0) the path is timed (`time_s` from 0 to
+  `duration_s`); without it the path is untimed. `duration_s: 0` is refused, not read as untimed.
 - Everything is a set of discrete samples. Nothing between two poses is evaluated, so no result is
   a continuous-motion guarantee.
 
 Per candidate, the summary reports: peak push and pull, length range, stroke, the worst residual,
 the poses where the force direction differs from the previous solved pose in run order (explicit
 poses first, then the expanded ones, so the jump from the explicit pose to the first grid pose can
-count), and, on a timed coordinated path, the largest actuator length rate. Its feasibility is
+count; on a multi-coordinate grid a change can also come from a product wrap-around, where an inner
+coordinate restarts), and, on a timed coordinated path, the largest actuator length rate. Its feasibility is
 never decided by the successful poses alone: a failed or unsolved pose makes it at best
 `unassessed`.
 
@@ -196,8 +197,20 @@ supplied, on the sampled poses, with every physical check still unresolved. `inf
 
 **Sampling sensitivity.** `griplab.sensitivity.sampling_sensitivity(case, backend_factory, factor)`
 (a Python function; there is no CLI command for it yet) runs a case as written and again `factor`
-times more finely sampled. It reports the change in peak force and stroke, and any direction-change
-or zero-leverage pose the finer run found that the coarser one did not. If either run has a pose
+times more finely sampled. It reports the change in peak force and stroke, and two kinds of event
+that only the finer run found:
+
+- A direction change is new only if no coarser-run change interval brackets it. The coarser
+  interval runs from the previous solved pose to the pose where the direction changed (a closed
+  range for one varied coordinate, a per-coordinate bounding box for several). So a crossing that
+  only moved (coarse flips between 30 and 35 deg, fine at 32.5 deg) is not new, while a pair of
+  flips that fall between two coarse samples that agreed is.
+- A zero-leverage pose is new when the coarser run has no zero-leverage pose at the same requested
+  values. It is a property of one pose, not of a step between two, so there is no interval.
+
+Direction changes are measured in run order, and on a multi-coordinate grid the run order also
+wraps around when an inner coordinate restarts, so a change can appear at such a wrap-around and
+not only at the jump from the explicit pose to the grid. If either run has a pose
 with no solved force for a candidate, the numeric changes are `null` and `incomplete` is `true`
 with the reason. A finer grid is still a sample.
 
@@ -209,7 +222,7 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 |---|---|
 | `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, logs. |
 | `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. |
-| `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, `force_N`, `length_m`, `residual_Nm`, `status`, `source`. An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length and residual are all known (it says nothing about feasibility). |
+| `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, then one `<coord>_<unit>` column for each coordinate the pose range varies (for example `PIP_flex_deg`: the requested value, in the base pose's unit, on every row including failed poses), then `force_N`, `length_m`, `residual_Nm`, `status`, `source`. A case without a pose range has no coordinate columns. An explicit pose that lacks a varied coordinate gets an empty cell there and a `status` reason (`missing_field` unless the row already has one). An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length, residual and coordinate values are all known (it says nothing about feasibility). |
 | `COMPLETE.json` | Written last, and only when the run completed. |
 
 Every value carries a **source**: `computed`, `reference` or `synthetic_fixture`. A result

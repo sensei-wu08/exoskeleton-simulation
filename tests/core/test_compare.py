@@ -293,9 +293,11 @@ def test_compare_runs_reports_peak_stroke_and_new_flip_poses():
     cs, fs = coarse.summaries[0], fine.summaries[0]
     assert d["peak_force_change_N"] == pytest.approx(peak_force_N(fs) - peak_force_N(cs))
     assert d["stroke_change_m"] == pytest.approx(fs.stroke_m - cs.stroke_m)
-    # the coarse run flips at 35 deg, the fine one at 32.5 deg (a pose the coarse run never sampled)
+    # the coarse run flips at 35 deg, the fine one at 32.5 deg: the same crossing seen on a finer
+    # grid. It lies inside the coarse change interval (30, 35], so it is NOT new.
     assert cs.direction_changes == ("grid-0008",)
-    assert d["new_direction_change_poses"] == ("grid-0014",)
+    assert fs.direction_changes == ("grid-0014",)
+    assert d["new_direction_change_poses"] == ()
     assert d["new_zero_leverage_poses"] == ()
 
 
@@ -333,6 +335,99 @@ def test_new_zero_leverage_poses_match_by_requested_values_not_ids():
     # 0.5 rad is in both runs (different ids, values within 1e-9); 0.25 and 0.75 are new
     assert d["new_zero_leverage_poses"] == ("grid-0002", "grid-0004")
     assert d["peak_force_change_N"] == 5.0 and d["stroke_change_m"] == pytest.approx(0.01)
+
+
+def dir_run(points, directions, cid="c", changes=None):
+    """A hand-made run whose solved poses have the given force directions (None = unsolved).
+
+    ``points`` is [(pose_id, {coord: rad})]. The summary's ``direction_changes`` are worked out
+    from the directions unless ``changes`` is given."""
+    poses, last, found = [], None, []
+    for (pose_id, req), direction in zip(points, directions, strict=True):
+        if direction is None:
+            sol = ForceSolution("PIP_flex", 0.1, 0.0, None, None, None, None, Feasibility.UNASSESSED,
+                                Reason.ZERO_LEVERAGE, "ideal fixed supports")
+        else:
+            sol = ForceSolution("PIP_flex", 0.1, 0.01, 1.0 if direction == "push" else -1.0, direction,
+                                0.0, 0.1, Feasibility.FEASIBLE, None, "ideal fixed supports")
+            if last is not None and direction != last:
+                found.append(pose_id)
+            last = direction
+        poses.append(PoseResult(pose_id, dict(req), None, None, [CandidateResult(cid, pose_id, solution=sol)],
+                                None, None, None, None))
+    base = summary(cid, 3.0, 0.01)
+    base = CandidateSummary(**{**base.__dict__, "direction_changes": tuple(found if changes is None else changes)})
+    return RunResult(case=None, source=SYN, execution=Execution.COMPLETED, poses=poses,
+                     summaries=[base], comparison=None, logs=[])
+
+
+def pip(*values):
+    return [(f"g{i + 1}", {"PIP_flex": v}) for i, v in enumerate(values)]
+
+
+def test_a_crossing_that_only_moved_is_not_new():
+    # coarse: push at 0.0 and 0.5, pull at 1.0 -> change at 1.0, interval [0.5, 1.0]
+    coarse = dir_run(pip(0.0, 0.5, 1.0), ["push", "push", "pull"])
+    # fine: the same crossing found at 0.75, inside that interval
+    fine = dir_run(pip(0.0, 0.25, 0.5, 0.75, 1.0), ["push", "push", "push", "pull", "pull"])
+    assert coarse.summaries[0].direction_changes == ("g3",) and fine.summaries[0].direction_changes == ("g4",)
+    assert compare_runs(coarse, fine)["c"]["new_direction_change_poses"] == ()
+
+
+def test_a_crossing_pair_the_coarse_step_misses_is_new():
+    # the coarse samples all push, so the coarse run has no change at all; between them the finer
+    # run sees the force flip to pull and flip back (two crossings), and both are new
+    coarse = dir_run(pip(0.0, 0.5, 1.0), ["push", "push", "push"])
+    fine = dir_run(pip(0.0, 0.25, 0.5, 0.75, 1.0), ["push", "pull", "push", "push", "push"])
+    assert coarse.summaries[0].direction_changes == ()
+    assert fine.summaries[0].direction_changes == ("g2", "g3")
+    assert compare_runs(coarse, fine)["c"]["new_direction_change_poses"] == ("g2", "g3")
+
+
+def test_only_the_fine_change_outside_every_coarse_interval_is_new():
+    # coarse: change at 0.5, interval [0.0, 0.5]. fine: a change at 0.25 (inside) and one at 0.9
+    coarse = dir_run(pip(0.0, 0.5, 1.0), ["push", "pull", "pull"])
+    fine = dir_run(pip(0.0, 0.25, 0.5, 0.9, 1.0), ["push", "pull", "pull", "push", "push"])
+    assert compare_runs(coarse, fine)["c"]["new_direction_change_poses"] == ("g4",)
+
+
+def test_the_coarse_interval_is_closed_at_both_ends_within_tolerance():
+    coarse = dir_run(pip(0.0, 0.5, 1.0), ["push", "pull", "pull"])  # interval [0.0, 0.5]
+    on_the_end = dir_run(pip(0.0, 0.5 + 1e-12, 1.0), ["push", "pull", "pull"])
+    on_the_start = dir_run(pip(0.5, -1e-12, 1.0), ["push", "pull", "pull"])
+    outside = dir_run(pip(0.0, 0.5 + 1e-6, 1.0), ["push", "pull", "pull"])
+    assert compare_runs(coarse, on_the_end)["c"]["new_direction_change_poses"] == ()
+    assert compare_runs(coarse, on_the_start)["c"]["new_direction_change_poses"] == ()
+    assert compare_runs(coarse, outside)["c"]["new_direction_change_poses"] == ("g2",)
+
+
+def test_the_coarse_interval_runs_from_the_previous_solved_pose_not_the_previous_pose():
+    # the pose at 0.25 is unsolved, so the change at 0.5 is measured from 0.0
+    coarse = dir_run(pip(0.0, 0.25, 0.5), ["push", None, "pull"])
+    assert coarse.summaries[0].direction_changes == ("g3",)
+    fine = dir_run(pip(0.0, 0.2, 0.5), ["push", "pull", "pull"])
+    assert compare_runs(coarse, fine)["c"]["new_direction_change_poses"] == ()  # 0.2 is inside [0.0, 0.5]
+
+
+def test_the_interval_is_a_per_coordinate_bounding_box_on_a_multi_coordinate_grid():
+    def pts(*pairs):
+        return [(f"g{i + 1}", {"PIP_flex": a, "DIP_flex": b}) for i, (a, b) in enumerate(pairs)]
+
+    # coarse change at (1.0, 0.0), reached from (0.0, 1.0): box PIP [0, 1] x DIP [0, 1]
+    coarse = dir_run(pts((0.0, 1.0), (1.0, 0.0), (1.0, 1.0)), ["push", "pull", "pull"])
+    assert coarse.summaries[0].direction_changes == ("g2",)
+    inside = dir_run(pts((0.0, 1.0), (0.4, 0.6), (1.0, 1.0)), ["push", "pull", "pull"])
+    outside_on_dip = dir_run(pts((0.0, 1.0), (0.4, 1.5), (1.0, 1.0)), ["push", "pull", "pull"])
+    assert compare_runs(coarse, inside)["c"]["new_direction_change_poses"] == ()
+    assert compare_runs(coarse, outside_on_dip)["c"]["new_direction_change_poses"] == ("g2",)
+
+
+def test_a_change_pose_with_no_previous_solved_pose_in_the_run_is_matched_by_value():
+    # a hand-made summary that names a change pose the run's solutions do not support: fall back to
+    # the pose's own values (a one-point interval), as before
+    coarse = dir_run(pip(0.5, 0.6), ["push", "push"], changes=("g1",))
+    fine = dir_run(pip(0.5 + 1e-12, 0.7), ["push", "push"], changes=("g1", "g2"))
+    assert compare_runs(coarse, fine)["c"]["new_direction_change_poses"] == ("g2",)
 
 
 def test_new_direction_change_poses_match_by_requested_values():

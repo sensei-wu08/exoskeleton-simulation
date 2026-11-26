@@ -20,7 +20,7 @@ Read before working:
 3. `docs/superpowers/plans/2026-11-25-execution-schedule.md`: how the work splits into sessions (S0–S8), and the start and stop rules for each session.
 4. `docs/PROGRESS.md` (created in Task 1): where the last session stopped and what comes next. Read it first when resuming.
 
-**Status (2026-11-25):** plan Task 1 has landed (layout, `griplab` env, git repo, `--require-opensim`, preserved reference). Later tasks are in progress per `docs/PROGRESS.md`; paths for tasks not yet done are still missing.
+**Status (2026-11-26):** M0–M2 are done (checkpoints `cp-1` to `cp-4`). The next stage is M3 (plan Task 19, the coupled multi-joint solver). `docs/PROGRESS.md` is the live record; paths for tasks not yet done are still missing.
 
 `CLAUDE.md` and `AGENTS.md` already exist and satisfy plan Task 1 Step 3. Do not recreate or overwrite `CLAUDE.md`. Add new rules to `AGENTS.md`.
 
@@ -43,9 +43,9 @@ Keep each stage in its own module. Do not merge stages.
 
 ## Layout
 
-- `src/griplab/core/`: pure NumPy/SciPy maths. It must never import `opensim`.
+- `src/griplab/core/`: pure NumPy/SciPy maths. It must never import `opensim`. `core/parsing.py` holds the field parsers shared by `case.py` and `sweep.py`.
 - `src/griplab/osim/`: everything that touches OpenSim.
-- `src/griplab/pipeline.py`, `report.py`, `cli.py`: orchestration, result bundles and the command line.
+- `src/griplab/pipeline.py`, `report.py`, `cli.py`, `sensitivity.py`: orchestration, result bundles, the command line and the coarse-versus-fine sampling check.
 - `reference/first-case/`: preserved original evidence. **Immutable.**
 - `cases/`: input case files (`griplab-case/0.1`).
 - `env/`: pinned conda lockfiles.
@@ -53,11 +53,12 @@ Keep each stage in its own module. Do not merge stages.
 
 ## Commands
 
-Tests use paths relative to the repo root, and sessions may start in the parent folder. Shell state does not persist between tool calls, so start every command with all three of these lines:
+Tests use paths relative to the repo root, and sessions may start in the parent folder. Shell state does not persist between tool calls, so start every command with all four of these lines (the first three, plus `PYTHONPATH`):
 
 ```
 cd "C:/Users/michael/Michael Doc/All Coding/Claude code/Prosthetics_research/griplab"
 PY=C:/Users/michael/miniforge3/envs/griplab/python.exe
+export PYTHONPATH=src
 export GRIPLAB_MODEL="C:/Users/michael/Michael Doc/All Coding/Claude code/Prosthetics_research/Simulation - prosthetics y1/wrist.osim"
 
 $PY -m pytest -v                       # all tests; OpenSim tests skip if model/opensim missing
@@ -67,6 +68,7 @@ $PY -m griplab.cli run cases/first_case_load_only.json --out results/ --model "$
 $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backend analytic   # no model needed
 ```
 
+- Run every command from the branch's own checkout or worktree. The `cd` line above is the main checkout; in a git worktree, `cd` to that worktree's root instead. `export PYTHONPATH=src` is what makes Python import that checkout's code: the `griplab` env's editable install points at the main checkout's `src/`, so without it a worktree's tests silently run the main checkout's code. Check with `$PY -c "import griplab; print(griplab.__file__)"`; the path must be inside the checkout you are working in.
 - The model path is chosen in this order: the `--model` flag, then the case's `model.path`, then `GRIPLAB_MODEL`.
 - `cli.py` must keep its `if __name__ == "__main__": sys.exit(entry())` guard so that `-m griplab.cli` works. `entry()` sets UTF-8 output streams, then calls `main()`; the `griplab` console script also points at `entry`.
 
@@ -119,7 +121,15 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
   - Dispatch a fresh reviewer on the most capable model. Give it only the spec, the plan and `git diff <previous cp tag>..HEAD`. Never give it your own reports.
   - Continue once every finding is fixed or Michael waives it.
   - Rerun the tests with `--require-opensim`, then run `git tag cp-<n>`.
-- Commit with a `feat:`, `fix:`, `test:`, `docs:` or `chore:` prefix. **Do not push, or add a remote, without Michael's explicit say-so.**
+- Commit with a `feat:`, `fix:`, `test:`, `docs:`, `chore:` or `refactor:` prefix.
+- **What may be pushed** (Michael, 2026-11-26). Under the pull-request rule below, pushing a work branch, opening a PR against `main` and merging it once CI is green are standing permission. These still need Michael's explicit say-so:
+  - pushing to `main` directly;
+  - force-pushing or rewriting published history;
+  - adding a remote;
+  - deleting or retagging published tags;
+  - changing repository settings.
+
+  This supersedes the plan's "local git only; never push" global constraint.
 - **Every change lands through a pull request** (Michael, 2026-11-26). Work on a branch, push the branch, open a PR against `main`, and merge only when every CI check is green. Never push to `main` directly, and never merge a red or pending PR. CI (`.github/workflows/ci.yml`) runs the suite without OpenSim, so the OpenSim tests skip there; the local `--require-opensim` run stays the real-model gate. Report both results.
 - Creating the `griplab` conda env (about 300 MB) needs Michael's go-ahead first.
 - Do not install packages into any environment other than `griplab`. Leave `exo-opensim` untouched.

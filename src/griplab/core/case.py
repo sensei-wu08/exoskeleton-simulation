@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from griplab.core.hashing import normalise_sha256
+from griplab.core.parsing import check_unit, convert, fail, num, obj
 from griplab.core.states import GripLabError, Reason, Source
 from griplab.core.units import to_m, to_m_per_s, to_rad
 
@@ -48,11 +49,11 @@ class Tolerances:
         path = "tolerances.steps_rad"
         steps = self.steps_rad
         if not isinstance(steps, (list, tuple)) or len(steps) != 2:
-            raise _fail(Reason.INVALID_INPUT, "expected a pair of 2 numbers", path)
+            raise fail(Reason.INVALID_INPUT, "expected a pair of 2 numbers", path)
         for s in steps:
             _check_positive_finite(s, path)
         if not steps[1] < steps[0]:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 "the fine step (second) must be smaller than the coarse step (first)",
                 path,
@@ -62,14 +63,14 @@ class Tolerances:
 
 def _check_positive_finite(value: Any, path: str) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise _fail(Reason.INVALID_INPUT, f"expected a number, got {type(value).__name__}", path)
+        raise fail(Reason.INVALID_INPUT, f"expected a number, got {type(value).__name__}", path)
     try:
         ok = math.isfinite(value) and value > 0
         shown = repr(value)
     except (OverflowError, ValueError):  # an int too large for a float, or too long to print
         ok, shown = False, "an integer too large for a float"
     if not ok:
-        raise _fail(Reason.INVALID_INPUT, f"must be finite and greater than 0, got {shown}", path)
+        raise fail(Reason.INVALID_INPUT, f"must be finite and greater than 0, got {shown}", path)
 
 
 @dataclass(frozen=True)
@@ -193,102 +194,45 @@ def strict_json_loads(text: str) -> Any:
 # ------------------------------------------------------------------ field helpers
 
 
-def _join(parent: str, key: str) -> str:
-    return f"{parent}.{key}" if parent else key
-
-
-def _fail(reason: Reason, message: str, field_path: str | None) -> GripLabError:
-    text = f"{field_path}: {message}" if field_path else message
-    return GripLabError(reason, text, field_path)
-
-
-def _obj(value: Any, path: str, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
-    if not isinstance(value, dict):
-        raise _fail(Reason.INVALID_INPUT, "expected an object", path or None)
-    allowed = set(required) | set(optional)
-    for key in value:
-        if key not in allowed:
-            raise _fail(Reason.INVALID_INPUT, f"unknown key {key!r}", _join(path, str(key)))
-    for key in required:
-        if key not in value:
-            raise _fail(Reason.MISSING_FIELD, f"missing required key {key!r}", _join(path, key))
-    return value
-
-
-def _num(
-    value: Any,
-    path: str,
-    *,
-    allow_null: bool = False,
-    nonfinite: Reason = Reason.NON_FINITE,
-) -> float | None:
-    if value is None:
-        if allow_null:
-            return None
-        raise _fail(Reason.NON_FINITE, "null is not a number", path)
-    if isinstance(value, bool):
-        raise _fail(Reason.NON_FINITE, "boolean is not a number", path)
-    if not isinstance(value, (int, float)):
-        raise _fail(Reason.INVALID_INPUT, f"expected a number, got {type(value).__name__}", path)
-    try:
-        number = float(value)
-    except OverflowError:
-        raise _fail(nonfinite, "number out of range", path) from None
-    if not math.isfinite(number):
-        raise _fail(nonfinite, f"value {number!r} is not finite", path)
-    return number
-
-
 def _str(value: Any, path: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise _fail(Reason.INVALID_INPUT, "expected a non-empty string", path)
+        raise fail(Reason.INVALID_INPUT, "expected a non-empty string", path)
     return value
 
 
 def _str_list(value: Any, path: str) -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
-        raise _fail(Reason.INVALID_INPUT, "expected a list of strings", path)
+        raise fail(Reason.INVALID_INPUT, "expected a list of strings", path)
     return tuple(_str(v, f"{path}[{i}]") for i, v in enumerate(value))
 
 
 def _vec3(value: Any, path: str) -> Vec3:
     if not isinstance(value, (list, tuple)) or len(value) != 3:
-        raise _fail(Reason.INVALID_INPUT, "expected a list of exactly 3 numbers", path)
-    x, y, z = (_num(v, f"{path}[{i}]") for i, v in enumerate(value))
+        raise fail(Reason.INVALID_INPUT, "expected a list of exactly 3 numbers", path)
+    x, y, z = (num(v, f"{path}[{i}]") for i, v in enumerate(value))
     return (x, y, z)
-
-
-def _convert(fn, value: float, unit: Any, path: str) -> float:
-    try:
-        return fn(value, unit)
-    except GripLabError as exc:
-        raise _fail(exc.reason, exc.message, path) from None
-
-
-def _check_unit(fn, unit: Any, path: str) -> None:
-    _convert(fn, 0.0, unit, path)
 
 
 def _length_vec(value: Any, unit: Any, path: str) -> Vec3:
     vec = _vec3(value, path)
-    x, y, z = (_convert(to_m, v, unit, path) for v in vec)
+    x, y, z = (convert(to_m, v, unit, path) for v in vec)
     return (x, y, z)
 
 
 def _force_unit(value: Any, path: str) -> None:
     if value != "N":
-        raise _fail(Reason.UNIT_UNKNOWN, f"unknown force unit {value!r}; expected 'N'", path)
+        raise fail(Reason.UNIT_UNKNOWN, f"unknown force unit {value!r}; expected 'N'", path)
 
 
 # ------------------------------------------------------------------ sections
 
 
 def _parse_model(raw: Any, base_dir: Path | None) -> ModelRef:
-    m = _obj(raw, "model", ("path", "sha256", "allow_hash_mismatch", "reference_sha256"))
+    m = obj(raw, "model", ("path", "sha256", "allow_hash_mismatch", "reference_sha256"))
     path = m["path"]
     if path is not None:
         if not isinstance(path, str) or not path:
-            raise _fail(Reason.INVALID_INPUT, "expected a non-empty string or null", "model.path")
+            raise fail(Reason.INVALID_INPUT, "expected a non-empty string or null", "model.path")
         if base_dir is not None and not Path(path).is_absolute():
             path = str((Path(base_dir) / path).resolve())
     digests: dict[str, str | None] = {}
@@ -296,50 +240,50 @@ def _parse_model(raw: Any, base_dir: Path | None) -> ModelRef:
         v = m[key]
         if v is not None:
             if not isinstance(v, str):
-                raise _fail(Reason.INVALID_INPUT, "expected a string or null", f"model.{key}")
+                raise fail(Reason.INVALID_INPUT, "expected a string or null", f"model.{key}")
             try:
                 v = normalise_sha256(v)
             except ValueError:
-                raise _fail(
+                raise fail(
                     Reason.INVALID_INPUT, "expected 64 hexadecimal characters or null", f"model.{key}"
                 ) from None
         digests[key] = v
     if not isinstance(m["allow_hash_mismatch"], bool):
-        raise _fail(Reason.INVALID_INPUT, "expected true or false", "model.allow_hash_mismatch")
+        raise fail(Reason.INVALID_INPUT, "expected true or false", "model.allow_hash_mismatch")
     return ModelRef(path, digests["sha256"], m["allow_hash_mismatch"], digests["reference_sha256"])
 
 
 def _parse_poses(raw: Any) -> tuple[NamedPose, ...]:
     if not isinstance(raw, list):
-        raise _fail(Reason.INVALID_INPUT, "expected a list", "poses")
+        raise fail(Reason.INVALID_INPUT, "expected a list", "poses")
     if not raw:
-        raise _fail(Reason.INVALID_INPUT, "at least one pose is required", "poses")
+        raise fail(Reason.INVALID_INPUT, "at least one pose is required", "poses")
     poses: list[NamedPose] = []
     seen: set[str] = set()
     for i, item in enumerate(raw):
         p = f"poses[{i}]"
-        o = _obj(item, p, ("id", "unit", "time_s", "values"))
+        o = obj(item, p, ("id", "unit", "time_s", "values"))
         pid = _str(o["id"], f"{p}.id")
         if pid in seen:
-            raise _fail(Reason.INVALID_INPUT, f"duplicate pose id {pid!r}", f"{p}.id")
+            raise fail(Reason.INVALID_INPUT, f"duplicate pose id {pid!r}", f"{p}.id")
         seen.add(pid)
         unit = o["unit"]
-        _check_unit(to_rad, unit, f"{p}.unit")
-        time_s = _num(o["time_s"], f"{p}.time_s", allow_null=True)
+        check_unit(to_rad, unit, f"{p}.unit")
+        time_s = num(o["time_s"], f"{p}.time_s", allow_null=True)
         if time_s is not None and time_s < 0:
-            raise _fail(Reason.INVALID_INPUT, f"time must be >= 0, got {time_s!r}", f"{p}.time_s")
+            raise fail(Reason.INVALID_INPUT, f"time must be >= 0, got {time_s!r}", f"{p}.time_s")
         values = o["values"]
         if not isinstance(values, dict):
-            raise _fail(Reason.INVALID_INPUT, "expected an object", f"{p}.values")
+            raise fail(Reason.INVALID_INPUT, "expected an object", f"{p}.values")
         if not values:
-            raise _fail(Reason.INVALID_INPUT, "a pose needs at least one coordinate value", f"{p}.values")
+            raise fail(Reason.INVALID_INPUT, "a pose needs at least one coordinate value", f"{p}.values")
         rad: dict[str, float] = {}
         src: dict[str, float] = {}
         for name, v in values.items():
             vp = f"{p}.values.{name}"
-            num = _num(v, vp)
-            src[name] = num
-            rad[name] = _convert(to_rad, num, unit, vp)
+            value = num(v, vp)
+            src[name] = value
+            rad[name] = convert(to_rad, value, unit, vp)
         poses.append(NamedPose(pid, rad, src, unit, time_s))
     return tuple(poses)
 
@@ -347,7 +291,7 @@ def _parse_poses(raw: Any) -> tuple[NamedPose, ...]:
 def _parse_load(raw: Any) -> PointLoad | None:
     if raw is None:
         return None
-    o = _obj(
+    o = obj(
         raw,
         "load",
         ("body", "point_local", "point_unit", "force", "force_unit", "force_frame", "source"),
@@ -355,22 +299,22 @@ def _parse_load(raw: Any) -> PointLoad | None:
     body = _str(o["body"], "load.body")
     frame = o["force_frame"]
     if not isinstance(frame, str) or not frame.strip():
-        raise _fail(
+        raise fail(
             Reason.FRAME_UNSUPPORTED,
             "force_frame must be 'ground' or a non-empty body name",
             "load.force_frame",
         )
-    _check_unit(to_m, o["point_unit"], "load.point_unit")
+    check_unit(to_m, o["point_unit"], "load.point_unit")
     _force_unit(o["force_unit"], "load.force_unit")
     point = _length_vec(o["point_local"], o["point_unit"], "load.point_local")
     force = _vec3(o["force"], "load.force")
     if not isinstance(o["source"], str):
-        raise _fail(Reason.INVALID_INPUT, "expected a string", "load.source")
+        raise fail(Reason.INVALID_INPUT, "expected a string", "load.source")
     return PointLoad(body, point, force, frame, o["source"])
 
 
 def _parse_scope(raw: Any) -> Scope:
-    o = _obj(
+    o = obj(
         raw,
         "scope",
         (
@@ -386,61 +330,61 @@ def _parse_scope(raw: Any) -> Scope:
     target = _str_list(o["target_coordinates"], "scope.target_coordinates")
     for path, names in (("scope.demand_coordinates", demand), ("scope.target_coordinates", target)):
         if not names:
-            raise _fail(Reason.INVALID_INPUT, "must not be empty", path)
+            raise fail(Reason.INVALID_INPUT, "must not be empty", path)
         if len(set(names)) != len(names):
             dupes = sorted({n for n in names if names.count(n) > 1})
-            raise _fail(Reason.INVALID_INPUT, f"duplicate coordinates {dupes}", path)
+            raise fail(Reason.INVALID_INPUT, f"duplicate coordinates {dupes}", path)
     missing = [c for c in target if c not in demand]
     if missing:
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"target coordinates {missing} are not in demand_coordinates",
             "scope.target_coordinates",
         )
     hc_raw = o["human_contribution_Nm"]
     if not isinstance(hc_raw, dict):
-        raise _fail(Reason.INVALID_INPUT, "expected an object", "scope.human_contribution_Nm")
+        raise fail(Reason.INVALID_INPUT, "expected an object", "scope.human_contribution_Nm")
     human: dict[str, float | None] = {}
     for name, v in hc_raw.items():
         hp = f"scope.human_contribution_Nm.{name}"
         if name not in target:
-            raise _fail(Reason.INVALID_INPUT, f"{name!r} is not in target_coordinates", hp)
-        human[name] = _num(v, hp, allow_null=True)
-    assist = _num(o["assist_fraction"], "scope.assist_fraction")
+            raise fail(Reason.INVALID_INPUT, f"{name!r} is not in target_coordinates", hp)
+        human[name] = num(v, hp, allow_null=True)
+    assist = num(o["assist_fraction"], "scope.assist_fraction")
     if not 0.0 <= assist <= 1.0:
-        raise _fail(Reason.INVALID_INPUT, "assist_fraction must be within [0, 1]", "scope.assist_fraction")
+        raise fail(Reason.INVALID_INPUT, "assist_fraction must be within [0, 1]", "scope.assist_fraction")
     if not isinstance(o["supports"], str):
-        raise _fail(Reason.INVALID_INPUT, "expected a string", "scope.supports")
+        raise fail(Reason.INVALID_INPUT, "expected a string", "scope.supports")
     solver = o.get("solver", "single")
     if solver not in _SOLVERS:
-        raise _fail(Reason.INVALID_INPUT, f"solver must be one of {_SOLVERS}", "scope.solver")
+        raise fail(Reason.INVALID_INPUT, f"solver must be one of {_SOLVERS}", "scope.solver")
     exclusions = _str_list(o.get("exclusions", []), "scope.exclusions")
     return Scope(demand, target, human, assist, o["supports"], exclusions, solver)
 
 
 def _parse_attachment(raw: Any, path: str) -> Attachment:
-    o = _obj(raw, path, ("body", "point_local", "unit"))
+    o = obj(raw, path, ("body", "point_local", "unit"))
     body = _str(o["body"], f"{path}.body")
-    _check_unit(to_m, o["unit"], f"{path}.unit")
+    check_unit(to_m, o["unit"], f"{path}.unit")
     return Attachment(body, _length_vec(o["point_local"], o["unit"], f"{path}.point_local"))
 
 
 def _parse_candidates(raw: Any) -> tuple[Candidate, ...]:
     if not isinstance(raw, list):
-        raise _fail(Reason.INVALID_INPUT, "expected a list", "candidates")
+        raise fail(Reason.INVALID_INPUT, "expected a list", "candidates")
     out: list[Candidate] = []
     seen: set[str] = set()
     for i, item in enumerate(raw):
         p = f"candidates[{i}]"
-        o = _obj(item, p, ("id", "a", "b", "allowed_direction", "source"))
+        o = obj(item, p, ("id", "a", "b", "allowed_direction", "source"))
         cid = _str(o["id"], f"{p}.id")
         if cid in seen:
-            raise _fail(Reason.INVALID_INPUT, f"duplicate candidate id {cid!r}", f"{p}.id")
+            raise fail(Reason.INVALID_INPUT, f"duplicate candidate id {cid!r}", f"{p}.id")
         seen.add(cid)
         a = _parse_attachment(o["a"], f"{p}.a")
         b = _parse_attachment(o["b"], f"{p}.b")
         if o["allowed_direction"] not in _DIRECTIONS:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"allowed_direction must be one of {_DIRECTIONS}",
                 f"{p}.allowed_direction",
@@ -452,7 +396,7 @@ def _parse_candidates(raw: Any) -> tuple[Candidate, ...]:
             source = None
         if source is None or source is Source.REFERENCE:
             # An attachment input is never a reference result (hard rule 2).
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT, f"source must be one of {allowed_sources}", f"{p}.source"
             )
         out.append(Candidate(cid, a, b, o["allowed_direction"], source))
@@ -462,7 +406,7 @@ def _parse_candidates(raw: Any) -> tuple[Candidate, ...]:
 def _parse_hardware(raw: Any) -> Hardware | None:
     if raw is None:
         return None
-    o = _obj(
+    o = obj(
         raw,
         "hardware",
         (
@@ -481,53 +425,53 @@ def _parse_hardware(raw: Any) -> Hardware | None:
     )
     hid = _str(o["id"], "hardware.id")
     _force_unit(o["force_unit"], "hardware.force_unit")
-    _check_unit(to_m, o["length_unit"], "hardware.length_unit")
+    check_unit(to_m, o["length_unit"], "hardware.length_unit")
     if not isinstance(o["source"], str):
-        raise _fail(Reason.INVALID_INPUT, "expected a string", "hardware.source")
+        raise fail(Reason.INVALID_INPUT, "expected a string", "hardware.source")
 
     def value(key: str) -> float | None:
         path = f"hardware.{key}"
-        v = _num(o[key], path, allow_null=True, nonfinite=Reason.INVALID_INPUT)
+        v = num(o[key], path, allow_null=True, nonfinite=Reason.INVALID_INPUT)
         if v is not None and v < 0:
-            raise _fail(Reason.INVALID_INPUT, f"{key} must not be negative", path)
+            raise fail(Reason.INVALID_INPUT, f"{key} must not be negative", path)
         return v
 
     push, pull, speed = value("max_push"), value("max_pull"), value("speed")
     unit = o.get("speed_unit")
     if speed is not None and unit is None:
-        raise _fail(
+        raise fail(
             Reason.MISSING_FIELD, "speed needs a speed_unit ('m/s' or 'mm/s')", "hardware.speed_unit"
         )
     if unit is not None:
-        _check_unit(to_m_per_s, unit, "hardware.speed_unit")
+        check_unit(to_m_per_s, unit, "hardware.speed_unit")
     if speed is not None:
-        speed = _convert(to_m_per_s, speed, unit, "hardware.speed")
+        speed = convert(to_m_per_s, speed, unit, "hardware.speed")
     lengths = {}
     for key in ("min_length", "max_length", "stroke"):
         v = value(key)
-        lengths[key] = None if v is None else _convert(to_m, v, o["length_unit"], f"hardware.{key}")
+        lengths[key] = None if v is None else convert(to_m, v, o["length_unit"], f"hardware.{key}")
     lo, hi, stroke = lengths["min_length"], lengths["max_length"], lengths["stroke"]
     if lo is not None and hi is not None and lo > hi:
-        raise _fail(Reason.INVALID_INPUT, "min_length exceeds max_length", "hardware.min_length")
+        raise fail(Reason.INVALID_INPUT, "min_length exceeds max_length", "hardware.min_length")
     if lo is not None and hi is not None and stroke is not None and stroke > (hi - lo) + _LENGTH_EPS:
-        raise _fail(Reason.INVALID_INPUT, "stroke exceeds max_length - min_length", "hardware.stroke")
+        raise fail(Reason.INVALID_INPUT, "stroke exceeds max_length - min_length", "hardware.stroke")
     if hi is not None and stroke is not None and stroke > hi + _LENGTH_EPS:
-        raise _fail(Reason.INVALID_INPUT, "stroke exceeds max_length", "hardware.stroke")
+        raise fail(Reason.INVALID_INPUT, "stroke exceeds max_length", "hardware.stroke")
     return Hardware(hid, push, pull, lo, hi, stroke, speed, o["source"])
 
 
 def _parse_tolerances(raw: Any) -> Tolerances:
     names = tuple(f.name for f in fields(Tolerances))
-    o = _obj(raw, "tolerances", (), names)
+    o = obj(raw, "tolerances", (), names)
     kw: dict[str, Any] = {}
     if "steps_rad" in o:
         steps = o["steps_rad"]
         if not isinstance(steps, (list, tuple)) or len(steps) != 2:
-            raise _fail(Reason.INVALID_INPUT, "expected a list of 2 numbers", "tolerances.steps_rad")
-        kw["steps_rad"] = tuple(_num(v, f"tolerances.steps_rad[{i}]") for i, v in enumerate(steps))
+            raise fail(Reason.INVALID_INPUT, "expected a list of 2 numbers", "tolerances.steps_rad")
+        kw["steps_rad"] = tuple(num(v, f"tolerances.steps_rad[{i}]") for i, v in enumerate(steps))
     for name in names:
         if name != "steps_rad" and name in o:
-            kw[name] = _num(o[name], f"tolerances.{name}")
+            kw[name] = num(o[name], f"tolerances.{name}")
     # Tolerances validates the values itself (positive, finite, step ordering).
     return Tolerances(**kw)
 
@@ -537,17 +481,19 @@ def _expand_declared_range(poses: tuple[NamedPose, ...], pose_range: dict) -> tu
 
     The base is an explicit pose named by ``pose_range.base``, and an expanded id never equals
     an explicit one. The expansion itself (and its strict validation) lives in
-    ``griplab.core.sweep``, imported here because that module imports this one.
+    ``griplab.core.sweep``. The shared field parsers now live in ``griplab.core.parsing``, but
+    ``sweep`` still needs the case dataclasses defined here (``NamedPose``, ``Case``...), so the
+    import stays inside the function to avoid a circular import at load time.
     """
     from griplab.core.sweep import expand_pose_range
 
     # Unknown keys and missing fields are reported first, then the base is looked up.
-    _obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
+    obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
     base_id = pose_range["base"]
     base = next((p for p in poses if p.id == base_id), None)
     if base is None:
         known = ", ".join(repr(p.id) for p in poses)
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"base {base_id!r} is not an explicit pose id (known: {known})",
             "pose_range.base",
@@ -556,7 +502,7 @@ def _expand_declared_range(poses: tuple[NamedPose, ...], pose_range: dict) -> tu
     taken = {p.id for p in poses}
     clash = sorted(p.id for p in expanded if p.id in taken)
     if clash:
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"expanded pose id {clash[0]!r} collides with an explicit pose id",
             "pose_range",
@@ -569,20 +515,20 @@ def _expand_declared_range(poses: tuple[NamedPose, ...], pose_range: dict) -> tu
 
 def parse_case(data: dict, base_dir: Path | None = None) -> Case:
     """Validate ``data`` and convert it to internal units. ``data`` is not modified."""
-    o = _obj(
+    o = obj(
         data,
         "",
         ("schema", "case_id", "model", "poses", "load", "scope", "candidates", "hardware"),
         ("pose_range", "tolerances"),
     )
     if o["schema"] != SCHEMA:
-        raise _fail(Reason.INVALID_INPUT, f"schema must be {SCHEMA!r}", "schema")
+        raise fail(Reason.INVALID_INPUT, f"schema must be {SCHEMA!r}", "schema")
     case_id = _str(o["case_id"], "case_id")
     model = _parse_model(o["model"], base_dir)
     poses = _parse_poses(o["poses"])
     pose_range = o.get("pose_range")
     if pose_range is not None and not isinstance(pose_range, dict):
-        raise _fail(Reason.INVALID_INPUT, "expected an object or null", "pose_range")
+        raise fail(Reason.INVALID_INPUT, "expected an object or null", "pose_range")
     if pose_range is not None:
         poses = poses + _expand_declared_range(poses, pose_range)
     load = _parse_load(o["load"])

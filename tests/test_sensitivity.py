@@ -21,7 +21,10 @@ def test_sensitivity_detects_missed_peak():
     assert d["peak_force_change_N"] > 0
     assert peak_force_N(s.fine.summaries[0]) > peak_force_N(s.coarse.summaries[0])
     assert s.factor == 2 and s.n_coarse_poses == 20 and s.n_fine_poses == 38  # 19 and 37 grid points + ref
-    assert d["new_direction_change_poses"] == ("grid-0014",)
+    # the fine flip (32.5 deg) is the coarse flip (35 deg) seen more closely: not a new crossing
+    assert s.coarse.summaries[0].direction_changes == ("grid-0008",)
+    assert s.fine.summaries[0].direction_changes == ("grid-0014",)
+    assert d["new_direction_change_poses"] == ()
     assert "discrete samples" in s.note
 
 

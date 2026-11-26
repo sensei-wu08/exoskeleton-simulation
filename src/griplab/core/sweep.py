@@ -26,7 +26,7 @@ dotted field path)::
 * ``coordinated``: every varied coordinate steps together along ``numpy.linspace(start, stop,
   samples)`` (any direction), ids ``path-0001``... ``samples`` is an int >= 2 (a path of one
   sample is not a path), and a ``step`` key is refused rather than ignored. ``duration_s`` is
-  optional and >= 0: with it ``time_s = linspace(0, duration_s, samples)``, without it the
+  optional and > 0 (zero is refused, never read as untimed): with it ``time_s = linspace(0, duration_s, samples)``, without it the
   path is untimed.
 * A varied coordinate must be one the base pose lists (an omitted coordinate is never
   defaulted to 0). The base must be an explicit pose. At most ``MAX_EXPANDED_POSES`` poses.
@@ -45,7 +45,8 @@ from dataclasses import dataclass
 import numpy as np
 
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
-from griplab.core.case import Case, Hardware, NamedPose, Tolerances, _check_unit, _convert, _fail, _num, _obj
+from griplab.core.case import Case, Hardware, NamedPose, Tolerances
+from griplab.core.parsing import check_unit, convert, fail, num, obj
 from griplab.core.feasibility import check_speed, check_stroke
 from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
@@ -63,18 +64,18 @@ _EXPLICIT = "explicit"
 
 
 def _grid_values(entry: dict, path: str) -> list[float]:
-    start = _num(entry["start"], f"{path}.start")
-    stop = _num(entry["stop"], f"{path}.stop")
-    step = _num(entry["step"], f"{path}.step")
+    start = num(entry["start"], f"{path}.start")
+    stop = num(entry["stop"], f"{path}.stop")
+    step = num(entry["step"], f"{path}.step")
     if not step > 0:
-        raise _fail(Reason.INVALID_INPUT, f"step must be > 0, got {step!r}", f"{path}.step")
+        raise fail(Reason.INVALID_INPUT, f"step must be > 0, got {step!r}", f"{path}.step")
     if start > stop:
-        raise _fail(Reason.INVALID_INPUT, f"start {start!r} exceeds stop {stop!r}", f"{path}.start")
+        raise fail(Reason.INVALID_INPUT, f"start {start!r} exceeds stop {stop!r}", f"{path}.start")
     span = (stop - start) / step
     n = math.floor(span + _GRID_EPS) if math.isfinite(span) else None
     # The cap counts the values (floor first): a fractional remainder adds none.
     if n is None or n + 1 > MAX_EXPANDED_POSES:
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"this grid has more than {MAX_EXPANDED_POSES} values; use a larger step",
             f"{path}.step",
@@ -86,8 +87,8 @@ def _grid_values(entry: dict, path: str) -> list[float]:
 
 
 def _path_values(entry: dict, samples: int, path: str) -> list[float]:
-    start = _num(entry["start"], f"{path}.start")
-    stop = _num(entry["stop"], f"{path}.stop")
+    start = num(entry["start"], f"{path}.start")
+    stop = num(entry["stop"], f"{path}.stop")
     return [float(v) for v in np.linspace(start, stop, samples)]
 
 
@@ -104,12 +105,12 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     Raises GripLabError(INVALID_INPUT / MISSING_FIELD / NON_FINITE / UNIT_UNKNOWN) with the
     dotted field path (``pose_range.vary.PIP_flex.step``). Pure: nothing is modified.
     """
-    top = _obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
+    top = obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
     mode = top["mode"]
     if mode not in MODES:
-        raise _fail(Reason.INVALID_INPUT, f"mode must be one of {MODES}, got {mode!r}", "pose_range.mode")
+        raise fail(Reason.INVALID_INPUT, f"mode must be one of {MODES}, got {mode!r}", "pose_range.mode")
     if top["base"] != base.id:
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"base {top['base']!r} is not the pose this range is expanded from ({base.id!r})",
             "pose_range.base",
@@ -117,50 +118,56 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     coordinated = mode == "coordinated"
     for key in ("samples", "duration_s"):
         if key in top and not coordinated:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT, f"{key} is only used by the coordinated mode", f"pose_range.{key}"
             )
     samples, duration = 0, None
     if coordinated:
         if "samples" not in top:
-            raise _fail(Reason.MISSING_FIELD, "missing required key 'samples'", "pose_range.samples")
+            raise fail(Reason.MISSING_FIELD, "missing required key 'samples'", "pose_range.samples")
         samples = top["samples"]
         if isinstance(samples, bool) or not isinstance(samples, int):
-            raise _fail(Reason.INVALID_INPUT, f"samples must be an integer, got {samples!r}", "pose_range.samples")
+            raise fail(Reason.INVALID_INPUT, f"samples must be an integer, got {samples!r}", "pose_range.samples")
         if not 2 <= samples <= MAX_EXPANDED_POSES:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"samples must be between 2 and {MAX_EXPANDED_POSES}, got {samples}",
                 "pose_range.samples",
             )
-        duration = _num(top.get("duration_s"), "pose_range.duration_s", allow_null=True)
-        if duration is not None and duration < 0:
-            raise _fail(Reason.INVALID_INPUT, f"duration must be >= 0, got {duration!r}", "pose_range.duration_s")
+        duration = num(top.get("duration_s"), "pose_range.duration_s", allow_null=True)
+        # A zero duration would put every sample at time 0: no speed can be computed from it, and
+        # it must not silently read as "untimed". Leave the key out (or null) for an untimed path.
+        if duration is not None and not duration > 0:
+            raise fail(
+                Reason.INVALID_INPUT,
+                f"duration must be > 0, got {duration!r}; omit duration_s for an untimed path",
+                "pose_range.duration_s",
+            )
 
     vary = top["vary"]
     if not isinstance(vary, dict):
-        raise _fail(Reason.INVALID_INPUT, "expected an object", "pose_range.vary")
+        raise fail(Reason.INVALID_INPUT, "expected an object", "pose_range.vary")
     if not vary:
-        raise _fail(Reason.INVALID_INPUT, "vary needs at least one coordinate", "pose_range.vary")
+        raise fail(Reason.INVALID_INPUT, "vary needs at least one coordinate", "pose_range.vary")
     names, grids, units, rads = [], [], [], []
     required = ("start", "stop", "unit") if coordinated else ("start", "stop", "step", "unit")
     for name, entry in vary.items():
         path = f"pose_range.vary.{name}"
         if name not in base.values_rad:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"{name!r} is not a coordinate of the base pose {base.id!r}; "
                 "an omitted coordinate is never defaulted",
                 path,
             )
-        entry = _obj(entry, path, required)
+        entry = obj(entry, path, required)
         unit = entry["unit"]
-        _check_unit(to_rad, unit, f"{path}.unit")
+        check_unit(to_rad, unit, f"{path}.unit")
         values = _path_values(entry, samples, path) if coordinated else _grid_values(entry, path)
         names.append(name)
         grids.append(values)
         units.append(unit)
-        rads.append([_convert(to_rad, v, unit, path) for v in values])
+        rads.append([convert(to_rad, v, unit, path) for v in values])
 
     if coordinated:
         index_sets = [(i,) * len(names) for i in range(samples)]
@@ -170,7 +177,7 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     else:
         total = math.prod(len(g) for g in grids)
         if total > MAX_EXPANDED_POSES:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"the grid has {total} poses; the limit is {MAX_EXPANDED_POSES}",
                 "pose_range.vary",
@@ -248,7 +255,10 @@ class CandidateSummary:
     *solved* pose **in run order** (the order the poses were run: the case's explicit poses first,
     then the expanded ones). That order is not always the physical order of a motion, so the jump
     from an explicit pose to the first expanded pose can count as a change even though nothing
-    flipped within the swept range. Unsolved and zero-force poses are skipped.
+    flipped within the swept range. On a grid of several coordinates (the first varies slowest) the
+    run order also wraps around: when an inner coordinate restarts, the previous pose is far away
+    in pose space, so a change there can be a wrap-around rather than a flip. Unsolved and
+    zero-force poses are skipped.
 
     ``checks`` are the whole-motion checks: stroke, the worst per-pose force limit and speed
     (``not_applicable`` unless the poses are a timed coordinated path).
@@ -301,16 +311,26 @@ def _unsolved_reason(r: CandidateResult) -> Reason:
     return Reason.MISSING_FIELD
 
 
+def solved_direction(r: CandidateResult) -> str | None:
+    """``"push"`` or ``"pull"`` for a result with a solved, non-zero force; ``None`` for an
+    unsolved result or a zero demand (direction ``"none"``). The one rule for which poses count
+    towards a direction change, shared with ``compare.compare_runs``."""
+    sol = r.solution if r.error is None else None
+    if sol is None or sol.force_N is None or sol.direction not in ("push", "pull"):
+        return None
+    return sol.direction
+
+
 def _direction_changes(results: Sequence[CandidateResult]) -> tuple[str, ...]:
     changes: list[str] = []
     previous: str | None = None
     for r in results:
-        sol = r.solution if r.error is None else None
-        if sol is None or sol.force_N is None or sol.direction not in ("push", "pull"):
+        direction = solved_direction(r)
+        if direction is None:
             continue  # unsolved, or zero demand ("none"): never a spurious change
-        if previous is not None and sol.direction != previous:
+        if previous is not None and direction != previous:
             changes.append(r.pose_id)
-        previous = sol.direction
+        previous = direction
     return tuple(changes)
 
 
@@ -457,7 +477,9 @@ def summarise_candidate(
             (
                 Reason.FORCE_DIRECTION_CHANGE,
                 f"{', '.join(changes)}: force direction differs from the previous solved pose in "
-                "run order (explicit poses first, then the expanded ones)",
+                "run order (explicit poses first, then the expanded ones; on a multi-coordinate grid "
+                "run order can also change at a product wrap-around, not only at the jump from the "
+                "explicit poses to the grid)",
             )
         )
 
@@ -543,6 +565,7 @@ def summarise_run(run: RunResult) -> list[CandidateSummary]:
     ]
 
 
+# The fixed columns. The requested-coordinate columns (``coordinate_columns``) go after time_s.
 SERIES_COLUMNS = (
     "candidate_id", "pose_id", "pose_index", "time_s", "force_N", "length_m", "residual_Nm",
     "status", "source",
@@ -550,18 +573,47 @@ SERIES_COLUMNS = (
 STATUS_OK = "ok"
 
 
+def coordinate_columns(case: Case) -> list[tuple[str, str, str]]:
+    """``(coordinate, column name, unit)`` for each coordinate the pose range varies, in ``vary``
+    order. The column is ``<coordinate>_<unit>`` (``PIP_flex_deg``) and the unit is the base
+    pose's own, the one the expanded poses are written in. No pose range gives no columns."""
+    if not case.pose_range:
+        return []
+    base = next((p for p in case.poses if p.id == case.pose_range["base"]), None)
+    if base is None:  # cannot happen for a parsed case; never guess a unit
+        return []
+    return [(name, f"{name}_{base.source_unit}", base.source_unit) for name in case.pose_range["vary"]]
+
+
+def _requested_cell(pose: NamedPose, coord: str, unit: str) -> float | None:
+    """The pose's requested value of ``coord`` in ``unit``; ``None`` if the pose lacks it (never
+    defaulted). A pose already in ``unit`` shows its value exactly as written."""
+    if coord not in pose.values_rad:
+        return None
+    if pose.source_unit == unit and coord in pose.source_values:
+        return pose.source_values[coord]
+    return math.degrees(pose.values_rad[coord]) if unit == "deg" else pose.values_rad[coord]
+
+
 def series_rows(run: RunResult) -> list[dict]:
     """The plot-ready table: one row per candidate and pose, in run order.
 
-    Columns are ``SERIES_COLUMNS``. An unknown number is ``""`` (an empty CSV cell), never 0,
-    and its row's ``status`` names the reason (the error of a failed pose or candidate, else
-    the solver's reason, e.g. ``load_unknown``); ``status`` is ``ok`` only when the force, the
-    length and the residual are all known. ``status`` says whether the numbers exist, not
-    whether the candidate is feasible there: a force over the rating is still ``ok``. ``source``
-    is that candidate result's own source label. ``pose_index`` is the pose's place in the case.
+    Columns are ``candidate_id``, ``pose_id``, ``pose_index``, ``time_s``, one
+    ``<coordinate>_<unit>`` column per coordinate the pose range varies (the *requested* value
+    in the base pose's unit, filled on every row including failed poses), then ``force_N``,
+    ``length_m``, ``residual_Nm``, ``status``, ``source``. An unknown number is ``""`` (an empty
+    CSV cell), never 0, and its row's ``status`` names the reason (the error of a failed pose or
+    candidate, else the solver's reason, e.g. ``load_unknown``). An explicit pose that lacks a
+    varied coordinate gets an empty cell for it, and its status is ``missing_field`` unless the
+    row already has a reason. ``status`` is ``ok`` only when the force, the length, the residual
+    and the coordinate values are all known. It says whether the numbers exist, not whether the
+    candidate is feasible there: a force over the rating is still ``ok``. ``source`` is that
+    candidate result's own source label. ``pose_index`` is the pose's place in the case.
     """
     case = run.case
     times = {p.id: p.time_s for p in case.poses}
+    poses = {p.id: p for p in case.poses}
+    columns = coordinate_columns(case)
     rows: list[dict] = []
     for cand in case.candidates:
         for index, cr in enumerate(candidate_results(run, cand)):
@@ -569,10 +621,13 @@ def series_rows(run: RunResult) -> list[dict]:
             force = None if sol is None else sol.force_N
             residual = None if sol is None else sol.residual_Nm
             length = _length(cr)
+            coords = {col: _requested_cell(poses[cr.pose_id], name, unit) for name, col, unit in columns}
             if cr.error is not None:
                 status = cr.error.value
             elif force is None or residual is None or length is None:
                 status = _unsolved_reason(cr).value
+            elif any(v is None for v in coords.values()):
+                status = Reason.MISSING_FIELD.value
             else:
                 status = STATUS_OK
             rows.append(
@@ -581,6 +636,7 @@ def series_rows(run: RunResult) -> list[dict]:
                     "pose_id": cr.pose_id,
                     "pose_index": index,
                     "time_s": _cell_number(times.get(cr.pose_id)),
+                    **{col: _cell_number(v) for col, v in coords.items()},
                     "force_N": _cell_number(force),
                     "length_m": _cell_number(length),
                     "residual_Nm": _cell_number(residual),
