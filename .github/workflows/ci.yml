@@ -7,7 +7,15 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }}, py3.12)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,5 +25,10 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: pip install -e . pytest
+      # numpy and scipy are deliberately unpinned; the log says which versions this run used.
+      - name: Show numpy and scipy versions
+        run: python -c "import numpy, scipy; print('numpy', numpy.__version__); print('scipy', scipy.__version__)"
       - name: Test (OpenSim and real-model tests skip in CI)
-        run: python -m pytest -q -p no:cacheprovider -rs
+        run: python -m pytest -q -p no:cacheprovider -rs 2>&1 | tee pytest.log
+      - name: Test floor (at least 900 passed, at most 150 skipped)
+        run: python .github/scripts/check_test_floor.py pytest.log 900 150
