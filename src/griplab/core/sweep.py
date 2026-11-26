@@ -234,7 +234,9 @@ class CandidateSummary:
     Aggregates cover the *solved* poses only; a pose that errored or has no force is listed in
     ``warnings`` and makes ``feasibility`` at best ``unassessed``. A ``None`` maximum means no
     solved pose pushes (or pulls); ``stroke_m`` is ``None`` with fewer than two known lengths
-    (the stroke check says why). ``source`` is the weakest per-pose source label.
+    (the stroke check says why). ``source`` is the weakest per-pose source label. ``reasons``
+    is why an INFEASIBLE candidate is infeasible (the failing summary checks and the reasons of
+    its infeasible poses, de-duplicated, first seen first); empty for any other feasibility.
     """
 
     candidate_id: str
@@ -255,6 +257,7 @@ class CandidateSummary:
     feasibility: Feasibility
     sampling_note: str
     source: Source | None = None
+    reasons: tuple[Reason, ...] = ()
 
 
 _SOURCE_STRENGTH = {Source.SYNTHETIC_FIXTURE: 0, Source.COMPUTED: 1, Source.REFERENCE: 2}
@@ -381,6 +384,22 @@ def _summary_feasibility(results: Sequence[CandidateResult], checks: Sequence[Ch
     return Feasibility.FEASIBLE
 
 
+def _infeasible_reasons(results: Sequence[CandidateResult], checks: Sequence[Check]) -> tuple[Reason, ...]:
+    """Why a candidate is infeasible: failing summary checks, then each infeasible pose's own
+    reasons (falling back to that pose's failing checks). De-duplicated, first seen first."""
+    seen: dict[Reason, None] = {}
+    for c in checks:
+        if c.outcome is Outcome.FAIL and c.reason is not None:
+            seen.setdefault(c.reason)
+    for r in results:
+        if r.feasibility is not Feasibility.INFEASIBLE:
+            continue
+        own = r.reasons or tuple(c.reason for c in r.checks if c.outcome is Outcome.FAIL and c.reason is not None)
+        for reason in own:
+            seen.setdefault(reason)
+    return tuple(seen)
+
+
 def summarise_candidate(
     candidate_id: str,
     results: Sequence[CandidateResult],
@@ -422,6 +441,7 @@ def summarise_candidate(
 
     rate, speed_reason = _speed(results, pose_times, mode)
     checks = (_stroke_check(results, hw), _worst_force_check(results))
+    feasibility = _summary_feasibility(results, checks)
     return CandidateSummary(
         candidate_id=candidate_id,
         n_poses=len(results),
@@ -438,9 +458,10 @@ def summarise_candidate(
         speed_reason=speed_reason,
         checks=checks,
         warnings=tuple(warnings),
-        feasibility=_summary_feasibility(results, checks),
+        feasibility=feasibility,
         sampling_note=SAMPLING_NOTE,
         source=weakest_source(r.source for r in results),
+        reasons=_infeasible_reasons(results, checks) if feasibility is Feasibility.INFEASIBLE else (),
     )
 
 

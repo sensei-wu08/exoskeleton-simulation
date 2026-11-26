@@ -19,10 +19,10 @@ from griplab.core.sweep import (
 from griplab.pipeline import resolve_reference, run_pipeline
 from griplab.report import build_report, write_bundle
 from griplab.results import CandidateResult
+from fixtures.planar import planar_sweep_raw, raw_analytic
 from fixtures.seeds import SYN
 
 REPO = Path(__file__).resolve().parent.parent.parent
-ANALYTIC = REPO / "tests" / "fixtures" / "analytic_case.json"
 T = Tolerances()
 COORDS3 = ("MCP2_flex", "PIP_flex", "DIP_flex")
 
@@ -35,10 +35,6 @@ BASE = NamedPose(
 )
 GRID = {"base": "ref", "mode": "independent_grid",
         "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}}
-
-
-def raw_analytic() -> dict:
-    return json.loads(ANALYTIC.read_text(encoding="utf-8"))
 
 
 def sweep_raw(pose_range=None, hardware="keep", poses=None) -> dict:
@@ -472,18 +468,6 @@ def test_empty_results_are_unassessed_and_never_zero():
 
 
 # ------------------------------------------------------------------ pipeline: planar flip, series, report
-
-
-def planar_sweep_raw(hardware=None, pose_range=None) -> dict:
-    """Planar finger; A on Iphalanx1 (0.025, -0.010), B on Iphalanx2 (0.02, -0.002); PIP 0..90 by 5."""
-    raw = raw_analytic()
-    raw["candidates"][0]["a"]["point_local"] = [0.025, -0.010, 0.0]
-    raw["candidates"][0]["b"]["point_local"] = [0.02, -0.002, 0.0]
-    raw["hardware"] = hardware
-    raw["pose_range"] = pose_range or {
-        "base": "ref", "mode": "independent_grid",
-        "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}}
-    return raw
 
 
 def test_direction_flip_reported():

@@ -64,7 +64,8 @@ def test_clean_run_is_completed_and_not_partial():
     assert run.source is Source.SYNTHETIC_FIXTURE
     assert run.poses[0].error is None and run.poses[0].message is None
     assert run.poses[0].actual_rad == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
-    assert len(run.summaries) == 1 and run.comparison is None  # one summary per candidate
+    assert len(run.summaries) == 1  # one summary per candidate
+    assert run.comparison.ranked == ("planar-1",) and run.comparison.label == "best among tested candidates"
     assert isinstance(run.summaries[0], CandidateSummary)
     assert run.summaries[0].candidate_id == "planar-1"
 

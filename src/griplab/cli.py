@@ -25,7 +25,7 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import CandidateSummary
+from griplab.core.sweep import CandidateSummary, weakest_source
 from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
 from griplab.report import build_report, input_sha256, series_rows, to_jsonable, write_bundle
 
@@ -290,6 +290,19 @@ def _summary_line(s: CandidateSummary) -> str:
     )
 
 
+def _comparison_line(run) -> str:
+    """``comparison: best among tested candidates: <ranked ids or none> [<weakest source>]``.
+
+    Candidates left out of the ranking are counted, never hidden, and the weakest source label
+    of the candidates is always shown (hard rule 2)."""
+    c = run.comparison
+    left_out = len(c.unassessed) + len(c.ineligible)
+    note = f" ({len(c.unassessed)} unassessed, {len(c.ineligible)} infeasible, not ranked)" if left_out else ""
+    source = weakest_source(s.source for s in run.summaries)
+    shown = "no source" if source is None else source.value
+    return f"comparison: {c.label}: {', '.join(c.ranked) or 'none'}{note} [{shown}]"
+
+
 _HEAD_OK = "OK:"
 _HEAD_CANDIDATE_ERRORS = "COMPLETED WITH CANDIDATE ERRORS:"
 
@@ -355,6 +368,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     for pose in run.poses:
         lines.extend(_candidate_line(pose.pose_id, cr) for cr in pose.candidates)
     lines.extend(_summary_line(s) for s in run.summaries if s.n_poses > 1)
+    if run.comparison is not None and any(s.n_poses > 1 for s in run.summaries):
+        lines.append(_comparison_line(run))
     lines.extend(f"note: {line}" for line in run.logs)
     return lines
 

@@ -5,7 +5,8 @@ Pure Python; it takes a backend and never imports opensim or griplab.osim. For e
 a candidate it computes the actuator geometry, solves the single target coordinate, runs the
 checks and combines them into a feasibility with its reasons and a verdict that names the
 sources. After the poses it adds one ``CandidateSummary`` per candidate over the whole pose set
-(``core.sweep``). The coupled solver arrives in a later version.
+(``core.sweep``) and a feasibility-filtered ``Comparison`` of them (``core.compare``). The
+coupled solver arrives in a later version.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import dataclasses
 from griplab.core.actuator import actuator_geometry
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import Candidate, Case, Hardware
+from griplab.core.compare import compare_candidates
 from griplab.core.demand import Demand, compute_demand
 from griplab.core.feasibility import (
     check_direction,
@@ -186,6 +188,8 @@ def run_pipeline(
     # Over every pose of the case: a pose that failed or was never reached is an errored
     # placeholder, so a candidate is never summarised on its successful poses alone.
     run.summaries = summarise_run(run)
+    # One honest ranking of the tested candidates (feasible ones only); None with nothing to rank.
+    run.comparison = compare_candidates(run.summaries) if run.summaries else None
     return run
 
 
