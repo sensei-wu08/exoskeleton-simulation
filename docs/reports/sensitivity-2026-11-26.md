@@ -5,7 +5,7 @@
 - Model path: `C:\Users\michael\Michael Doc\All Coding\Claude code\Prosthetics_research\Simulation - prosthetics y1\wrist.osim`
 - Model SHA-256: `b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa` (hash check against the case's pinned hash: match)
 - OpenSim version: 4.6-2026-03-31-d6972f9e6
-- Git commit: ec3288473b36a929881368d370940c63eb19a4aa (working tree clean)
+- Git commit: e7d30c59c3bc1442807666e12a8d5bdd12b6fb32 (working tree clean)
 - Cases: one pose `cases/first_case_pip_synthetic.json` (`wrist-pip-static-001`, candidate `pip-dorsal`); sweep `cases/first_case_pip_sweep.json` (`wrist-pip-sweep-001`, 20 poses)
 - Source labels: backend result `computed`; attachment points `synthetic_fixture` (placeholders, not real mounting data); hardware profile synthetic-actuator-v0 (synthetic_test_only) (invented ratings); load `first-case provisional contact`. The forces and verdicts below are therefore labelled `synthetic_fixture`, not `computed`: only the kinematics (holding torque, R) come from the OpenSim model, and every attachment point and rating is a placeholder.
 - Scope: this is a numerical and assumption sensitivity of a static model, not a physical validation. It is not a safety, motor-selection or powered-testing result; physical_validation stays unassessed.
@@ -67,7 +67,7 @@ Same case and verdict definition; only the near-zero R threshold changes. An act
 
 Case `wrist-pip-static-001`, pose `ref` (elbow_flexion 0, pro_sup 0, MCP2_lateral 0, MCP2_flex 30, PIP_flex 45, DIP_flex 20, thumb_abd 0, thumb_flex 0, deviation 0, flexion 0; deg). Load on `Iphalanx3` at local (0.001614, -0.023009, 0.004969) m, force (0.0, -1.0, 0.0) N in frame 'ground' (source: first-case provisional contact). Candidate `pip-dorsal` (source synthetic_fixture): A on Iphalanx1 at local (-0.0095, -0.03, 0.008) m, B on Iphalanx2 at local (-0.01, -0.012, 0.0) m. Each row changes one assumption of this case and re-runs the whole pipeline.
 
-Outputs: the force the actuator must supply on the target coordinate (positive is push, negative is pull), and the holding torque of PIP_flex. The assist torque is assist fraction x (holding torque - human contribution) = 1 x (holding - 0.0 N·m) = 0.0541966 N·m at the default. The holding torque depends on the load and the pose only, so an attachment change leaves it unchanged. The verdict in each force note is judged against synthetic hardware on a synthetic mount.
+Outputs: the force the actuator must supply on the target coordinate (positive is push, negative is pull), and the holding torque of PIP_flex. The assist torque is assist fraction x (holding torque - human contribution) = 1 x (holding - 0.0 N·m) = 0.0541966 N·m at the default. The holding torque depends on the load and the pose only, so an attachment change leaves it unchanged. The verdict in each force note is judged against: synthetic hardware, synthetic mount.
 
 | Input | Output | Value | Change | Relative change | Note |
 | --- | --- | --- | --- | --- | --- |
