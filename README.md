@@ -1,19 +1,26 @@
 # griplab
 
-griplab works out how hard a straight actuator fixed to a finger must push or pull to help the
-finger hold a load. You give it a hand pose, a force on the fingertip and the two points where the
-actuator is attached. It tells you the force needed, and whether your actuator can supply it.
-It uses the OpenSim `Wrist_Model` and looks at still poses only (static, external load only).
+[![CI](https://github.com/sensei-wu08/exoskeleton-simulation/actions/workflows/ci.yml/badge.svg)](https://github.com/sensei-wu08/exoskeleton-simulation/actions/workflows/ci.yml) ![Python 3.12](https://img.shields.io/badge/python-3.12-blue) ![OpenSim 4.6](https://img.shields.io/badge/OpenSim-4.6-orange)
+
+griplab works out how hard a straight actuator fixed to a finger must push or pull to help the finger hold a load. You give it a hand pose,
+a force on the fingertip and the two points where the actuator is attached. It tells you the force needed, and whether your actuator can supply it.
+It uses the OpenSim `Wrist_Model` and looks at still poses only (static, external load only). It was built for the Grip Lab prosthetics
+research, to size a finger-exoskeleton actuator on paper before any hardware is bought or tested.
 
 It is not a validated simulation, a motor selection or a safety result.
 Its results are not approval for powered testing on a person.
 
+A real run on the model, with a placeholder mount and a synthetic test actuator ([explained below](#a-worked-example)):
+
+    $ griplab run cases/first_case_pip_synthetic.json --out results
+    OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]
+    ...                                                  (holding torque lines)
+    ref pip-dorsal PIP_flex: 14.9092 N (push) — feasible — synthetic mount, synthetic hardware
+
 ## What problem it solves
 
-A load at the fingertip, such as holding a cup, needs a torque at each finger joint to hold the
-finger still. An exoskeleton actuator mounted at points A and B on the finger supplies part of that torque
-through its leverage, which changes as the finger bends. So: what force must it supply, in which direction,
-and can the chosen actuator supply it across the poses you care about? You get:
+A load at the fingertip, such as holding a cup, needs a torque at each finger joint to hold the finger still. An exoskeleton actuator mounted at points A and B
+on the finger supplies part of that torque through its leverage, which changes as the finger bends. So: what force must it supply, in which direction, and can the chosen actuator supply it across the poses you care about? You get:
 - the joint torques needed to hold the load;
 - the axial force the actuator must supply (push or pull) to assist the target joint;
 - the torque the actuator cannot supply (the residual);
@@ -36,10 +43,16 @@ and can the chosen actuator supply it across the poses you care about? You get:
 7. **Compare candidates:** over many poses, only feasible mounts are ranked ("best among tested").
 8. **Result folder:** a new folder holds the report and tables; every number says where it came from.
 
+| Category | Technology | What it does here |
+|---|---|---|
+| Language and maths | Python 3.12, NumPy, SciPy | The tool itself; vector maths; `linprog` and `lsq_linear` in the coupled multi-actuator solver |
+| Model | OpenSim 4.6 | Loads the `Wrist_Model`, sets poses, gives the kinematics; actuator cross-check |
+| Tests / CI | pytest, GitHub Actions | The test suite; CI on Ubuntu and Windows (without OpenSim) |
+
 ## Quick start
 
-Setup (Windows, conda). The OpenSim model file is not in this repository; point to your local copy.
-`env/griplab-win-64.lock.txt` is the exact resulting environment (Python 3.12, OpenSim 4.6).
+You need: Windows; conda; and your own copy of the OpenSim model file `wrist.osim` (it is not in this repository; you give its
+path in `GRIPLAB_MODEL`). `env/griplab-win-64.lock.txt` is the exact resulting environment (Python 3.12, OpenSim 4.6).
 
     conda create -y -n griplab --file env/exo-opensim-win-64.lock.txt
     conda install -y -n griplab --freeze-installed -c opensim-org -c conda-forge pytest scipy
@@ -55,8 +68,7 @@ First, a run that needs no model. `--backend analytic` swaps OpenSim for a small
     comparison: best among tested candidates: planar-1 [synthetic_fixture]
     bundle: results/<run_id>
 
-The finger and actuator are synthetic, so the -3.5 N pull only shows the install works. Then the
-real model, holding torques only (model path: `--model`, else the case's `model.path`, else `GRIPLAB_MODEL`):
+The finger and actuator are synthetic, so the -3.5 N pull only shows the install works. Then the real model, holding torques only (model path: `--model`, else the case's `model.path`, else `GRIPLAB_MODEL`):
 
     $ griplab run cases/first_case_load_only.json --out results
     OK: 1 pose(s) computed
@@ -65,15 +77,13 @@ real model, holding torques only (model path: `--model`, else the case's `model.
     ref  holding_torque:DIP_flex: 0.0230252 N·m [ok]
     ref  assistance_target:PIP_flex: 0.0541966 N·m [ok]
     ref  reference_regression: 0 N·m [pass]
-    bundle: results/<run_id>
 
-`reference_regression: 0 [pass]`: the torques match the preserved first-case reference exactly.
-OpenSim's `Couldn't find file '*.vtp'` lines do not affect results ([why](docs/user-guide.md#warnings-you-can-ignore)).
+`reference_regression: 0 [pass]`: the torques match the preserved first-case reference exactly. OpenSim's `Couldn't find file '*.vtp'` lines do not affect results ([why](docs/user-guide.md#warnings-you-can-ignore)).
 `python -m griplab.cli ...` works the same. Also: `griplab smoke <model.osim> [--expected-sha256 HEX] [--json-out FILE]` (load and initialise; print identity and counts) and `griplab audit <model.osim> --out FILE` (machine-readable audit of bodies, joints, coordinates, forces).
 
 ## A worked example
 
-`cases/first_case_pip_synthetic.json` asks: at the first-case pose, with 1 N pulling down on the fingertip, what must a placeholder actuator across the PIP joint supply? Its main sections, trimmed:
+`cases/first_case_pip_synthetic.json` (the run at the top) asks: at the first-case pose, with 1 N pulling down on the fingertip, what must a placeholder actuator across the PIP joint supply? Its main sections, trimmed:
 
     "poses": [{"id": "ref", "unit": "deg", "values": {"MCP2_flex": 30, "PIP_flex": 45, ...}}],
     "load": {"body": "Iphalanx3", "force": [0.0, -1.0, 0.0], "force_frame": "ground", ...},
@@ -92,14 +102,8 @@ OpenSim's `Couldn't find file '*.vtp'` lines do not affect results ([why](docs/u
 | `tolerances` | Optional overrides of the numerical defaults (approved as final on 2026-11-26). |
 | `pose_range` | Optional (not used here). Expands one pose into a sweep of poses. |
 
-`griplab run cases/first_case_pip_synthetic.json --out results` prints the torque lines above, then:
-
-    OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]
-    ref pip-dorsal PIP_flex: 14.9092 N (push) — feasible — synthetic mount, synthetic hardware
-    comparison: best among tested candidates: pip-dorsal [synthetic_fixture]
-
-- **`14.9092 N`**: PIP needs 0.0541966 N·m and the leverage there is 0.003635 m/rad
-  (`transmission:PIP_flex` in `per_pose.csv`): 0.0541966 / 0.003635 ≈ 14.91 N.
+The run prints the same torque lines as the load-only run, then `14.9092 N (push) — feasible — synthetic mount, synthetic hardware`:
+- **`14.9092 N`**: PIP needs 0.0541966 N·m and the leverage there is 0.003635 m/rad (`transmission:PIP_flex` in `per_pose.csv`): 0.0541966 / 0.003635 ≈ 14.91 N.
 - **`(push)`**: the force is positive, so the actuator pushes A and B apart.
 - **`feasible`**: push is allowed, 14.9 N < 20 N rating, length 35.7 mm is inside 20–70 mm, residual 0.
 - **`synthetic mount, synthetic hardware`**: A, B and the actuator are placeholders: not a design answer.
@@ -109,8 +113,7 @@ OpenSim's `Couldn't find file '*.vtp'` lines do not affect results ([why](docs/u
 The first line (the head) gives the outcome:
 - `OK:`: completed, and at least one candidate is feasible, or there were no candidates.
 - `COMPLETED, NO FEASIBLE CANDIDATE:`: completed; no candidate is feasible. A valid answer, not an error.
-- `COMPLETED WITH CANDIDATE ERRORS:`: completed, but at least one mount could not be computed.
-- `COMPLETED WITH POST-PROCESSING ERRORS:`: poses ran, but the summaries or comparison were not made.
+- `COMPLETED WITH CANDIDATE ERRORS:` a mount could not be computed; `COMPLETED WITH POST-PROCESSING ERRORS:` summaries or comparison not made.
 - `PARTIAL:` some poses failed; `FAILED:` the run did not complete.
 - `REFERENCE MISMATCH:` (then `COMPLETED WITH REFERENCE MISMATCH:`): torques differ from the reference.
 
@@ -125,15 +128,13 @@ The first line (the head) gives the outcome:
 | 6 | Completed, but the preserved-reference check failed |
 | 7 | Completed, but the per-candidate summaries or the candidate comparison could not be made |
 
-If more than one applies, the order is 1, then 6, then 5, then 7, then 0. A failed candidate mount does
-not change the exit code. Each run writes a new folder `<out>/<run_id>/` and never overwrites one:
+If more than one applies, the order is 1, then 6, then 5, then 7, then 0. A failed candidate mount does not change the exit code. Each run writes a new folder `<out>/<run_id>/` and never overwrites one:
 - `report.json`: the full record: inputs, model identity, every pose, check and verdict.
 - `per_pose.csv`: one row per output (torque, force, residual, length, leverage), with status and source.
 - `series.csv`: a plot-ready table, one row per candidate and pose.
 - `COMPLETE.json`: written last, and only when the run completed.
 
-Every value has a source: `computed` (worked out on the model), `reference` (the preserved first case) or `synthetic_fixture` (placeholder or test data, or judged against synthetic hardware).
-More: [the result bundle](docs/user-guide.md#result-bundle), [head-line rules](docs/user-guide.md#head-line-rules).
+Every value has a source: `computed` (worked out on the model), `reference` (the preserved first case) or `synthetic_fixture` (placeholder or test data, or judged against synthetic hardware). More: [the result bundle](docs/user-guide.md#result-bundle), [head-line rules](docs/user-guide.md#head-line-rules).
 
 ## Your own case
 
@@ -141,16 +142,12 @@ More: [the result bundle](docs/user-guide.md#result-bundle), [head-line rules](d
 2. Check it with `--backend analytic`: a malformed field is refused (exit 2). Only a case using just `MCP2_flex`, `PIP_flex` and `DIP_flex` then runs fully on the test finger.
 3. Run it on the model: `griplab run my_case.json --out results`.
 
-Every field: [case file](docs/user-guide.md#case-file). Many poses: [pose sweeps](docs/user-guide.md#pose-sweeps),
-`cases/first_case_pip_sweep.json` (load fixed in the world), `cases/first_case_pip_sweep_bodyload.json` (in
-`Iphalanx3`). Several joints and actuators: [coupled runs](docs/user-guide.md#coupled-runs), `cases/first_case_coupled_synthetic.json`.
+Every field: [case file](docs/user-guide.md#case-file). Many poses: [pose sweeps](docs/user-guide.md#pose-sweeps), `cases/first_case_pip_sweep.json` (load fixed in the world), `cases/first_case_pip_sweep_bodyload.json` (in `Iphalanx3`). Several joints and actuators: [coupled runs](docs/user-guide.md#coupled-runs), `cases/first_case_coupled_synthetic.json`.
 
 ## What it does not do
 
-- **Static only.** No dynamics or power (the model's masses and inertias are zero). Poses carry a time only on
-  a timed path; the only speed result is the largest length rate between sampled poses, against the rating.
-- **External load only.** No hand weight, muscle or passive forces, or contact solving.
-- **Not checked at all:** collision, clearance, buckling, bracket loads, skin pressure, comfort (`unassessed`).
+- **Static only.** No dynamics or power (the model's masses and inertias are zero). Poses carry a time only on a timed path; the only speed result is the largest length rate between sampled poses, against the rating.
+- **External load only.** No hand weight, muscle or passive forces, or contact solving. **Not checked at all:** collision, clearance, buckling, bracket loads, skin pressure, comfort (`unassessed`).
 - **Placeholders.** The `cases/` mounts and actuator are `synthetic_fixture` / `synthetic_test_only`, not real.
 - **Local tool.** One person, one computer, no server ([`docs/deployment-scope.md`](docs/deployment-scope.md)).
 
@@ -169,32 +166,35 @@ Last verified 2026-11-26: `python -m pytest -q --require-opensim` with `GRIPLAB_
 - **Reference torques** reproduced exactly: MCP 0.0738791, PIP 0.0541966, DIP 0.0230252 N·m.
 - **Leverage** matches finite differences and OpenSim's `PointToPointActuator` (~1e-11 m/rad), PIP 0–90°.
 - **First mount (synthetic):** placeholder `pip-dorsal` needs +14.909 N push; feasible on the test actuator.
-- **Sweep (synthetic, PIP 0–90° in 5° steps):** push turns to pull at PIP 70°; peaks 98.8 N push, 228.8 N pull, stroke 6.18 mm: infeasible for the 20 N placeholder.
-  Near 70° the leverage is near zero and the peak depends on the step (1442 N at 1.25°): a sampled peak there is a lower bound, not the peak.
-- **Load frame matters:** with the force fixed in the fingertip frame `tau_PIP` is constant (0.0544628 N·m);
-  fixed in the world it varies 0.0318–0.0550 N·m. They are different loads.
+- **Sweep (synthetic, PIP 0–90° in 5° steps):** push turns to pull at PIP 70°; peaks 98.8 N push, 228.8 N pull, stroke 6.18 mm: infeasible for the 20 N placeholder. Near 70° the leverage is near zero and the peak depends on the step (1442 N at 1.25°): a sampled peak there is a lower bound, not the peak ([sensitivity report](docs/reports/sensitivity-2026-11-26.md)).
+- **Load frame matters:** with the force fixed in the fingertip frame `tau_PIP` is constant (0.0544628 N·m); fixed in the world it varies 0.0318–0.0550 N·m. They are different loads.
 
-Still open, needing a person: real attachment points (G0.2), a second-machine run, a physical review and a bench check.
-See [`docs/reproduce.md`](docs/reproduce.md), [`docs/physical-review-checklist.md`](docs/physical-review-checklist.md), [`docs/bench-protocol.md`](docs/bench-protocol.md),
-[`docs/traceability.md`](docs/traceability.md), [the sensitivity report](docs/reports/sensitivity-2026-11-26.md) and [`docs/PROGRESS.md`](docs/PROGRESS.md).
+## What's next
+
+- **Needs a person:** measure the real mount positions (G0.2) and get the real actuator ratings. Tracked item by item in [`docs/traceability.md`](docs/traceability.md) and [`docs/PROGRESS.md`](docs/PROGRESS.md).
+- **Needs a person:** the second-computer check ([`docs/reproduce.md`](docs/reproduce.md)), the physical review ([`docs/physical-review-checklist.md`](docs/physical-review-checklist.md)) and the bench check ([`docs/bench-protocol.md`](docs/bench-protocol.md)).
+- **Optional decision:** should the solver's internal tolerances and the pose-matching tolerances become per-case settings, like the others? Today they are fixed in code.
+- **Optional decision:** should a coupled sweep get a real stroke check, so it can reach a verdict? Today it is always `unassessed`.
 
 ## Tests
 
-`python -m pytest -q` skips the OpenSim tests without opensim or the model; add `--require-opensim` to make those skips failures.
-Three layers: maths on an analytic planar finger, real OpenSim runs, and honesty rules (labels, nulls, no clamping). CI has no
-OpenSim and newer numpy/scipy, so the local `--require-opensim` run is the trusted gate ([CI versus local versions](docs/reproducibility-notes.md#ci-versus-local-versions)).
+`python -m pytest -q` skips the OpenSim tests without opensim or the model; add `--require-opensim` to make those skips failures. Three layers: maths on an analytic planar finger,
+real OpenSim runs, and honesty rules (labels, nulls, no clamping). CI has no OpenSim and newer numpy/scipy, so the local `--require-opensim` run is the trusted gate ([CI versus local versions](docs/reproducibility-notes.md#ci-versus-local-versions)).
 
 ## Repository layout
 
     src/griplab/core/  pure maths, no OpenSim: parsing, units, demand, geometry, solver, checks, sweeps, comparison, test finger
     src/griplab/osim/  OpenSim layer: model loading, audit, kinematics backend, actuator cross-check
-    src/griplab/       pipeline.py (runs a case), results.py (run-result records), reference.py (reference
-                       check), report.py (report.json, CSVs, atomic bundle), sensitivity.py (coarse-vs-fine
-                       sampling, sensitivity report), cli.py (the griplab command)
-    cases/ examples    scripts/ sensitivity_report.py    reference/ first-case reference (read-only)
-    tests/ test suite  docs/ user-guide.md, progress, reproducibility, OpenSim actuator notes, deployment
-                       scope, reproduction, physical review, bench, traceability; reports/
+    src/griplab/       pipeline.py (runs a case), results.py (run-result records), reference.py (reference check), report.py
+                       (report.json, CSVs, atomic bundle), sensitivity.py (coarse-vs-fine sampling, sensitivity report), cli.py
+    cases/ examples    scripts/ sensitivity_report.py    reference/ first-case reference (read-only)    tests/ test suite
+    docs/              user-guide.md, progress, reproducibility, OpenSim actuator notes, deployment scope, reproduction, physical review, bench, traceability; reports/
 
 ## For contributors
 
 Project rules for contributors and AI agents are in [`AGENTS.md`](AGENTS.md).
+
+## Credits
+
+<!-- Michael: confirm credits -->
+Rebuilt by Michael as a one-person repository. The preserved first-case reference (`reference/first-case/`) comes from the Grip Lab team's original work.
