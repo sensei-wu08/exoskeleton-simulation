@@ -10,7 +10,7 @@ How to read it:
   table).
 - **Files** are under `src/griplab/` unless a path starts with `cases/`, `docs/`, `env/`,
   `reference/` or `tests/`. Tests are `file::test_name`, with the file path relative to
-  `tests/` (for example `core/test_case.py` is `tests/core/test_case.py`). Every test name
+  `tests/` (a name starting `core/` is under `tests/core/`, and one starting `osim/` is under `tests/osim/`). Every test name
   here was checked against the repo, except the T20a ones below.
 - **Human** is `human` where the item needs a person and cannot be shown by code. `partly human: ...`
   says which part still needs a person. `-` means the item is shown by tests and files alone.
