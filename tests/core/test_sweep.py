@@ -431,6 +431,58 @@ def test_speed_ignores_poses_not_in_pose_times_and_unknown_when_a_timed_pose_fai
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.MISSING_FIELD
 
 
+def _speed_check(s):
+    (c,) = [c for c in s.checks if c.name == "speed"]
+    return c
+
+
+def test_speed_over_the_rating_makes_the_summary_infeasible():  # CP4 I1
+    from dataclasses import replace
+    results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
+    hw = replace(SYN, speed_m_per_s=0.001)  # 1 mm/s against a 0.010 m/s path
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", hw, T)
+    c = _speed_check(s)
+    assert c.outcome is Outcome.FAIL and c.reason is Reason.SPEED_EXCEEDED
+    assert c.value == pytest.approx(0.010) and c.threshold == 0.001
+    assert s.feasibility is Feasibility.INFEASIBLE and Reason.SPEED_EXCEEDED in s.reasons
+
+
+def test_timed_path_with_no_speed_rating_is_unassessed():  # CP4 I1
+    results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", SYN, T)  # SYN: speed None
+    c = _speed_check(s)
+    assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.LIMIT_UNKNOWN
+    assert s.feasibility is Feasibility.UNASSESSED and s.reasons == ()
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", None, T)  # no hardware
+    assert _speed_check(s).reason is Reason.LIMIT_UNKNOWN and s.feasibility is Feasibility.UNASSESSED
+
+
+def test_timed_path_under_the_speed_rating_passes():  # CP4 I1
+    from dataclasses import replace
+    results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
+    hw = replace(SYN, speed_m_per_s=0.5)
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", hw, T)
+    c = _speed_check(s)
+    assert c.outcome is Outcome.PASS and c.threshold == 0.5 and s.feasibility is Feasibility.FEASIBLE
+
+
+def test_untimed_speed_check_is_not_applicable_and_changes_no_result():  # CP4 I1
+    from dataclasses import replace
+    results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
+    for hw in (SYN, replace(SYN, speed_m_per_s=0.001)):  # a rating is never read without a rate
+        s = summarise_candidate("c", results, {"a": None, "b": None}, "coordinated", hw, T)
+        c = _speed_check(s)
+        assert c.outcome is Outcome.NOT_APPLICABLE and c.reason is Reason.NOT_TIMED
+        assert s.feasibility is Feasibility.FEASIBLE
+    one = summarise_candidate("c", [results[0]], {"a": 0.0}, "coordinated", SYN, T)
+    assert _speed_check(one).reason is Reason.SINGLE_POSE
+    failed_mid = summarise_candidate(
+        "c", [result("a", 1.0, 0.04), failed("b"), result("c", 1.0, 0.05)],
+        {"a": 0.0, "b": 1.0, "c": 2.0}, "coordinated", SYN, T)
+    assert _speed_check(failed_mid).outcome is Outcome.NOT_APPLICABLE
+    assert _speed_check(failed_mid).reason is Reason.MISSING_FIELD
+
+
 def test_direction_changes_follow_run_order_and_skip_none_and_unsolved():
     results = [
         result("a", 1.0, 0.04), result("z", 0.0, 0.04),  # zero demand: skipped, never a change

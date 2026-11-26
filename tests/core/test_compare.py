@@ -169,6 +169,7 @@ def test_rationale_names_objective_eligibility_unresolved_checks_and_the_source(
     r = compare_candidates([feasible(source=SYN)]).rationale
     assert "min_peak_force" in r and "Only feasible candidates are ranked" in r
     assert "unassessed and infeasible are not" in r
+    assert "speed rating on a timed coordinated path" in r  # CP4 I1: speed is part of feasibility
     for name in UNMODELLED:
         assert name in r
     assert "physical_validation unassessed" in r

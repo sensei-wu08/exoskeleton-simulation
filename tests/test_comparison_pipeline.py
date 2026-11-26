@@ -35,6 +35,35 @@ def test_a_push_only_candidate_on_the_flip_is_ineligible_for_the_direction_reaso
     assert run.summaries[0].reasons == reasons
 
 
+def _timed_raw(speed, unit="mm/s"):
+    hw = {**SYN_HW, "speed": speed, "speed_unit": unit if speed is not None else None}
+    hw = {k: v for k, v in hw.items() if v is not None or k == "speed"}
+    pose_range = {"base": "ref", "mode": "coordinated", "samples": 5, "duration_s": 2,
+                  "vary": {"PIP_flex": {"start": 0, "stop": 20, "unit": "deg"}}}
+    return planar_sweep_raw(hardware=hw, pose_range=pose_range)
+
+
+def test_a_timed_path_over_the_speed_rating_is_infeasible_and_never_ranked():  # CP4 I1
+    run = run_pipeline(parse_case(_timed_raw(0.5)), PlanarFinger())  # 0.5 mm/s; the path moves at about 0.95 mm/s
+    (s,) = run.summaries
+    assert s.max_length_rate_m_per_s is not None and s.max_length_rate_m_per_s > 0.0005
+    assert s.feasibility.value == "infeasible" and Reason.SPEED_EXCEEDED in s.reasons
+    assert run.comparison.ranked == ()
+    assert Reason.SPEED_EXCEEDED in run.comparison.ineligible["planar-1"]
+
+
+def test_a_timed_path_with_no_speed_rating_is_unassessed_and_never_ranked():  # CP4 I1
+    run = run_pipeline(parse_case(_timed_raw(None)), PlanarFinger())
+    (s,) = run.summaries
+    assert s.max_length_rate_m_per_s is not None and s.feasibility.value == "unassessed"
+    assert run.comparison.ranked == () and run.comparison.unassessed == ("planar-1",)
+
+
+def test_a_timed_path_under_the_speed_rating_is_ranked():  # CP4 I1
+    run = run_pipeline(parse_case(_timed_raw(1000.0)), PlanarFinger())  # 1 m/s
+    assert run.summaries[0].feasibility.value == "feasible" and run.comparison.ranked == ("planar-1",)
+
+
 def test_pipeline_without_hardware_ranks_nobody():
     run = run_pipeline(parse_case(planar_sweep_raw()), PlanarFinger())  # no hardware: stroke unassessed
     assert run.comparison.ranked == () and run.comparison.unassessed == ("planar-1",)

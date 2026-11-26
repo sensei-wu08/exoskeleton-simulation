@@ -46,7 +46,7 @@ import numpy as np
 
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
 from griplab.core.case import Case, Hardware, NamedPose, Tolerances, _check_unit, _convert, _fail, _num, _obj
-from griplab.core.feasibility import check_stroke
+from griplab.core.feasibility import check_speed, check_stroke
 from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
 from griplab.results import CandidateResult, RunResult
@@ -443,7 +443,11 @@ def summarise_candidate(
         warnings.append((Reason.FORCE_DIRECTION_CHANGE, ", ".join(changes)))
 
     rate, speed_reason = _speed(results, pose_times, mode)
-    checks = (_stroke_check(results, hw), _worst_force_check(results))
+    checks = (
+        _stroke_check(results, hw),
+        _worst_force_check(results),
+        check_speed(rate, hw, speed_reason=speed_reason),  # speed_reason is None only with a rate
+    )
     feasibility = _summary_feasibility(results, checks)
     return CandidateSummary(
         candidate_id=candidate_id,

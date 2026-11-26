@@ -85,6 +85,9 @@ def _rationale(objective: str, summaries: Sequence[CandidateSummary]) -> str:
     return (
         f"objective {objective}: the smallest peak force, max(max_push_N, max_pull_N), then the "
         "smallest stroke. Only feasible candidates are ranked; unassessed and infeasible are not. "
+        "Feasible means every modelled check passed: each pose's checks, the whole-motion force "
+        "limit and stroke, and the speed rating on a timed coordinated path (an unrated speed on "
+        "a timed path is unassessed, so such a candidate is not ranked). "
         "The result is the best of the candidates supplied, on discrete sampled poses. Not "
         f"modelled, so unresolved: {', '.join(UNMODELLED)}; physical_validation unassessed. "
         f"sources: {shown}."
