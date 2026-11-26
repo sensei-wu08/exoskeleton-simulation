@@ -4,7 +4,8 @@ for each candidate, and per-pose CSV rows.
 Pure Python; it takes a backend and never imports opensim or griplab.osim. For each pose with
 a candidate it computes the actuator geometry, solves the single target coordinate, runs the
 checks and combines them into a feasibility with its reasons and a verdict that names the
-sources. The coupled solver and the multi-pose summaries arrive in later versions.
+sources. After the poses it adds one ``CandidateSummary`` per candidate over the whole pose set
+(``core.sweep``). The coupled solver arrives in a later version.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
+from griplab.core.sweep import summarise_run
 from griplab.reference import (
     REFERENCE_CHECK_NAME,
     ReferenceRecord,
@@ -181,6 +183,9 @@ def run_pipeline(
         run.execution = Execution.FAILED
         run.logs.append(f"unexpected error: {type(exc).__name__}: {exc}")
         _log_poses_not_run(case, run)
+    # Over every pose of the case: a pose that failed or was never reached is an errored
+    # placeholder, so a candidate is never summarised on its successful poses alone.
+    run.summaries = summarise_run(run)
     return run
 
 

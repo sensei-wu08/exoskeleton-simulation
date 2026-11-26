@@ -63,7 +63,7 @@ def test_clean_run_is_completed_and_not_partial():
     assert run.source is Source.SYNTHETIC_FIXTURE
     assert run.poses[0].error is None and run.poses[0].message is None
     assert run.poses[0].actual_rad == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
-    assert run.summaries == [] and run.comparison is None
+    assert len(run.summaries) == 1 and run.comparison is None  # one summary per candidate
 
 
 def test_failed_pose_message_is_recorded():

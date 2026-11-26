@@ -256,7 +256,7 @@ def test_candidates_are_reported_with_their_sources_not_as_comparison(tmp_path):
     out = tmp_path / "out"
     assert run_analytic(write_case(tmp_path), out) == 0
     rep = report_of(out)
-    assert rep["summaries"] == [] and rep["comparison"] is None  # not built yet
+    assert len(rep["summaries"]) == 1 and rep["comparison"] is None  # comparison not built yet
     assert not any("not evaluated" in line for line in rep["logs"])
     (cand,) = rep["poses"][0]["candidates"]
     assert cand["geometry"]["source"] == "synthetic_fixture"
