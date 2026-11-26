@@ -39,11 +39,11 @@ motor selection or a safety result.
 |---|---|---|
 | M0 | Load the real model, verify a pose, reproduce the first-case holding torques, CLI and result bundle | **Done** (checkpoint `cp-2`) |
 | M1 | Actuator geometry and leverage, force solver, limit checks, end-to-end mount run, OpenSim actuator cross-check | **Done** (checkpoint `cp-3`) |
-| M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (CP4 findings fixed; `cp-4` tag not yet made) |
+| M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (checkpoint `cp-4`) |
 | M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Next** |
 | V | Verification and handover evidence pack | Planned |
 
-The test suite has 1102 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
+The test suite has 1122 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
 Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ### What has been verified

@@ -1,5 +1,18 @@
 # griplab progress
 
+## 2026-11-26 - post-S6 review fixes (branch `fix/post-s6-review`, one PR)
+A final review of `main` after S6 found the items below; this PR fixes them. No new feature.
+- Behaviour changes (each written test-first):
+  - Sampling sensitivity: a fine-run direction change is "new" only if no coarse-run change interval brackets it. The interval runs from the previous solved pose to the change pose (closed range for one varied coordinate, per-coordinate bounding box for several). On the planar fixture the fine flip at 32.5° is the coarse flip (30°, 35°] seen more closely, so it is no longer reported as new; a pair of flips that fall between two agreeing coarse samples still is. Zero leverage stays matched by value: it belongs to one pose, not to a step between two. README and the direction-change warning now say that on a multi-coordinate grid the run order can also change at a product wrap-around.
+  - `summarise_run` is guarded like the comparison: an exception leaves the finished poses, sets summaries to `[]` and the comparison to `None`, logs `summaries not made: ...` (an unexpected error says so) and the bundle is still written.
+  - `pose_range.duration_s <= 0` is refused (`INVALID_INPUT` at `pose_range.duration_s`); before, 0 was accepted and treated as untimed.
+  - `series.csv` gains one `<coord>_<unit>` column per varied coordinate (for example `PIP_flex_deg`) with the requested value on every row, failed poses included. An explicit pose lacking the coordinate has an empty cell and a status reason (`missing_field` unless the row already has one).
+- Refactor (no behaviour change): the shared field parsers moved from private helpers in `core/case.py` to public names in `core/parsing.py`; `case.py` and `sweep.py` both import from it. The lazy import of `sweep` inside `case.py` stays, because `sweep` still needs the case dataclasses.
+- Tests: `test_sweep_cases_expand_to_twenty_poses` no longer needs OpenSim or the model, so CI now validates the two committed sweep case files.
+- CI: a floor (fails under 900 passed or over 150 skipped, `.github/scripts/check_test_floor.py`), a `windows-latest` job next to `ubuntu-latest` (Python 3.12), and numpy and scipy versions printed in the log (still unpinned).
+- Docs: README M2 row names checkpoint `cp-4`; `AGENTS.md` Commands block adds `export PYTHONPATH=src` and explains why (the env's editable install points at the main checkout), Layout lists `sensitivity.py` and `core/parsing.py`, and the status line says M0–M2 are done and M3 (Task 19) is next.
+- Tests: 1122 passed, 0 skipped, 0 failed (`--require-opensim`, model set). Without the model (CI-like, run locally with OpenSim installed): 1016 passed, 106 skipped.
+
 ## 2026-11-26 - S6 (Tasks 17-18) done; CP4 passed; M2 done
 - Tasks done in S6:
   - 17: pose sweeps. A case can carry `pose_range` (`independent_grid` or `coordinated`, with an optional `duration_s`). The poses are expanded at parse time and run after the explicit ones. Each candidate gets a `CandidateSummary`:
@@ -34,7 +47,7 @@
   - If the comparison cannot be made, the run still completes; the log says `comparison not made: ...`.
   - The explicit `ref` pose (PIP 45°) also appears as `grid-0010`, as the plan specifies.
 - Process change (Michael, 26 Nov): every change now lands as a pull request and merges only when CI is green. GitHub Actions CI was added in PR #1; it runs the suite without OpenSim. The local `--require-opensim` run remains the real-model gate.
-- Tests: 1102 passed, 0 skipped, 0 failed (`--require-opensim`, model set), on the branch rebased onto `main` with CI.
+- Tests: 1102 passed, 0 skipped, 0 failed (`--require-opensim`, model set), on the branch rebased onto `main` with CI. CI (no OpenSim, no model): 993 passed, 109 skipped on the merged head (run 45869625234).
 - Last commit: see `git log --oneline -1`. Tag `cp-4` marks the end of S6.
 - Next: S7 = Task 19 (coupled multi-joint solver).
 
