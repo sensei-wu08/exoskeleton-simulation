@@ -89,7 +89,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
   - check: `pass | fail | unassessed | not_applicable`
   - feasibility: `unassessed | feasible | infeasible | not_applicable`
   - source: `computed | reference | synthetic_fixture`
-- **Default tolerances.** Each can be overridden per case under `tolerances`. Never hard-code them at the call site.
+- **Default tolerances.** Approved as final by Michael on 2026-11-26. Each can be overridden per case under `tolerances`. Never hard-code them at the call site.
   - derivative steps: 1e-5 and 5e-6 rad
   - step check: `|Δτ| ≤ 1e-6 + 1e-4·|τ|`
   - residual: 1e-6 N·m

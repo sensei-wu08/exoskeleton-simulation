@@ -1,5 +1,27 @@
 # griplab progress
 
+## 2026-11-26 - Michael's three decisions applied (branch `feat/decisions-exit7-stepcoord-tolerances`, one PR)
+Michael said yes to the three open decisions from S8.
+- **Exit code 7.** A completed run whose per-candidate summaries or candidate comparison were not made now exits 7, not 0.
+  - Precedence: 1 > 6 > 5 > **7** > 0. A failed run, a reference mismatch or a missing pose still wins.
+  - The head line (`COMPLETED WITH POST-PROCESSING ERRORS` or a higher head plus the `POST-PROCESSING ERRORS:` line) and `report.json` `post_processing` are unchanged.
+  - A failed candidate or an infeasible result still exits 0. A coupled run's "not applicable" post-processing is not a failure, so it also stays 0.
+  - Nine existing tests that pinned exit 0 for post-processing failures now expect 7.
+  - The exit-code table is updated in README, AGENTS.md, the `cli.py` docstring and the plan's Global Constraints.
+- **The derivative-step check names its worst coordinate.**
+  - `step_check` takes optional `labels`. The demand passes its coordinate order, so the check's `message` reads `worst element: <coordinate>` (appended in brackets on a fail).
+  - The sensitivity report prints the name in each step note.
+  - The regenerated report changed only in those notes and the git line; no number moved.
+  - On the real first case the worst element is usually `DIP_flex`. The fingertip joint carries the smallest holding torque, so its relative allowance is the tightest.
+  - The actuator's R-versus-dL/dq check is unchanged; it writes its own message.
+- **The numerical tolerances are approved as final.** This is recorded in the spec, AGENTS.md, the README case-file table and `docs/traceability.md`. G0.3, G7.2 and G11.5 are no longer "partly human".
+- Tests: 1313 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1203 passed, 110 skipped. CI: see PR.
+- **Left for a person:**
+  - the real attachment mapping (G0.2);
+  - the second-computer run;
+  - the physical review;
+  - the bench check.
+
 ## 2026-11-26 - S8 (Task 20) done; CP5 passed; all plan tasks done (branch `worktree-s8-verification`, one PR)
 - Task 20 adds the verification and handover pack:
   - **Sensitivity report.** `griplab.sensitivity.run_report(backend, out, model=None)`, run by `scripts/sensitivity_report.py --backend opensim|analytic --model PATH --out FILE` (an existing file is overwritten). It writes two separate sections:
