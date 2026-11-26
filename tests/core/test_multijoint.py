@@ -244,6 +244,18 @@ def test_a_row_with_no_leverage_is_rank_deficient_zero_leverage_and_still_solved
     assert s.residual_Nm[1] == pytest.approx(0.01, abs=1e-12)  # shown, not hidden
 
 
+def test_a_row_below_the_near_zero_threshold_is_no_leverage_even_with_unbounded_forces():
+    # 5e-7 m/rad is under near_zero_R (1e-6): the row has no leverage, so a 70 kN "exact"
+    # answer through it would be wrong (Ruling 9). The residual still uses the true matrix.
+    R = np.array([[5e-7, 0.0], [0.0, -0.008]])
+    s = solve(R, [0.035, 0.01], [(-INF, INF)] * 2)
+    assert Reason.ZERO_LEVERAGE in s.diagnostics and Reason.RANK_DEFICIENT in s.diagnostics
+    assert s.status == "approximate" and s.feasibility is Feasibility.INFEASIBLE
+    assert s.residual_Nm[0] == pytest.approx(0.035, abs=1e-6)
+    assert abs(s.forces_N[0]) < 1.0 and s.forces_N[1] == pytest.approx(-1.25, abs=1e-9)
+    assert s.matrix_m_per_rad[0][0] == 5e-7  # the reported matrix is the true one
+
+
 def test_zero_leverage_row_is_rank_deficient_even_with_more_rows_than_actuators():
     R = np.array([[-0.01], [0.0], [0.0]])
     s = solve(R, [0.035, 0.0, 0.0], [(-20, 20)], coords=("a", "b", "c"))

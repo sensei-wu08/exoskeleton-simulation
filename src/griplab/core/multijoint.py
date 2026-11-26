@@ -253,15 +253,22 @@ def _solve_forces(
     fixed = lo == hi
     f = np.where(fixed, lo, 0.0)
     free = ~fixed
-    tau_eff = tau - R[:, fixed] @ f[fixed]
 
-    def exact(vec: np.ndarray) -> bool:
+    def exact(vec: np.ndarray) -> bool:  # always judged with the true matrix
         return bool(np.max(np.abs(tau - R @ vec)) <= tol.residual_Nm)
+
+    # A row whose every entry is within near_zero_R has no leverage (Ruling 9): the solvers must
+    # not use it, or unbounded forces could "meet" it with absurdly large forces through a
+    # sub-threshold entry. They see it as a zero row (met only if its tau is 0); the residual
+    # and the produced torque still come from the true matrix.
+    dead = np.all(np.abs(R) <= near_zero, axis=1)
+    R_used = np.where(dead[:, None], 0.0, R)
+    tau_eff = tau - R_used[:, fixed] @ f[fixed]
 
     if not free.any():  # nothing to solve: the forces are given, the residual is what it is
         return f, STATUS_EXACT if exact(f) else STATUS_APPROXIMATE, OBJECTIVE_FIXED
 
-    Rf, lof, hif = R[:, free], lo[free], hi[free]
+    Rf, lof, hif = R_used[:, free], lo[free], hi[free]
     attempt = _l1_exact(Rf, tau_eff, lof, hif, near_zero)
     if attempt is not None:
         snapped = _snap(attempt, lof, hif)

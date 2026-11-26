@@ -552,6 +552,8 @@ def _solve_pose_coupled(
         sol = dataclasses.replace(
             sol, support_torque_Nm={c: None for c in nontarget}, unassigned_demand_Nm=unassigned
         )
+        if len(case.poses) > 1:
+            sol = with_checks(sol, [_motion_wide_check()])
         return dataclasses.replace(sol, source=source)
 
     geometries = [cr.geometry for cr in results]
@@ -572,11 +574,15 @@ def _solve_pose_coupled(
     if len(case.poses) > 1:
         # Stroke and speed need the whole motion, which a coupled run does not check: no pose of
         # a sweep may read as feasible on that account (the CP4 lesson).
-        sol = with_checks(sol, [Check(
-            MOTION_WIDE_CHECK, Outcome.UNASSESSED, None, None, None, Reason.NOT_MODELLED,
-            "stroke and speed across poses are not checked for coupled runs",
-        )])
+        sol = with_checks(sol, [_motion_wide_check()])
     return dataclasses.replace(sol, source=source)
+
+
+def _motion_wide_check() -> Check:
+    return Check(
+        MOTION_WIDE_CHECK, Outcome.UNASSESSED, None, None, None, Reason.NOT_MODELLED,
+        "stroke and speed across poses are not checked for coupled runs",
+    )
 
 
 def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:

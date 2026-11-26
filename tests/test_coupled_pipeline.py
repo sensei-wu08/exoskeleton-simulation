@@ -294,6 +294,16 @@ def test_a_multi_pose_coupled_run_is_never_feasible_because_motion_is_not_checke
         assert s.feasibility is Feasibility.UNASSESSED
 
 
+def test_an_unassessed_multi_pose_result_gets_the_motion_wide_check_too():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    for raw in (coupled_raw([C_PIP, bad], poses=two_poses()),  # failed geometry
+                {**coupled_raw(poses=two_poses()), "load": None}):  # unknown load
+        for pose in run_of(raw).poses:
+            by = {c.name: c for c in pose.coupled.checks}
+            assert by["motion_wide"].outcome is Outcome.UNASSESSED
+            assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
 def test_a_single_pose_coupled_run_has_no_motion_wide_check():
     s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
     assert "motion_wide" not in {c.name for c in s.checks}
