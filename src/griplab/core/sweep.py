@@ -255,7 +255,10 @@ class CandidateSummary:
     *solved* pose **in run order** (the order the poses were run: the case's explicit poses first,
     then the expanded ones). That order is not always the physical order of a motion, so the jump
     from an explicit pose to the first expanded pose can count as a change even though nothing
-    flipped within the swept range. Unsolved and zero-force poses are skipped.
+    flipped within the swept range. On a grid of several coordinates (the first varies slowest) the
+    run order also wraps around: when an inner coordinate restarts, the previous pose is far away
+    in pose space, so a change there can be a wrap-around rather than a flip. Unsolved and
+    zero-force poses are skipped.
 
     ``checks`` are the whole-motion checks: stroke, the worst per-pose force limit and speed
     (``not_applicable`` unless the poses are a timed coordinated path).
@@ -308,16 +311,26 @@ def _unsolved_reason(r: CandidateResult) -> Reason:
     return Reason.MISSING_FIELD
 
 
+def solved_direction(r: CandidateResult) -> str | None:
+    """``"push"`` or ``"pull"`` for a result with a solved, non-zero force; ``None`` for an
+    unsolved result or a zero demand (direction ``"none"``). The one rule for which poses count
+    towards a direction change, shared with ``compare.compare_runs``."""
+    sol = r.solution if r.error is None else None
+    if sol is None or sol.force_N is None or sol.direction not in ("push", "pull"):
+        return None
+    return sol.direction
+
+
 def _direction_changes(results: Sequence[CandidateResult]) -> tuple[str, ...]:
     changes: list[str] = []
     previous: str | None = None
     for r in results:
-        sol = r.solution if r.error is None else None
-        if sol is None or sol.force_N is None or sol.direction not in ("push", "pull"):
+        direction = solved_direction(r)
+        if direction is None:
             continue  # unsolved, or zero demand ("none"): never a spurious change
-        if previous is not None and sol.direction != previous:
+        if previous is not None and direction != previous:
             changes.append(r.pose_id)
-        previous = sol.direction
+        previous = direction
     return tuple(changes)
 
 
@@ -464,7 +477,9 @@ def summarise_candidate(
             (
                 Reason.FORCE_DIRECTION_CHANGE,
                 f"{', '.join(changes)}: force direction differs from the previous solved pose in "
-                "run order (explicit poses first, then the expanded ones)",
+                "run order (explicit poses first, then the expanded ones; on a multi-coordinate grid "
+                "run order can also change at a product wrap-around, not only at the jump from the "
+                "explicit poses to the grid)",
             )
         )
 

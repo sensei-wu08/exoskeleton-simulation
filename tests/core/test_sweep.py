@@ -499,6 +499,7 @@ def test_direction_changes_follow_run_order_and_skip_none_and_unsolved():
     (warn,) = [(r, m) for r, m in s.warnings if r is Reason.FORCE_DIRECTION_CHANGE]
     assert warn[1].startswith("c, f:")  # CP4 M1: the message says what the change is relative to
     assert "previous solved pose in run order" in warn[1]
+    assert "wrap-around" in warn[1]  # a multi-coordinate grid can also change where it wraps
     assert not any(c.outcome is Outcome.FAIL for c in s.checks)
 
 

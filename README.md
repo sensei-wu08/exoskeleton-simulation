@@ -179,7 +179,8 @@ pose lists (an omitted coordinate is never defaulted to 0). At most 10,000 poses
 Per candidate, the summary reports: peak push and pull, length range, stroke, the worst residual,
 the poses where the force direction differs from the previous solved pose in run order (explicit
 poses first, then the expanded ones, so the jump from the explicit pose to the first grid pose can
-count), and, on a timed coordinated path, the largest actuator length rate. Its feasibility is
+count; on a multi-coordinate grid a change can also come from a product wrap-around, where an inner
+coordinate restarts), and, on a timed coordinated path, the largest actuator length rate. Its feasibility is
 never decided by the successful poses alone: a failed or unsolved pose makes it at best
 `unassessed`.
 
@@ -196,8 +197,20 @@ supplied, on the sampled poses, with every physical check still unresolved. `inf
 
 **Sampling sensitivity.** `griplab.sensitivity.sampling_sensitivity(case, backend_factory, factor)`
 (a Python function; there is no CLI command for it yet) runs a case as written and again `factor`
-times more finely sampled. It reports the change in peak force and stroke, and any direction-change
-or zero-leverage pose the finer run found that the coarser one did not. If either run has a pose
+times more finely sampled. It reports the change in peak force and stroke, and two kinds of event
+that only the finer run found:
+
+- A direction change is new only if no coarser-run change interval brackets it. The coarser
+  interval runs from the previous solved pose to the pose where the direction changed (a closed
+  range for one varied coordinate, a per-coordinate bounding box for several). So a crossing that
+  only moved (coarse flips between 30 and 35 deg, fine at 32.5 deg) is not new, while a pair of
+  flips that fall between two coarse samples that agreed is.
+- A zero-leverage pose is new when the coarser run has no zero-leverage pose at the same requested
+  values. It is a property of one pose, not of a step between two, so there is no interval.
+
+Direction changes are measured in run order, and on a multi-coordinate grid the run order also
+wraps around when an inner coordinate restarts, so a change can appear at such a wrap-around and
+not only at the jump from the explicit pose to the grid. If either run has a pose
 with no solved force for a candidate, the numeric changes are `null` and `incomplete` is `true`
 with the reason. A finer grid is still a sample.
 

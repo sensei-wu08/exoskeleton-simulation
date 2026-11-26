@@ -9,7 +9,8 @@ physical check still unresolved. The rationale says so, and names the weakest so
 among the candidates (hard rule 2).
 
 ``refine_pose_range`` makes the finer ``pose_range`` and ``compare_runs`` reports what the finer
-run saw that the coarser one did not: the answer to "was the sampling step too coarse?".
+run saw that the coarser one did not (a direction change outside every coarser change interval,
+a zero-leverage pose the coarser run did not sample as such): the answer to "was the sampling step too coarse?".
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from dataclasses import dataclass
 
 from griplab.core.feasibility import UNMODELLED
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason
-from griplab.core.sweep import MODES, CandidateSummary, weakest_source
+from griplab.core.sweep import MODES, CandidateSummary, solved_direction, weakest_source
 from griplab.results import RunResult
 
 LABEL = "best among tested candidates"
@@ -209,12 +210,77 @@ def _new_events(
     coarse_run: RunResult, coarse_ids: Sequence[str], fine_run: RunResult, fine_ids: Sequence[str]
 ) -> tuple[str, ...]:
     """Fine-run poses in ``fine_ids`` with no ``coarse_ids`` pose at the same requested values.
-    Matched by value, not id: ids number a run's own poses and differ between resolutions."""
+    Matched by value, not id: ids number a run's own poses and differ between resolutions.
+
+    Used for zero leverage. That event belongs to a single pose (the transmission is near zero
+    *there*), not to a transition between two samples, so it has no interval to bracket: a fine
+    pose is new when the coarse run did not find zero leverage at that very pose."""
     coarse_at, fine_at = _requested(coarse_run), _requested(fine_run)
     return tuple(
         pid
         for pid in fine_ids
         if not any(_same_values(fine_at.get(pid), coarse_at.get(other)) for other in coarse_ids)
+    )
+
+
+def _solved_directions(run: RunResult, candidate_id: str) -> list[tuple[str, str]]:
+    """``(pose_id, direction)`` for the candidate's solved push/pull poses, in run order: the
+    same poses ``CandidateSummary.direction_changes`` is measured over."""
+    out = []
+    for p in run.poses:
+        if p.error is not None:
+            continue
+        cr = next((c for c in p.candidates if c.candidate_id == candidate_id), None)
+        direction = None if cr is None else solved_direction(cr)
+        if direction is not None:
+            out.append((p.pose_id, direction))
+    return out
+
+
+def _change_intervals(run: RunResult, candidate_id: str, change_ids: Sequence[str]) -> list[dict]:
+    """One per-coordinate bounding box for each direction change, in requested values (rad).
+
+    A change at pose P is a flip somewhere between the previous *solved* pose and P, so its
+    interval runs from that pose to P. For one varied coordinate the box is the closed range
+    between the two values; for several it is the range per coordinate (the bounding box), so
+    the interval does not follow the actual path. When the run holds no previous solved pose for
+    P (a hand-made summary), the interval is P's own point."""
+    at = _requested(run)
+    solved = [pid for pid, _ in _solved_directions(run, candidate_id)]
+    boxes = []
+    for pid in change_ids:
+        here = at.get(pid)
+        if here is None:
+            continue  # a change pose the run does not hold cannot bracket anything
+        before = solved[solved.index(pid) - 1] if pid in solved and solved.index(pid) > 0 else None
+        prev = at.get(before) if before is not None else None
+        if prev is None or prev.keys() != here.keys():
+            prev = here
+        boxes.append({k: (min(here[k], prev[k]), max(here[k], prev[k])) for k in here})
+    return boxes
+
+
+def _inside(values: Mapping[str, float] | None, box: Mapping[str, tuple[float, float]]) -> bool:
+    if values is None or values.keys() != box.keys():
+        return False
+    return all(lo - POSE_MATCH_TOL_RAD <= values[k] <= hi + POSE_MATCH_TOL_RAD for k, (lo, hi) in box.items())
+
+
+def _new_direction_changes(
+    coarse_run: RunResult, coarse: CandidateSummary, fine_run: RunResult, fine: CandidateSummary
+) -> tuple[str, ...]:
+    """Fine-run direction changes that no coarse-run change interval brackets.
+
+    A crossing that merely moved (the coarse run flips between 30 and 35 deg, the fine run at
+    32.5 deg) is the same crossing seen more closely, so it is not new. A fine change is new
+    when it lies outside every coarse interval: the coarse samples on both sides of it agreed,
+    so the coarse run saw no flip there (it stepped over a pair of crossings)."""
+    boxes = _change_intervals(coarse_run, coarse.candidate_id, coarse.direction_changes)
+    fine_at = _requested(fine_run)
+    return tuple(
+        pid
+        for pid in fine.direction_changes
+        if not any(_inside(fine_at.get(pid), box) for box in boxes)
     )
 
 
@@ -243,9 +309,7 @@ def _difference(coarse_run, coarse: CandidateSummary, fine_run, fine: CandidateS
         else fine.stroke_m - coarse.stroke_m,
         "incomplete": incomplete,
         "incomplete_reason": "; ".join(notes) if notes else None,
-        "new_direction_change_poses": _new_events(
-            coarse_run, coarse.direction_changes, fine_run, fine.direction_changes
-        ),
+        "new_direction_change_poses": _new_direction_changes(coarse_run, coarse, fine_run, fine),
         "new_zero_leverage_poses": _new_events(
             coarse_run,
             _zero_leverage_poses(coarse_run, coarse.candidate_id),
@@ -270,9 +334,17 @@ def compare_runs(coarse: RunResult, fine: RunResult) -> dict[str, dict]:
 
     Each value has ``peak_force_change_N`` (fine peak minus coarse peak) and ``stroke_change_m``
     (fine minus coarse), each None when either side is unknown, and
-    ``new_direction_change_poses`` / ``new_zero_leverage_poses``: the fine-run pose ids where
-    that event occurs and no coarse-run event pose sits at the same requested coordinates
-    (within 1e-9 rad). A zero-leverage pose is one whose solution reports ZERO_LEVERAGE.
+    ``new_direction_change_poses`` / ``new_zero_leverage_poses``, the fine-run pose ids of an
+    event the coarse run did not see (all compared on requested coordinates, within 1e-9 rad):
+
+    * A direction change is new only if no coarse-run change *interval* brackets it. A coarse
+      change interval runs from the previous solved pose to the change pose, as a closed range
+      for one varied coordinate and a per-coordinate bounding box for several. So a crossing that
+      only moved (coarse flips between 30 and 35 deg, fine at 32.5 deg) is not new, while a pair
+      of flips between two coarse samples that agreed is.
+    * A zero-leverage pose (a solution reporting ZERO_LEVERAGE) is new when the coarse run has no
+      zero-leverage pose at the same requested values. It belongs to one pose, not to a transition
+      between two, so it has no interval to bracket.
 
     ``incomplete`` is True, with ``incomplete_reason`` naming the run(s), when either run has a
     pose with no solved force for the candidate (a failed pose, a candidate error or an unknown
