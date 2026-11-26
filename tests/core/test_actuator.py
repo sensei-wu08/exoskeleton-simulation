@@ -83,7 +83,10 @@ def test_planar_moment_about_pip_matches(finger0):
     for f in (1.0, -2.5, 0.0):
         _, fb = endpoint_forces(f, np.array(g.unit_e))
         moment = np.cross(np.array(g.p_b_ground_m) - joint2, fb)
-        assert moment[2] == pytest.approx(r_pip * f, abs=1e-12)
+        # r_pip comes from a finite-difference Jacobian (steps 1e-5 / 5e-6 rad), so it agrees
+        # with the exact geometric moment only to FD noise (~1e-12 here, platform dependent).
+        # 1e-9 matches the transmission tolerance used in the test above.
+        assert moment[2] == pytest.approx(r_pip * f, abs=1e-9)
         assert moment[:2] == pytest.approx([0.0, 0.0], abs=1e-12)
 
 
