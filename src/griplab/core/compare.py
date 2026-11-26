@@ -218,13 +218,31 @@ def _new_events(
     )
 
 
+def _incomplete_note(label: str, s: CandidateSummary) -> str | None:
+    """Why ``s`` is not a full set of solved poses, or None when every pose has a solved force."""
+    unsolved = s.n_poses - s.n_solved
+    if s.n_failed == 0 and unsolved <= 0:
+        return None
+    return (
+        f"{label} run: {unsolved} of {s.n_poses} poses have no solved force "
+        f"({s.n_failed} failed for this candidate)"
+    )
+
+
 def _difference(coarse_run, coarse: CandidateSummary, fine_run, fine: CandidateSummary) -> dict:
+    notes = [n for n in (_incomplete_note("coarse", coarse), _incomplete_note("fine", fine)) if n]
+    incomplete = bool(notes)
     cp, fp = peak_force_N(coarse), peak_force_N(fine)
+    # A peak or stroke over only the solved poses is not comparable with another run's: a pose
+    # missing from one side could hold the peak. Withhold the number and say why.
+    no_number = incomplete or cp is None or fp is None
     return {
-        "peak_force_change_N": None if cp is None or fp is None else fp - cp,
+        "peak_force_change_N": None if no_number else fp - cp,
         "stroke_change_m": None
-        if coarse.stroke_m is None or fine.stroke_m is None
+        if incomplete or coarse.stroke_m is None or fine.stroke_m is None
         else fine.stroke_m - coarse.stroke_m,
+        "incomplete": incomplete,
+        "incomplete_reason": "; ".join(notes) if notes else None,
         "new_direction_change_poses": _new_events(
             coarse_run, coarse.direction_changes, fine_run, fine.direction_changes
         ),
@@ -242,6 +260,8 @@ _UNKNOWN_DIFFERENCE = {
     "stroke_change_m": None,
     "new_direction_change_poses": None,
     "new_zero_leverage_poses": None,
+    "incomplete": True,
+    "incomplete_reason": "candidate is present in only one run",
 }
 
 
@@ -254,8 +274,15 @@ def compare_runs(coarse: RunResult, fine: RunResult) -> dict[str, dict]:
     that event occurs and no coarse-run event pose sits at the same requested coordinates
     (within 1e-9 rad). A zero-leverage pose is one whose solution reports ZERO_LEVERAGE.
 
-    A candidate present in only one run is still listed, with every value None: nothing can
-    be compared, and nothing is invented. Order is the coarse run's candidates, then the rest.
+    ``incomplete`` is True, with ``incomplete_reason`` naming the run(s), when either run has a
+    pose with no solved force for the candidate (a failed pose, a candidate error or an unknown
+    force). The peak and stroke are then maxima over the solved poses only and cannot be
+    compared, so both changes are None; the event lists are still given (they are facts about
+    poses that were observed). Otherwise ``incomplete`` is False and the reason None.
+
+    A candidate present in only one run is still listed, with every value None and
+    ``incomplete`` True: nothing can be compared, and nothing is invented. Order is the coarse
+    run's candidates, then the rest.
     """
     by_coarse = {s.candidate_id: s for s in coarse.summaries}
     by_fine = {s.candidate_id: s for s in fine.summaries}

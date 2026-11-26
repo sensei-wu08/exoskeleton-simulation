@@ -21,10 +21,15 @@ SYN = Source.SYNTHETIC_FIXTURE
 
 
 def summary(cid, peak=None, stroke=None, feas=Feasibility.FEASIBLE, source=SYN, pull=None,
-            checks=(), warnings=(), reasons=(), n_solved=0):
-    """A hand-made summary. ``peak`` is the push, ``pull`` an optional pull magnitude."""
+            checks=(), warnings=(), reasons=(), n_solved=None, n_poses=3, n_failed=0):
+    """A hand-made summary. ``peak`` is the push, ``pull`` an optional pull magnitude.
+
+    By default a summary with a known maximum is complete (every pose solved) and one without
+    is not (no pose solved), so only the tests about incompleteness set the counts."""
+    if n_solved is None:
+        n_solved = n_poses if (peak is not None or pull is not None) else 0
     return CandidateSummary(
-        candidate_id=cid, n_poses=3, n_failed=0, max_push_N=peak, max_pull_N=pull,
+        candidate_id=cid, n_poses=n_poses, n_failed=n_failed, max_push_N=peak, max_pull_N=pull,
         min_length_m=None, max_length_m=None, stroke_m=stroke, worst_residual_Nm=None,
         worst_residual_pose=None, direction_changes=(), max_length_rate_m_per_s=None,
         speed_reason=Reason.NOT_TIMED, checks=tuple(checks), warnings=tuple(warnings),
@@ -144,9 +149,9 @@ def test_an_all_zero_force_candidate_has_a_zero_peak_not_none():
 
 
 def test_compare_runs_zero_peak_change_is_zero_and_unsolved_is_none():
-    z = lambda: hand_run([("g1", 0.0, {"c": None})], [summary("c", None, 0.01, n_solved=1)])  # noqa: E731
+    z = lambda: hand_run([("g1", 0.0, {"c": None})], [summary("c", None, 0.01, n_solved=1, n_poses=1)])  # noqa: E731
     assert compare_runs(z(), z())["c"]["peak_force_change_N"] == 0.0
-    grown = hand_run([("g1", 0.0, {"c": None})], [summary("c", 4.0, 0.01, n_solved=1)])
+    grown = hand_run([("g1", 0.0, {"c": None})], [summary("c", 4.0, 0.01, n_solved=1, n_poses=1)])
     assert compare_runs(z(), grown)["c"]["peak_force_change_N"] == 4.0
     none = hand_run([("g1", 0.0, {"c": None})], [summary("c", None, 0.01, n_solved=0)])
     assert compare_runs(none, grown)["c"]["peak_force_change_N"] is None
@@ -283,7 +288,8 @@ def test_compare_runs_reports_peak_stroke_and_new_flip_poses():
     assert list(out) == ["planar-1"]
     d = out["planar-1"]
     assert set(d) == {"peak_force_change_N", "stroke_change_m", "new_direction_change_poses",
-                      "new_zero_leverage_poses"}
+                      "new_zero_leverage_poses", "incomplete", "incomplete_reason"}
+    assert d["incomplete"] is False and d["incomplete_reason"] is None
     cs, fs = coarse.summaries[0], fine.summaries[0]
     assert d["peak_force_change_N"] == pytest.approx(peak_force_N(fs) - peak_force_N(cs))
     assert d["stroke_change_m"] == pytest.approx(fs.stroke_m - cs.stroke_m)
@@ -352,7 +358,8 @@ def test_compare_runs_candidate_in_only_one_run_is_reported_with_none_values():
     fine = hand_run([("g1", 0.0, {"a": None, "b": None})], [feasible("a", 3.0, 0.01), feasible("b", 3.0, 0.01)])
     out = compare_runs(coarse, fine)
     assert out["b"] == {"peak_force_change_N": None, "stroke_change_m": None,
-                        "new_direction_change_poses": None, "new_zero_leverage_poses": None}
+                        "new_direction_change_poses": None, "new_zero_leverage_poses": None,
+                        "incomplete": True, "incomplete_reason": "candidate is present in only one run"}
     assert out["a"]["peak_force_change_N"] == 0.0
     assert list(compare_runs(fine, coarse)) == ["a", "b"] and compare_runs(fine, coarse)["b"]["stroke_change_m"] is None
 
@@ -360,3 +367,48 @@ def test_compare_runs_candidate_in_only_one_run_is_reported_with_none_values():
 def test_peak_force_change_is_finite():
     d = compare_runs(run_planar(5), run_planar(2.5))["planar-1"]
     assert math.isfinite(d["peak_force_change_N"])
+
+
+def _pair(coarse_summary, fine_summary):
+    coarse = hand_run([("g1", 0.0, {"c": None})], [coarse_summary])
+    fine = hand_run([("g1", 0.0, {"c": None})], [fine_summary])
+    return compare_runs(coarse, fine)["c"]
+
+
+def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():  # CP4 M5
+    complete = summary("c", 4.0, 0.02)
+    for bad in (
+        summary("c", 3.0, 0.01, n_failed=2),            # failed poses or candidate errors
+        summary("c", 3.0, 0.01, n_solved=2),            # a pose with no solved force, no error
+    ):
+        for d in (_pair(bad, complete), _pair(complete, bad)):
+            assert d["peak_force_change_N"] is None and d["stroke_change_m"] is None
+            assert d["incomplete"] is True and d["incomplete_reason"]
+    d = _pair(summary("c", 3.0, 0.01, n_failed=2), complete)
+    assert "coarse" in d["incomplete_reason"] and "fine" not in d["incomplete_reason"]
+    both = _pair(summary("c", 3.0, 0.01, n_failed=2), summary("c", 4.0, 0.02, n_failed=1))
+    assert "coarse" in both["incomplete_reason"] and "fine" in both["incomplete_reason"]
+    assert _pair(complete, complete)["incomplete"] is False  # a complete pair is still compared
+    assert _pair(complete, summary("c", 5.0, 0.03))["peak_force_change_N"] == 1.0
+
+
+def test_compare_runs_incomplete_run_keeps_the_event_lists():  # CP4 M5
+    # the events are facts about poses that were observed; only the numeric changes are withheld
+    d = _pair(summary("c", 3.0, 0.01, n_failed=1), summary("c", 4.0, 0.02))
+    assert d["new_direction_change_poses"] == () and d["new_zero_leverage_poses"] == ()
+
+
+def test_compare_runs_real_runs_with_a_failed_pose_are_incomplete():  # CP4 M5
+    wide = {"id": "wide", "max_push": 1000, "max_pull": 1000, "force_unit": "N", "min_length": 0,
+            "max_length": 1000, "stroke": 1000, "length_unit": "mm", "speed": None,
+            "source": "synthetic_test_only"}
+
+    def run(stop):
+        pr = copy.deepcopy(FLIP_GRID)
+        pr["vary"]["PIP_flex"].update(start=80, stop=stop, step=10)
+        return run_pipeline(parse_case(planar_sweep_raw(hardware=wide, pose_range=pr)), PlanarFinger())
+
+    ok, with_failure = run(90), run(100)  # 100 deg is outside the finger's range
+    assert with_failure.summaries[0].n_failed == 1
+    d = compare_runs(ok, with_failure)["planar-1"]
+    assert d["peak_force_change_N"] is None and d["stroke_change_m"] is None and d["incomplete"] is True

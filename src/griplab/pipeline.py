@@ -37,7 +37,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
-from griplab.core.sweep import summarise_run
+from griplab.core.sweep import summarise_run, weakest_source
 from griplab.reference import (
     REFERENCE_CHECK_NAME,
     ReferenceRecord,
@@ -412,6 +412,9 @@ def _evaluate_candidate(
         message = exc.message if exc.field is None else f"{exc.message} (field: {exc.field})"
         _candidate_error(cr, exc.reason, message)
         cr.feasibility = Feasibility.UNASSESSED
+        # The error may come before any geometry, so `mount` can still be the declared source.
+        # No result claims more than the backend had: take the weaker of the two.
+        mount = weakest_source((mount, backend.source))
     cr.reasons = candidate_reasons(cr)
     cr.source = mount if cr.error is not None else feasibility_source(mount, hw)
     cr.verdict = candidate_verdict(cr.feasibility, cr.reasons, mount, hw)
@@ -457,7 +460,12 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
     hw = run.case.hardware
     rows: list[dict] = []
     for cr in pose.candidates:
-        mount = cr.geometry.source if cr.geometry is not None else declared[cr.candidate_id].source
+        if cr.geometry is not None:
+            mount = cr.geometry.source
+        elif cr.source is not None:  # a failed candidate: already the weaker of declared and backend
+            mount = cr.source
+        else:
+            mount = declared[cr.candidate_id].source
 
         def row(output, value, unit, status, reason, source=mount, cr=cr):
             return _row(run.case.case_id, input_hash, cr.candidate_id, pose.pose_id, output,
