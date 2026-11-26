@@ -1,5 +1,44 @@
 # griplab progress
 
+## 2026-11-26 - S8 (Task 20) done; CP5 passed; all plan tasks done (branch `worktree-s8-verification`, one PR)
+- Task 20 adds the verification and handover pack:
+  - **Sensitivity report.** `griplab.sensitivity.run_report(backend, out, model=None)`, run by `scripts/sensitivity_report.py --backend opensim|analytic --model PATH --out FILE` (an existing file is overwritten). It writes two separate sections:
+    - numerical: derivative step, pose-sampling refinement ×2/×4, residual tolerance and near-zero-R thresholds;
+    - physical-assumption: attachments ±1 mm, load ×0.5/×2, load direction ±10° about ground z, contact point ±1 mm.
+  - Every row gives the input, output, change and relative change from a real run. An unknown or zero base is text, never NaN.
+  - The generated real-model report is `docs/reports/sensitivity-2026-11-26.md`. A CP5 reviewer regenerated it and got the same output apart from the git line.
+  - **Docs.** `docs/reproduce.md` (G11.6, second Windows computer), `docs/physical-review-checklist.md` (G11.7, blank result fields), `docs/bench-protocol.md` (G11.8; **not** approval for powered wearer testing) and `docs/traceability.md` (all 77 sheet items G0.1–G11.8 with task, files, tests and human items; every cited test checked to exist). README has a "Last verified" section.
+- What the real-model report shows (`pip-dorsal`, synthetic hardware, all `synthetic_fixture`):
+  - Derivative steps 1e-4 to 1e-7 rad all pass the step check. The PIP holding torque moves by at most about 1.3e-10 N·m. The default step reproduces 0.0541966 N·m and +14.9092 N push.
+  - **Pose sampling is the weak spot.** Near the leverage sign change (PIP about 68–70°) the sweep's peak force is 228.8 N at a 5° step, 339.8 N at 2.5° and 1442 N at 1.25°. A sampled peak there is a lower bound, because tau / R grows without limit as R goes to 0. Stroke changes by under 0.05 %.
+  - Residual tolerance and near-zero-R thresholds over 1e-8 to 1e-4: no verdict changes on this sweep. The smallest |R| sampled is 2.3e-4 m/rad, above every threshold tried. A test proves the override reaches the solver.
+  - Physical assumptions: load magnitude scales the force exactly (−50 % / +100 %). ±10° load rotation (−3.5 % / +0.4 %) and ±1 mm contact moves (up to 1.8 %) change force and torque by the same relative amount.
+  - **Attachment position matters most.** ±1 mm attachment moves change only the leverage, but the force moves by up to +16.8 % / −12.2 % (B along local x) and +12.7 % / −9.9 % (A along local x). Moves along local z change it by about 0.04 %. Real mount positions therefore need to be known to about a millimetre.
+- CP5 (fresh reviewer, most capable model, `cp-4..HEAD` plus a skim of the whole repo): ready with fixes; 0 Critical, 1 Important (this entry was missing), 7 Minor. Fixed:
+  - the step-check note now says it covers all demand coordinates (worst element);
+  - the stroke wording (a range, not a maximum);
+  - threshold counts are marked as per pose, with the motion-wide verdict next to them;
+  - the script's `--out` help says it overwrites;
+  - four OpenSim-only and analytic-trigonometry test tolerances are tight again.
+  The reviewer re-checked `reproduce.md` end to end, every traceability citation, and the Task 19 rules, and found them correct.
+- Rulings made in S8 (change any you disagree with):
+  - A: a derivative step s runs as `steps_rad = (2s, s)`, since the second step is the one used; s = 5e-6 is the default pair.
+  - B: the analytic backend uses `tests/fixtures/analytic_case.json`, plus a PIP 0–90° step-5 sweep built in code.
+  - C: the report file is dated 2026-11-26 (the run date), not the plan's 2026-11-25.
+  - D: Task 20 was built as two parallel parts (code; docs), each reviewed, then merged.
+  - Other test tolerances loosened to 1e-9 in PR #7 (`c91f83a`) stay as they are. They are still far below the signals, and that PR was reviewed and merged.
+- Tests: 1307 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1197 passed, 110 skipped. CI: see PR.
+- Tag `cp-5` goes on the merge commit of this PR. All plan tasks 1–20 are done.
+- **Left for a person:**
+  - the real attachment mapping (G0.2);
+  - the second-computer run (`docs/reproduce.md`);
+  - the physical review (`docs/physical-review-checklist.md`);
+  - the bench check (`docs/bench-protocol.md`);
+  - approving the numerical tolerances as final.
+- **Decisions for Michael:**
+  - Exit code 7 for post-processing errors (still open from the earlier entry; today they exit 0 with a `COMPLETED WITH POST-PROCESSING ERRORS` head).
+  - Whether the step-check note should name the worst coordinate. It needs `Check` to carry the coordinate, which is a small core change.
+
 ## 2026-11-26 - no-feasible-candidate head line (branch `fix/no-feasible-candidate-head`, one PR)
 - A run with candidates where none is feasible still exits 0, but the head line is `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, k infeasible, j unassessed [source]`, not `OK:`. Single pose: each `CandidateResult.feasibility`. Several poses: each summary's feasibility. `not_applicable` counts as neither feasible nor infeasible but is never feasible (the head adds `, m not applicable`); only a case with no candidates keeps `OK:`. The head and `feasible_candidates` come from the same function. A non-zero unknown-output count is appended (`, n output(s) unknown`).
 - Head order is now: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, post-processing errors, no feasible candidate, OK. No extra line is printed under a higher head.

@@ -48,7 +48,7 @@ motor selection or a safety result.
 - **Date:** 2026-11-26.
 - **Command:** `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the local
   `wrist.osim` (SHA-256 `b3d33973…f6aa`).
-- **Result:** 1302 passed, 0 skipped, 0 failed.
+- **Result:** 1307 passed, 0 skipped, 0 failed.
 - **Environment:** OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`), Python 3.12, numpy 2.4.6, scipy 1.18.1
   (`env/griplab-win-64.lock.txt`), Windows 11.
 
