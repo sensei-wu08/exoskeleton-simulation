@@ -273,6 +273,8 @@ def test_derivative_step_note_says_it_is_the_check_over_all_demand_coordinates(a
         assert "all demand coordinates" in note
         assert "worst element" in note
         assert "largest torque difference" not in note  # it is the element using most of its allowance
+        # it names which demand coordinate that worst element is (analytic finger coordinates)
+        assert re.search(r"worst element: (MCP2_flex|PIP_flex|DIP_flex);", note), note
 
 
 def test_derivative_step_note_does_not_claim_the_largest_difference():

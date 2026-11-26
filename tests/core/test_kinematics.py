@@ -161,3 +161,21 @@ def test_step_check_zero_tolerances_accepted():
 def test_step_check_rejects_non_numeric_tolerances(abs_tol, rel_tol):
     with pytest.raises(ValueError, match="tol"):
         step_check([1.0], [1.0], abs_tol, rel_tol)
+
+
+def test_step_check_names_the_worst_element_when_given_labels():
+    # the second element uses the larger share of its allowance (1e-6 absolute only)
+    c = step_check([10.0, 0.0], [10.00015, 5e-7], 1e-6, 1e-4, labels=("MCP2_flex", "PIP_flex"))
+    assert c.outcome is Outcome.PASS
+    assert c.value == pytest.approx(5e-7) and c.message == "worst element: PIP_flex"
+    c = step_check([10.0, 0.0], [10.0, 1.5e-4], 1e-6, 1e-4, labels=("MCP2_flex", "PIP_flex"))
+    assert c.outcome is Outcome.FAIL and c.message.endswith("(worst element: PIP_flex)")
+
+
+def test_step_check_without_labels_is_unchanged():
+    assert step_check([10.0, 0.0], [10.00015, 0.0], 1e-6, 1e-4).message is None
+
+
+def test_step_check_labels_must_match_the_arrays():
+    with pytest.raises(ValueError):
+        step_check([1.0, 2.0], [1.0, 2.0], 1e-6, 1e-4, labels=("only_one",))

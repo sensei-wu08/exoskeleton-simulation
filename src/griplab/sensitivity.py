@@ -191,8 +191,8 @@ def _probe(case: Case, factory: Callable[[], KinematicsBackend]) -> _Probe:
         + (
             ""
             if step.value is None
-            else f" (over all demand coordinates, worst element: torque difference {step.value:.3g} "
-            f"≤ its allowance {step.threshold:.3g} N·m)"
+            else f" (over all demand coordinates, {step.message or 'worst element'}; torque "
+            f"difference {step.value:.3g} ≤ its allowance {step.threshold:.3g} N·m)"
         )
     }
     cr = pose.candidates[0] if pose.candidates else None

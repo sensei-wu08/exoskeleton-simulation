@@ -401,3 +401,10 @@ def test_load_on_ground_is_rejected_explicitly(finger_at_zero, load, scope):
     assert e.value.reason is Reason.INVALID_INPUT
     assert e.value.field == "load.body"
     assert "load.body must be a body, not 'ground'" in str(e.value)
+
+
+def test_step_check_names_which_demand_coordinate_is_worst(finger_at_zero, load, scope):
+    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+    assert d.step_check.message is not None
+    worst = d.step_check.message.removeprefix("worst element: ")
+    assert worst in d.coordinate_order

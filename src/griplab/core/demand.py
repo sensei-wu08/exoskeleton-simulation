@@ -133,7 +133,7 @@ def compute_demand(
     tau_fine = holding_torques(J_fine, force)
     tau_coarse = holding_torques(J_coarse, force)
 
-    check = step_check(tau_fine, tau_coarse, tol.step_abs_Nm, tol.step_rel)
+    check = step_check(tau_fine, tau_coarse, tol.step_abs_Nm, tol.step_rel, labels=coords)
     if check.outcome is not Outcome.PASS:
         detail = (
             f"value {check.value!r} N·m, threshold {check.threshold!r} N·m"
