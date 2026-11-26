@@ -4,8 +4,17 @@ Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
 partial (at least one pose failed), 6 completed but a preserved-reference check failed
 (reference mismatch; outranks 5). Summaries or a comparison that were not made keep exit code 0
-but change the head line (``COMPLETED WITH POST-PROCESSING ERRORS``). ``griplab.osim`` is imported lazily, only in the branches
-that need OpenSim, so ``run --backend analytic`` never imports it.
+but change the head line (``COMPLETED WITH POST-PROCESSING ERRORS``).
+
+Head line, first match wins: ``FAILED``, ``REFERENCE MISMATCH``, ``PARTIAL``, ``COMPLETED WITH
+CANDIDATE ERRORS``, ``COMPLETED WITH POST-PROCESSING ERRORS``, ``COMPLETED, NO FEASIBLE CANDIDATE``,
+``OK``. The no-feasible head (exit code stays 0, infeasible is a valid answer) needs candidates and
+none feasible: a single-pose run judges each candidate's own result, a multi-pose run its summary
+(feasible across the motion). ``not_applicable`` counts as neither feasible nor infeasible; with
+nothing left to judge, or with no candidates, the head stays ``OK``.
+
+``griplab.osim`` is imported lazily, only in the branches that need OpenSim, so
+``run --backend analytic`` never imports it.
 """
 
 from __future__ import annotations
@@ -25,10 +34,17 @@ from griplab import reference as _reference
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
-from griplab.core.states import Execution, GripLabError, Outcome, Reason, Source
+from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import CandidateSummary, weakest_source
 from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
-from griplab.report import build_report, input_sha256, series_rows, to_jsonable, write_bundle
+from griplab.report import (
+    build_report,
+    candidate_feasibility,
+    input_sha256,
+    series_rows,
+    to_jsonable,
+    write_bundle,
+)
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
@@ -309,6 +325,25 @@ def _comparison_line(run) -> str:
 _HEAD_OK = "OK:"
 _HEAD_CANDIDATE_ERRORS = "COMPLETED WITH CANDIDATE ERRORS:"
 _HEAD_POST_PROCESSING_ERRORS = "COMPLETED WITH POST-PROCESSING ERRORS:"
+_HEAD_NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
+
+
+def _no_feasible_counts(run) -> tuple[int, int] | None:
+    """``(infeasible, unassessed)`` when candidates were judged and none is feasible, else None.
+
+    The source is ``candidate_feasibility``: a single-pose run's own results, a multi-pose run's
+    summaries. ``not_applicable`` counts as neither feasible nor infeasible, and a run with
+    nothing to judge (no candidates, all not applicable, or an unknown answer) returns None.
+    """
+    by_id, _ = candidate_feasibility(run)
+    if not by_id:
+        return None
+    values = list(by_id.values())
+    if Feasibility.FEASIBLE in values:
+        return None
+    infeasible = values.count(Feasibility.INFEASIBLE)
+    unassessed = values.count(Feasibility.UNASSESSED)
+    return (infeasible, unassessed) if infeasible + unassessed else None
 
 
 def _post_processing_failures(run) -> list[str]:
@@ -355,7 +390,15 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         else:
             head = f"{ok} {total} pose(s) run{label}"
     mismatched = _mismatched_checks(run)
-    # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, post-processing errors, OK.
+    # Lowest precedence below the errors: a clean run where no candidate is feasible. Exit code 0.
+    no_feasible = _no_feasible_counts(run) if head.startswith(_HEAD_OK) and not mismatched else None
+    if no_feasible is not None:
+        head = (
+            f"{_HEAD_NO_FEASIBLE} {total} pose(s) run, {no_feasible[0]} infeasible, "
+            f"{no_feasible[1]} unassessed{_source_label(run)}"
+        )
+    # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, post-processing errors,
+    # no feasible candidate, OK. The comparison line already shows "none" under a higher head.
     for completed_head in (_HEAD_OK, _HEAD_CANDIDATE_ERRORS, _HEAD_POST_PROCESSING_ERRORS):
         if mismatched and head.startswith(completed_head):
             head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len(completed_head):]

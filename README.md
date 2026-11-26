@@ -220,7 +220,7 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 
 | File | Contents |
 |---|---|
-| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`; `not_applicable` means the case has no candidates), logs. |
+| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`; `not_applicable` means the case has no candidates), `feasible_candidates` (the ids of the candidates found feasible, possibly an empty list: a single-pose run uses each candidate's own result, a multi-pose run its summary; `null` with `feasible_candidates_reason` only when the summaries were not made), logs. |
 | `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. |
 | `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, then one `<coord>_<unit>` column for each coordinate the pose range varies (for example `PIP_flex_deg`: the requested value, in the base pose's unit, on every row including failed poses), then `force_N`, `length_m`, `residual_Nm`, `status`, `source`. A case without a pose range has no coordinate columns. An explicit pose that lacks a varied coordinate gets an empty cell there and a `status` reason (`missing_field` unless the row already has one). An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length, residual and coordinate values are all known (it says nothing about feasibility). |
 | `COMPLETE.json` | Written last, and only when the run completed. |
@@ -251,9 +251,20 @@ Summaries or the candidate comparison that could not be made do not change the e
 (or `comparison not made`, or both; no summaries also means no comparison), never `OK:`.
 `report.json` records it under `post_processing`, and the log keeps its `note:` line.
 
+A run with candidates where none is feasible also exits 0 (infeasible is a valid answer), but
+its first line reads
+`COMPLETED, NO FEASIBLE CANDIDATE: 20 pose(s) run, 1 infeasible, 0 unassessed [synthetic_fixture]`,
+never `OK:`. A single-pose run judges each candidate's own result; a sweep judges each candidate's
+summary, so only a candidate that is feasible across the whole motion counts. A `not_applicable`
+candidate counts as neither feasible nor infeasible; if nothing is left to judge, or the case has
+no candidates (a load-only run), the line stays `OK:`. `OK:` therefore means at least one
+candidate is feasible, or there were none. `report.json` lists the feasible ones under
+`feasible_candidates`.
+
 The first line is chosen in this order: `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate
-errors, post-processing errors, `OK`. When a higher one takes the first line, a post-processing
-failure still prints on its own `POST-PROCESSING ERRORS: …` line right after it.
+errors, post-processing errors, no feasible candidate, `OK`. When a higher one takes the first
+line, a post-processing failure still prints on its own `POST-PROCESSING ERRORS: …` line right
+after it. The comparison line already shows that no candidate was ranked.
 
 ## Tests
 

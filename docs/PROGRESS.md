@@ -1,5 +1,12 @@
 # griplab progress
 
+## 2026-11-26 - no-feasible-candidate head line (branch `fix/no-feasible-candidate-head`, one PR)
+- A run with candidates where none is feasible still exits 0, but the head line is `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, k infeasible, j unassessed [source]`, not `OK:`. Single pose: each `CandidateResult.feasibility`. Several poses: each summary's feasibility. `not_applicable` counts as neither; nothing left to judge, or no candidates, keeps `OK:`.
+- Head order is now: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, post-processing errors, no feasible candidate, OK. No extra line is printed under a higher head.
+- `report.json` has `feasible_candidates` (ids, possibly `[]`; `null` plus `feasible_candidates_reason` only when a multi-pose run's summaries were not made).
+- Not yet covered: coupled (S7) runs. To be added when this branch is rebased after the S7 PR.
+- Changed existing test: `tests/test_cli.py::test_run_without_a_load_does_not_say_computed`.
+
 ## 2026-11-26 - post-processing errors made visible (branch `fix/visible-post-processing-errors`, one PR)
 - When `summarise_run` or `compare_candidates` fails the run still completes and the bundle is written, as before. What changed is how visible it is:
   - The CLI head line is `COMPLETED WITH POST-PROCESSING ERRORS: n pose(s) run, summaries not made[, comparison not made] [source]`, never `OK:`. Head order: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, post-processing errors, OK. When a higher head wins, a `POST-PROCESSING ERRORS: ...` line follows it directly.
