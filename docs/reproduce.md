@@ -26,6 +26,9 @@ discrepancy (see the end).
   in the repository). Get it from Michael and keep it outside the repository.
   The geometry (`*.vtp`) files are not needed; their absence only gives display warnings.
 
+Run every command from the repository root: the tests and case files use paths relative to it.
+Evidence files go into `results\`, which is git-ignored, so nothing you save enters the repository.
+
 Commands below are for PowerShell. For Git Bash, use `export GRIPLAB_MODEL=...` instead of
 `$env:GRIPLAB_MODEL = ...`.
 
@@ -60,14 +63,15 @@ The hash must be
 
     b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa
 
-This is the model file the case files expect (`model.sha256`). The original reference run used a
+`Get-FileHash` prints upper-case hex; the comparison is case-insensitive. This is the model file
+the case files expect (`model.sha256`). The original reference run used a
 different file, with SHA-256 `66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996`
-(see `reference/first-case/wrist-model-manifest.json`). The case files record both. If your hash is
+(see `reference/first-case/wrist-model-manifest.json`). All five files in `cases/` record both. If your hash is
 neither, stop and record it as a discrepancy; do not use `--allow-hash-mismatch` for this check.
 
 ### 4. Smoke test: load and initialise the model
 
-    griplab smoke $env:GRIPLAB_MODEL --expected-sha256 b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa --json-out smoke.json
+    griplab smoke $env:GRIPLAB_MODEL --expected-sha256 b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa --json-out results\smoke.json
 
 Expected: exit code 0 and, in the printed JSON, `"hash_status": "match"`,
 `"model_name": "Wrist_Model"`, `"n_bodies": 28`, `"n_coordinates": 14`,
@@ -77,7 +81,7 @@ warnings (29 on the first machine). They are display-only and do not affect the 
 
 ### 5. Run the whole test suite on the real model
 
-    python -m pytest -v --require-opensim --junitxml=pytest-second-machine.xml
+    python -m pytest -v --require-opensim --junitxml=results\pytest-second-machine.xml
 
 `--require-opensim` turns every skip into a failure, so a pass means OpenSim really ran.
 Expected: **0 failed and 0 skipped**, with a passed count equal to the count in the README
@@ -171,6 +175,6 @@ not change a tolerance to make it pass.
 | | | | | | | | |
 | | | | | | | | |
 
-Save with the entry: `smoke.json`, `pytest-second-machine.xml` and the pytest summary line, the
+Save with the entry: `results\smoke.json`, `results\pytest-second-machine.xml` and the pytest summary line, the
 whole run folder `results\<run_id>`, and the output of `conda list --explicit` for the
 `griplab` environment. Write down the full command that gave each value.
