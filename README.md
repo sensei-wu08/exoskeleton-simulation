@@ -317,9 +317,11 @@ at every pose, and then `OK:` stays and `feasible_candidates` lists every actuat
 line reads `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, coupled set infeasible at k pose(s),
 unassessed at j [source]` and the list is empty. A coupled sweep is always unassessed (the
 `motion_wide` check), so it always gets that head. A `not_applicable`
-candidate counts as neither feasible nor infeasible; if nothing is left to judge, or the case has
-no candidates (a load-only run), the line stays `OK:`. `OK:` therefore means at least one
-candidate is feasible, or there were none. `report.json` lists the feasible ones under
+candidate counts as neither feasible nor infeasible, and is never feasible (the head then adds
+`, m not applicable`). A non-zero count of unknown outputs follows the counts (`, 6 output(s)
+unknown`). The case with no candidates (a load-only run) keeps `OK:`. `OK:` therefore means at
+least one candidate is feasible, or there were none; the head and `feasible_candidates` come from
+the same function, so they cannot disagree. `report.json` lists the feasible ones under
 `feasible_candidates`.
 
 The first line is chosen in this order: `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate

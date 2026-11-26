@@ -237,8 +237,10 @@ def build_report(
         "summaries": run.summaries,
         "comparison": run.comparison,
         "post_processing": post_processing_record(run),
-        # Candidates feasible (single pose: their own result; several poses: their summary).
-        # ``null`` with a reason only when the summaries were not made.
+        # Candidates feasible (single pose: their own result; several poses: their summary;
+        # coupled: every actuator when the set is feasible at every pose, else none).
+        # ``null`` with a reason only when the summaries were not made. The CLI head line is
+        # decided from the same function, so ``OK:`` never sits over an empty list.
         "feasible_candidates": feasible,
         "feasible_candidates_reason": feasible_reason,
         "coupled_warnings": run.coupled_warnings,

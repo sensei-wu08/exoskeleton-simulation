@@ -128,14 +128,50 @@ def test_counts_come_from_the_summaries_and_not_applicable_counts_as_neither():
     tail = " pose(s) run, {} infeasible, {} unassessed [synthetic_fixture]"
     assert _head_with(run, (INF, UNA)) == NO_FEASIBLE + " 20" + tail.format(1, 1)
     assert _head_with(run, (INF, INF)) == NO_FEASIBLE + " 20" + tail.format(2, 0)
-    assert _head_with(run, (INF, NA)) == NO_FEASIBLE + " 20" + tail.format(1, 0)
+    assert _head_with(run, (INF, NA)) == NO_FEASIBLE + " 20" + tail.format(1, 0).replace(
+        " [", ", 1 not applicable [")
     assert _head_with(run, (FEAS, INF)).startswith("OK:")
     assert _head_with(run, (NA, FEAS)).startswith("OK:")
 
 
-def test_nothing_to_judge_keeps_the_current_head():
+def test_not_applicable_is_never_feasible_so_the_head_is_never_ok():
+    # an empty feasible_candidates with candidates present must never sit under "OK:"
     run = run_pipeline(parse_case(_two_candidates(planar_sweep_raw(hardware=GOOD_HW))), PlanarFinger())
-    assert _head_with(run, (NA, NA)).startswith("OK:")
+    head = _head_with(run, (NA, NA))
+    assert head == NO_FEASIBLE + " 20 pose(s) run, 0 infeasible, 0 unassessed, 2 not applicable [synthetic_fixture]"
+
+
+def test_the_head_and_feasible_candidates_cannot_disagree(tmp_path, capsys):
+    from griplab.report import feasible_candidates
+
+    run = run_pipeline(parse_case(_two_candidates(planar_sweep_raw(hardware=GOOD_HW))), PlanarFinger())
+    for combo in [(FEAS, FEAS), (FEAS, INF), (INF, UNA), (NA, NA), (NA, FEAS), (UNA, UNA)]:
+        head = _head_with(run, combo)
+        listed, _ = feasible_candidates(run)
+        assert head.startswith("OK:") == bool(listed), combo
+    # no candidates: OK, and an empty list
+    run.case = parse_case({**planar_sweep_raw(hardware=GOOD_HW), "candidates": []})
+    assert feasible_candidates(run) == ([], None)
+
+
+def test_coupled_all_feasible_or_not_applicable_is_not_ok_when_the_list_is_empty():
+    from griplab.report import feasible_candidates
+    from test_coupled_pipeline import two_poses
+
+    run = run_pipeline(parse_case(_coupled(poses=two_poses())), PlanarFinger())
+    run.poses[0].coupled = dataclasses.replace(run.poses[0].coupled, feasibility=FEAS)
+    run.poses[1].coupled = dataclasses.replace(run.poses[1].coupled, feasibility=NA)
+    assert feasible_candidates(run) == ([], None)
+    head = cli._summary_lines(run, per_pose_rows(run, "h"))[0]
+    assert head == COUPLED_NO_FEASIBLE.format(n=2, k=0, j=1) + " [synthetic_fixture]"
+
+
+def test_the_no_feasible_head_carries_the_unknown_output_count_when_nonzero(tmp_path, capsys):
+    raw = raw_analytic()
+    raw["load"] = None
+    _, lines, _ = _run(tmp_path, raw, "unk", capsys)
+    assert lines[0] == (f"{NO_FEASIBLE} 1 pose(s) run, 0 infeasible, 1 unassessed,"
+                        " 6 output(s) unknown [synthetic_fixture]")
 
 
 # ------------------------------------------------------------------ load-only

@@ -12,8 +12,10 @@ CANDIDATE ERRORS``, ``COMPLETED WITH POST-PROCESSING ERRORS``, ``COMPLETED, NO F
 none feasible: a single-pose run judges each candidate's own result, a multi-pose run its summary
 (feasible across the motion), and a coupled run the set's result at every pose (the set counts as
 feasible only if every pose is; the head then says ``coupled set infeasible at k pose(s),
-unassessed at j``). ``not_applicable`` counts as neither feasible nor infeasible; with
-nothing left to judge, or with no candidates, the head stays ``OK``.
+unassessed at j``). ``not_applicable`` counts as neither feasible nor infeasible, but is never
+feasible: the head comes from the same function as report.json's ``feasible_candidates``, so ``OK``
+means at least one candidate is feasible, or the case has no candidates. A non-zero count of unknown
+outputs follows the counts (``, n output(s) unknown``).
 
 ``griplab.osim`` is imported lazily, only in the branches that need OpenSim, so
 ``run --backend analytic`` never imports it.
@@ -51,6 +53,7 @@ from griplab.report import (
     build_report,
     candidate_feasibility,
     coupled_pose_feasibilities,
+    feasible_candidates,
     input_sha256,
     series_rows,
     to_jsonable,
@@ -380,30 +383,30 @@ _HEAD_NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
 
 
 def _no_feasible_detail(run) -> str | None:
-    """The counts for the no-feasible head when candidates were judged and none is feasible.
+    """The counts for the no-feasible head, or None when the head must not be this one.
 
-    The source is ``candidate_feasibility``: a single-pose run's own results, a multi-pose run's
-    summaries, and for a coupled run the set's result at each pose (the set is feasible only if
-    every pose is). ``not_applicable`` counts as neither feasible nor infeasible. Returns None
-    when there is nothing to judge (no candidates, all not applicable, an unknown answer) or a
-    candidate is feasible.
+    The decision comes from ``feasible_candidates`` (the same function that fills
+    ``report.json``), so the head and the report cannot disagree: whenever candidates exist and
+    none is feasible, ``OK:`` is never the head. An unknown answer (None) or a run without
+    candidates returns None. The counts come from ``candidate_feasibility``: a single-pose run's
+    own results, a multi-pose run's summaries; a ``not_applicable`` candidate is counted apart,
+    as neither feasible nor infeasible. For a coupled run they are the set's result at each pose
+    (the set is feasible only if every pose is): ``unassessed`` there is every pose that is
+    neither feasible nor infeasible, a missing or not applicable result included.
     """
-    by_id, _ = candidate_feasibility(run)
-    if not by_id:
-        return None
-    values = list(by_id.values())
-    if Feasibility.FEASIBLE in values:
+    feasible, _ = feasible_candidates(run)
+    if feasible is None or feasible or not run.case.candidates:
         return None
     if run.case.scope.solver == "coupled":
         poses = coupled_pose_feasibilities(run)
-        infeasible, unassessed = poses.count(Feasibility.INFEASIBLE), poses.count(Feasibility.UNASSESSED)
-        if infeasible + unassessed == 0:
-            return None
+        infeasible = poses.count(Feasibility.INFEASIBLE)
+        unassessed = len(run.case.poses) - infeasible - poses.count(Feasibility.FEASIBLE)
         return f"coupled set infeasible at {infeasible} pose(s), unassessed at {unassessed}"
-    infeasible, unassessed = values.count(Feasibility.INFEASIBLE), values.count(Feasibility.UNASSESSED)
-    if infeasible + unassessed == 0:
-        return None
-    return f"{infeasible} infeasible, {unassessed} unassessed"
+    by_id, _ = candidate_feasibility(run)
+    values = list(by_id.values())
+    detail = f"{values.count(Feasibility.INFEASIBLE)} infeasible, {values.count(Feasibility.UNASSESSED)} unassessed"
+    not_applicable = values.count(Feasibility.NOT_APPLICABLE)
+    return detail + (f", {not_applicable} not applicable" if not_applicable else "")
 
 
 def _post_processing_failures(run) -> list[str]:
@@ -417,6 +420,7 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     cand_failed = sum(1 for p in run.poses for c in p.candidates if c.error is not None)
     failed_note = f", {cand_failed} candidate(s) failed" if cand_failed else ""
     post_failed = _post_processing_failures(run)
+    unknown = 0
     post_note = ", " + ", ".join(f"{step} not made" for step in post_failed) if post_failed else ""
     if run.execution is Execution.FAILED:
         head = f"FAILED: run did not complete ({n} of {total} poses failed){failed_note}"
@@ -453,7 +457,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     # Lowest precedence below the errors: a clean run where no candidate is feasible. Exit code 0.
     no_feasible = _no_feasible_detail(run) if head.startswith(_HEAD_OK) and not mismatched else None
     if no_feasible is not None:
-        head = f"{_HEAD_NO_FEASIBLE} {total} pose(s) run, {no_feasible}{_source_label(run)}"
+        unknown_note = f", {unknown} output(s) unknown" if unknown else ""
+        head = f"{_HEAD_NO_FEASIBLE} {total} pose(s) run, {no_feasible}{unknown_note}{_source_label(run)}"
     # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, post-processing errors,
     # no feasible candidate, OK. The comparison line already shows "none" under a higher head.
     for completed_head in (_HEAD_OK, _HEAD_CANDIDATE_ERRORS, _HEAD_POST_PROCESSING_ERRORS):
