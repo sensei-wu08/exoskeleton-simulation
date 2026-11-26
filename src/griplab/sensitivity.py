@@ -5,17 +5,29 @@ transmission ``R`` is near zero. A coarse pose grid can step right over that pea
 case twice, the second time with ``refine_pose_range(pose_range, factor)``, and reports what the
 finer run saw that the coarser one missed. A finer grid is still a set of discrete samples: no
 change here does not prove that nothing lies between the poses.
+
+``run_report`` (Task 20, G11) writes the whole sensitivity report: a numerical section (derivative
+step, pose-sampling refinement, residual and near-zero-R thresholds) and a physical-assumption
+section (attachment points, load magnitude and direction, contact point). Every number in it comes
+from a pipeline run made while the report is written. A run that fails is shown as text with its
+reason; an unknown is shown as text, never as a number.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 import dataclasses
+import math
+import subprocess
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
+from griplab import REPO_ROOT
 from griplab.core.backend import KinematicsBackend
-from griplab.core.case import Case, parse_case
-from griplab.core.compare import compare_runs, refine_pose_range
+from griplab.core.case import Case, load_case, parse_case, strict_json_loads
+from griplab.core.compare import compare_runs, peak_force_N, refine_pose_range
 from griplab.core.states import GripLabError, Reason
 from griplab.core.sweep import SAMPLING_NOTE
 from griplab.pipeline import run_pipeline
@@ -71,3 +83,606 @@ def sampling_sensitivity(
         coarse=coarse,
         fine=fine,
     )
+
+
+# ====================================================================== the report (Task 20)
+
+# A reported quantity: a number, or text saying why there is none ("unknown (...)", "failed (...)").
+Q = float | str
+
+BACKENDS = ("opensim", "analytic")
+DERIVATIVE_STEPS_RAD = (1e-4, 1e-5, 5e-6, 1e-6, 1e-7)
+RESIDUAL_TOLERANCES_NM = (1e-8, 1e-6, 1e-4)
+NEAR_ZERO_R_M_PER_RAD = (1e-8, 1e-6, 1e-4)
+REFINEMENT_FACTORS = (2, 4)
+POSITION_STEP_M = 1e-3
+LOAD_SCALES = (0.5, 2.0)
+LOAD_ROTATION_DEG = (10.0, -10.0)
+AXES = ("x", "y", "z")
+
+SINGLE_CASE = "cases/first_case_pip_synthetic.json"
+SWEEP_CASE = "cases/first_case_pip_sweep.json"
+ANALYTIC_CASE = "tests/fixtures/analytic_case.json"
+
+Row = tuple[str, str, str, str, str, str]  # input, output, value, change, relative change, note
+TABLE_HEAD = "| Input | Output | Value | Change | Relative change | Note |"
+TABLE_RULE = "| --- | --- | --- | --- | --- | --- |"
+
+_OUTPUT_NAMES = {
+    "holding": lambda coord: f"{coord} holding torque (N·m)",
+    "R": lambda coord: f"actuator transmission R at {coord} (m/rad)",
+    "force": lambda coord: "Required actuator force (N)",
+}
+
+
+def _failed(reason: Reason, message: str | None) -> str:
+    return f"failed ({reason.value}): {message}"
+
+
+def _cell(text: str) -> str:
+    """Text that is safe inside a markdown table cell."""
+    return " ".join(text.replace("|", "/").split())
+
+
+def _fmt(q: Q) -> str:
+    if isinstance(q, str):
+        return q
+    if not math.isfinite(q):
+        return "unknown (not a finite number)"
+    return f"{q + 0.0:.6g}"  # + 0.0 turns -0.0 into 0.0
+
+
+def _change_cells(base: Q, value: Q) -> tuple[str, str]:
+    """``(change, relative change = change / base in %)`` as text. Text in, or a zero base, gives a
+    text marker, never a number."""
+    if isinstance(base, str) or isinstance(value, str):
+        return "n/a", "unknown (the base or the value is unavailable)"
+    if not (math.isfinite(base) and math.isfinite(value)):
+        return "n/a", "unknown (not a finite number)"
+    change = value - base
+    if base == 0:
+        return _fmt(change), "n/a (base 0)"
+    rel = 100.0 * change / base  # change / base: a negative base (a pull) that grows reads as +
+    if not math.isfinite(rel):
+        return _fmt(change), "unknown (not representable)"
+    return _fmt(change), f"{rel + 0.0:.4g} %"
+
+
+@dataclass(frozen=True)
+class _Probe:
+    """The outputs of one single-pose run, each a number or text saying why there is none."""
+
+    holding_Nm: Q
+    assist_Nm: Q
+    R: Q
+    force_N: Q
+    notes: dict[str, str]  # per output ("holding", "R", "force")
+
+    def value(self, output: str) -> Q:
+        return {"holding": self.holding_Nm, "R": self.R, "force": self.force_N}[output]
+
+
+def _probe(case: Case, factory: Callable[[], KinematicsBackend]) -> _Probe:
+    """Run a single-pose case with a fresh backend and read the first target coordinate's holding
+    torque, the first candidate's transmission R there and its required force.
+
+    Failures are data in the run, not exceptions: they come back as text carrying the reason."""
+    run = run_pipeline(case, factory())
+    pose = run.poses[0] if run.poses else None
+    if pose is None or pose.error is not None:
+        why = (
+            _failed(pose.error, pose.message)
+            if pose is not None
+            else "failed (no pose ran): " + ("; ".join(run.logs) or "no reason recorded")
+        )
+        return _Probe(why, why, why, why, {})
+    coord = case.scope.target_coordinates[0]
+    d = pose.demand
+    if d.holding_Nm is None:
+        holding = assist = f"unknown ({d.reason.value})"
+    else:
+        holding = d.holding_Nm[d.coordinate_order.index(coord)]
+        assist = d.assistance_Nm[d.target_coordinates.index(coord)]
+        if assist is None:
+            assist = f"unknown ({d.reason.value})"
+    step = d.step_check
+    notes = {
+        "holding": f"derivative-step check {step.outcome.value}"
+        + ("" if step.value is None else f" (largest torque difference {step.value:.3g} ≤ {step.threshold:.3g} N·m)")
+    }
+    cr = pose.candidates[0] if pose.candidates else None
+    if cr is None:
+        why = "unknown (the candidate produced no result)"
+        return _Probe(holding, assist, why, why, notes)
+    if cr.error is not None:
+        why = _failed(cr.error, cr.message)
+        return _Probe(holding, assist, why, why, notes)
+    sol = cr.solution
+    if sol is None:
+        why = "unknown (no solution)"
+        return _Probe(holding, assist, why, why, notes)
+    notes["R"] = f"R vs dL/dq check {cr.geometry.cross_check.outcome.value}"
+    if sol.force_N is None:
+        reason = "reason not recorded" if sol.reason is None else sol.reason.value
+        force: Q = f"unknown ({reason})"
+        notes["force"] = f"{cr.feasibility.value}; {cr.verdict}"
+    else:
+        force = sol.force_N
+        notes["force"] = f"{sol.direction}; {cr.verdict}"
+    return _Probe(holding, assist, sol.transmission_m_per_rad, force, notes)
+
+
+def _rows(
+    label: str, base: _Probe, probe: _Probe, coord: str, outputs: Sequence[str] = ("holding", "R")
+) -> list[Row]:
+    rows = []
+    for out in outputs:
+        change, rel = _change_cells(base.value(out), probe.value(out))
+        rows.append(
+            (label, _OUTPUT_NAMES[out](coord), _fmt(probe.value(out)), change, rel, probe.notes.get(out, ""))
+        )
+    return rows
+
+
+def _base_rows(base: _Probe, coord: str, outputs: Sequence[str]) -> list[Row]:
+    return [
+        ("default (base)", _OUTPUT_NAMES[o](coord), _fmt(base.value(o)), "-", "-", base.notes.get(o, ""))
+        for o in outputs
+    ]
+
+
+def _table(rows: Sequence[Row]) -> list[str]:
+    return [TABLE_HEAD, TABLE_RULE, *("| " + " | ".join(_cell(c) for c in r) + " |" for r in rows)]
+
+
+# ------------------------------------------------------------------ case construction
+
+
+def _analytic_raw() -> dict:
+    """The analytic fixture case as a fresh dict."""
+    text = (REPO_ROOT / ANALYTIC_CASE).read_text(encoding="utf-8-sig")
+    return strict_json_loads(text)
+
+
+def _analytic_sweep_raw() -> dict:
+    """The analytic case plus PIP_flex 0-90 deg in 5 deg steps, from the base pose ``ref``."""
+    raw = _analytic_raw()
+    raw["pose_range"] = {
+        "base": "ref",
+        "mode": "independent_grid",
+        "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}},
+    }
+    return raw
+
+
+def _with_tolerances(case: Case, **changes) -> Case:
+    return dataclasses.replace(case, tolerances=dataclasses.replace(case.tolerances, **changes))
+
+
+def _shift(point: tuple, axis: int, delta: float) -> tuple[float, float, float]:
+    moved = list(point)
+    moved[axis] += delta
+    return (moved[0], moved[1], moved[2])
+
+
+def _with_attachment(case: Case, end: str, axis: int, delta: float) -> Case:
+    """``case`` with the first candidate's attachment ``end`` ("A" or "B") moved along a local axis."""
+    cand = case.candidates[0]
+    field = end.lower()
+    att = getattr(cand, field)
+    moved = dataclasses.replace(att, point_local_m=_shift(att.point_local_m, axis, delta))
+    return dataclasses.replace(
+        case, candidates=(dataclasses.replace(cand, **{field: moved}), *case.candidates[1:])
+    )
+
+
+def _with_load(case: Case, **changes) -> Case:
+    return dataclasses.replace(case, load=dataclasses.replace(case.load, **changes))
+
+
+def _rotated_about_z(force: tuple, degrees: float) -> tuple[float, float, float]:
+    c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+    return (force[0] * c - force[1] * s, force[0] * s + force[1] * c, force[2])
+
+
+def _signed(value: float) -> str:
+    return f"{value:+g}"
+
+
+def _sign(value: int) -> str:
+    return "+" if value > 0 else "-"
+
+
+# ------------------------------------------------------------------ numerical section
+
+
+def _derivative_step_section(case: Case, factory) -> list[str]:
+    coord = case.scope.target_coordinates[0]
+    base = _probe(case, factory)
+    rows = _base_rows(base, coord, ("holding", "R"))
+    for s in DERIVATIVE_STEPS_RAD:
+        # the fine (second) step is the primary one; s = 5e-6 reproduces the default pair
+        varied = _with_tolerances(case, steps_rad=(2 * s, s))
+        rows += _rows(f"step {s:g} rad", base, _probe(varied, factory), coord)
+    return [
+        "### Derivative step",
+        "",
+        f"Case `{case.case_id}`, candidate `{case.candidates[0].id}`, one pose. A step value s is run as "
+        "the pair (2s, s) rad: the fine step s is the one used for the demand and for the actuator R, "
+        f"the coarse step 2s is the stability check. The default pair is {case.tolerances.steps_rad!r} "
+        "rad, so s = 5e-06 reproduces the default exactly. A step whose two torques disagree beyond "
+        "the step-check tolerance fails the pose; its row then shows the failure and its reason, not "
+        "a number.",
+        "",
+        *_table(rows),
+        "",
+    ]
+
+
+def _pose_label(run: RunResult, pose_id: str, coord: str) -> str:
+    for p in run.poses:
+        if p.pose_id == pose_id and coord in p.requested_rad:
+            return f"{pose_id} ({coord} {math.degrees(p.requested_rad[coord]):.6g} deg)"
+    return pose_id
+
+
+def _where(run: RunResult, pose_ids: Sequence[str], coord: str) -> str:
+    return ", ".join(_pose_label(run, i, coord) for i in pose_ids) or "none"
+
+
+def _peak_and_stroke(summary) -> tuple[Q, Q]:
+    peak = peak_force_N(summary)
+    return (
+        "unknown (no pose has a solved force)" if peak is None else peak,
+        "unknown (stroke not available)" if summary.stroke_m is None else summary.stroke_m,
+    )
+
+
+def _refinement_section(case: Case, factory) -> list[str]:
+    coord = case.scope.target_coordinates[0]
+    rows: list[Row] = []
+    events: list[str] = []
+    note = ""
+    for factor in REFINEMENT_FACTORS:
+        sens = sampling_sensitivity(case, factory, factor=factor)
+        note = sens.note
+        label = f"pose sampling x{factor}"
+        counts = f"{sens.n_coarse_poses} poses coarse, {sens.n_fine_poses} fine"
+        for cid, d in sens.changes.items():
+            coarse = next((x for x in sens.coarse.summaries if x.candidate_id == cid), None)
+            fine = next((x for x in sens.fine.summaries if x.candidate_id == cid), None)
+            if coarse is None or fine is None:
+                rows.append(
+                    (label, f"{cid}: peak force (N)", "unknown", "n/a",
+                     "unknown (the candidate is in only one of the two runs)", counts)
+                )
+                continue
+            for name, c, f in zip(("peak force (N)", "stroke (m)"), _peak_and_stroke(coarse), _peak_and_stroke(fine)):
+                if d["incomplete"]:  # a maximum over the solved poses only is not comparable
+                    change, rel = "n/a", f"unknown ({d['incomplete_reason']})"
+                    shown = f"{_fmt(f)} (solved poses only)"
+                else:
+                    change, rel = _change_cells(c, f)
+                    shown = _fmt(f)
+                rows.append((label, f"{cid}: {name}", shown, change, rel, f"coarse {_fmt(c)}; {counts}"))
+            new_dir, new_zero = d["new_direction_change_poses"], d["new_zero_leverage_poses"]
+            events.append(
+                f"- x{factor}, `{cid}`: force direction changes at: coarse run "
+                f"{_where(sens.coarse, coarse.direction_changes, coord)}; fine run "
+                f"{_where(sens.fine, fine.direction_changes, coord)}. New direction-change poses in the fine "
+                f"run (not bracketed by any coarse change interval): "
+                f"{'unknown' if new_dir is None else _where(sens.fine, new_dir, coord)}. New zero-leverage "
+                f"poses: {'unknown' if new_zero is None else _where(sens.fine, new_zero, coord)}."
+            )
+    return [
+        "### Pose-sampling refinement",
+        "",
+        f"Case `{case.case_id}`: the sweep as written (PIP_flex 0 to 90 deg, step 5 deg) against the "
+        "same sweep with the step divided by 2 and by 4, through `sampling_sensitivity`. Peak force and "
+        f"stroke are maxima over every pose of the run. The value is the finer run's, the change is "
+        f"against the coarse run. Note: {note}.",
+        "",
+        *_table(rows),
+        "",
+        *events,
+        "",
+    ]
+
+
+Verdict = tuple[str, str, str]  # feasibility, solver direction, reasons
+
+
+def _verdicts(run: RunResult, cid: str) -> dict[str, Verdict]:
+    """Per pose: (feasibility, solver direction, reasons) for one candidate; failures are text."""
+    out: dict[str, Verdict] = {}
+    for p in run.poses:
+        cr = next((c for c in p.candidates if c.candidate_id == cid), None)
+        if p.error is not None:
+            out[p.pose_id] = ("pose failed", "unknown", p.error.value)
+        elif cr is None:
+            out[p.pose_id] = ("no result", "unknown", "-")
+        elif cr.error is not None:
+            out[p.pose_id] = ("candidate failed", "unknown", cr.error.value)
+        else:
+            sol = cr.solution
+            reasons = ([sol.reason] if sol is not None and sol.reason is not None else []) + list(cr.reasons)
+            out[p.pose_id] = (
+                cr.feasibility.value,
+                "unknown" if sol is None or sol.direction is None else sol.direction,
+                ", ".join(dict.fromkeys(r.value for r in reasons)) or "-",
+            )
+    return out
+
+
+def _verdict_changes(
+    base: dict[str, Verdict], other: dict[str, Verdict], label: Callable[[str], str]
+) -> list[str]:
+    """One text per pose whose verdict differs between the two runs (empty when none does)."""
+    return [
+        f"{label(pid)}: {' / '.join(base.get(pid, ('absent',)))} → {' / '.join(other.get(pid, ('absent',)))}"
+        for pid in dict.fromkeys((*base, *other))
+        if base.get(pid) != other.get(pid)
+    ]
+
+
+def _verdict_counts(verdicts: dict[str, Verdict]) -> str:
+    def counted(c: Counter) -> str:
+        return ", ".join(f"{n} {k}" for k, n in c.items())
+
+    feas = counted(Counter(v[0] for v in verdicts.values()))
+    direction = counted(Counter(v[1] for v in verdicts.values()))
+    return f"{len(verdicts)} poses: {feas}; solver direction: {direction}"
+
+
+def _threshold_sections(case: Case, factory) -> list[str]:
+    coord = case.scope.target_coordinates[0]
+    default_run = run_pipeline(case, factory())
+    cids = [c.id for c in case.candidates]
+    base = {cid: _verdicts(default_run, cid) for cid in cids}
+    tol = case.tolerances
+
+    def lines(field: str, values: Sequence[float], unit: str, name: str) -> list[str]:
+        out = []
+        for v in values:
+            run = run_pipeline(_with_tolerances(case, **{field: v}), factory())
+            parts = []
+            for cid in cids:
+                now = _verdicts(run, cid)
+                diff = _verdict_changes(base[cid], now, lambda pid: _pose_label(default_run, pid, coord))
+                verdict = (
+                    "no verdict changes from the default"
+                    if not diff
+                    else f"differs from the default at {len(diff)} pose(s): " + "; ".join(diff)
+                )
+                parts.append(f"[{cid}] verdicts: {_verdict_counts(now)}; {verdict}")
+            same = " (the default value)" if v == getattr(tol, field) else ""
+            out.append(f"- {name} {v:g} {unit}{same}: " + " ".join(parts))
+        return out
+
+    default_parts = " ".join(f"[{cid}] verdicts: {_verdict_counts(base[cid])}" for cid in cids)
+    verdict_def = (
+        "The verdict of a pose is its candidate's feasibility, the solver's direction (push, pull, none "
+        "or unknown) and the reasons behind them."
+    )
+    return [
+        "### Residual tolerance",
+        "",
+        f"Case `{case.case_id}` (PIP_flex 0 to 90 deg in 5 deg steps, {len(case.poses)} poses). "
+        f"{verdict_def} Default run (residual tolerance {tol.residual_Nm:g} N·m, near-zero R "
+        f"{tol.near_zero_R_m_per_rad:g} m/rad): {default_parts}.",
+        "",
+        *lines("residual_Nm", RESIDUAL_TOLERANCES_NM, "N·m", "residual tolerance"),
+        "",
+        "### Near-zero R threshold",
+        "",
+        "Same case and verdict definition; only the near-zero R threshold changes. An actuator whose "
+        "|R| at the target coordinate is below the threshold has no usable leverage there (force unknown, "
+        "reason zero_leverage).",
+        "",
+        *lines("near_zero_R_m_per_rad", NEAR_ZERO_R_M_PER_RAD, "m/rad", "near-zero R threshold"),
+        "",
+    ]
+
+
+# ------------------------------------------------------------------ physical-assumption section
+
+
+def _physical_rows(case: Case, factory) -> list[Row]:
+    coord = case.scope.target_coordinates[0]
+    outs = ("force", "holding")
+    base = _probe(case, factory)
+    rows = _base_rows(base, coord, outs)
+
+    def run_with(label: str, variant: Case) -> None:
+        rows.extend(_rows(label, base, _probe(variant, factory), coord, outs))
+
+    for end in ("A", "B"):
+        for axis, name in enumerate(AXES):
+            for sign in (1, -1):
+                run_with(
+                    f"attachment {end} {_sign(sign)}1 mm along local {name}",
+                    _with_attachment(case, end, axis, sign * POSITION_STEP_M),
+                )
+    for k in LOAD_SCALES:
+        run_with(f"load magnitude x{k:g}", _with_load(case, force_N=tuple(k * f for f in case.load.force_N)))
+    for deg in LOAD_ROTATION_DEG:
+        label = f"load direction rotated {_signed(deg)} deg about ground z"
+        if case.load.force_frame != "ground":
+            why = (
+                "a rotation about ground z is defined only for force_frame 'ground'; "
+                f"this case uses '{case.load.force_frame}'"
+            )
+            rows.extend(
+                (label, _OUTPUT_NAMES[o](coord), "not applicable", "n/a", "n/a", why) for o in outs
+            )
+        else:
+            run_with(label, _with_load(case, force_N=_rotated_about_z(case.load.force_N, deg)))
+    for axis, name in enumerate(AXES):
+        for sign in (1, -1):
+            run_with(
+                f"contact point {_sign(sign)}1 mm along local {name}",
+                _with_load(case, point_local_m=_shift(case.load.point_local_m, axis, sign * POSITION_STEP_M)),
+            )
+    return rows
+
+
+def _physical_section(case: Case, factory) -> list[str]:
+    coord = case.scope.target_coordinates[0]
+    base = _probe(case, factory)
+    pose = case.poses[0]
+    load, cand = case.load, case.candidates[0]
+    human = case.scope.human_contribution_Nm.get(coord)
+    pose_text = ", ".join(f"{k} {v:g}" for k, v in pose.source_values.items())
+    point = lambda a: f"{a.body} at local {tuple(round(x, 9) for x in a.point_local_m)} m"
+    return [
+        f"Case `{case.case_id}`, pose `{pose.id}` ({pose_text}; {pose.source_unit}). Load on `{load.body}` at "
+        f"local {tuple(round(x, 9) for x in load.point_local_m)} m, force {load.force_N} N in frame "
+        f"'{load.force_frame}' (source: {load.source}). Candidate `{cand.id}` (source {cand.source.value}): "
+        f"A on {point(cand.a)}, B on {point(cand.b)}. Each row changes one assumption of this case and "
+        "re-runs the whole pipeline.",
+        "",
+        "Outputs: the force the actuator must supply on the target coordinate (positive is push, negative is "
+        "pull), and the "
+        f"holding torque of {coord}. The assist torque is assist fraction x (holding torque - human "
+        f"contribution) = {case.scope.assist_fraction:g} x (holding - {human!r} N·m) = "
+        f"{_fmt(base.assist_Nm)} N·m at the default. The holding torque depends on the load and the pose "
+        "only, so an attachment change leaves it unchanged. The verdict in each force note is judged "
+        "against synthetic hardware on a synthetic mount.",
+        "",
+        *_table(_physical_rows(case, factory)),
+        "",
+    ]
+
+
+# ------------------------------------------------------------------ the report
+
+
+def _git_state() -> str:
+    """The HEAD commit of the repo, and whether the working tree has uncommitted changes."""
+    def git(*args: str) -> str | None:
+        try:
+            done = subprocess.run(
+                ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
+            )
+        except Exception:
+            return None
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    commit, status = git("rev-parse", "HEAD"), git("status", "--porcelain")
+    if not commit:
+        return "unavailable (git could not be run here)"
+    if status is None:
+        return f"{commit} (working-tree state unknown)"
+    return f"{commit} ({'uncommitted changes in the working tree' if status else 'working tree clean'})"
+
+
+def _check_output(out: Path, model_file: Path | None) -> None:
+    """Never write over the model file or into the preserved ``reference/`` directory."""
+    from griplab.reference import DEFAULT_REFERENCE_PATH
+
+    reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
+    if out == reference_dir or reference_dir in out.parents:
+        raise GripLabError(
+            Reason.INVALID_INPUT, f"refusing to write inside the preserved reference directory: {out}", "out"
+        )
+    if model_file is not None and out == model_file:
+        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
+
+
+def _header(backend: str, single: Case, sweep: Case, factory, model_lines: list[str], files: tuple) -> list[str]:
+    hw = single.hardware
+    mounts = ", ".join(sorted({c.source.value for c in single.candidates}))
+    hardware = "no hardware profile" if hw is None else f"{hw.id} ({hw.source})"
+    what = (
+        "OpenSim kinematics on the Wrist_Model"
+        if backend == "opensim"
+        else "planar three-link finger fixture, PlanarFinger; no OpenSim model"
+    )
+    basis = (
+        "only the kinematics (holding torque, R) come from the OpenSim model,"
+        if backend == "opensim"
+        else "every number comes from the analytic fixture, not from a model,"
+    )
+    return [
+        "# Sensitivity report",
+        "",
+        f"- Date (UTC): {datetime.now(timezone.utc).date().isoformat()}",
+        f"- Backend: {backend} ({what})",
+        *model_lines,
+        f"- Git commit: {_git_state()}",
+        f"- Cases: one pose {files[0]} (`{single.case_id}`, candidate `{single.candidates[0].id}`); sweep "
+        f"{files[1]} (`{sweep.case_id}`, {len(sweep.poses)} poses)",
+        f"- Source labels: backend result `{factory().source.value}`; attachment points `{mounts}` "
+        f"(placeholders, not real mounting data); hardware profile {hardware} (invented ratings); "
+        f"load `{single.load.source}`. The forces and verdicts below are therefore labelled "
+        f"`synthetic_fixture`, not `computed`: {basis} and every attachment point and rating is a "
+        "placeholder.",
+        "- Scope: this is a numerical and assumption sensitivity of a static model, not a physical "
+        "validation. It is not a safety, motor-selection or powered-testing result; physical_validation "
+        "stays unassessed.",
+        "",
+    ]
+
+
+def run_report(backend: str, out: Path, model: Path | None = None) -> None:
+    """Run the sensitivity runs and write the report to ``out`` (markdown, UTF-8).
+
+    ``backend`` is "opensim" (the real model: ``cases/first_case_pip_synthetic.json`` and
+    ``cases/first_case_pip_sweep.json``; ``model`` is resolved like the CLI does, flag then the case
+    then GRIPLAB_MODEL, and hash-checked against the case's pinned hash) or "analytic" (the analytic
+    fixture case, and the same case with a PIP_flex 0-90 deg sweep; no model). Raises GripLabError
+    (INVALID_INPUT for an unknown backend or an unsafe ``out``, the CLI's model errors otherwise)
+    before anything is written.
+    """
+    if backend not in BACKENDS:
+        raise GripLabError(Reason.INVALID_INPUT, f"backend must be one of {BACKENDS}, got {backend!r}", "backend")
+    out = Path(out).resolve()
+    if backend == "analytic":
+        from griplab.core.analytic import PlanarFinger
+
+        single, sweep = parse_case(_analytic_raw()), parse_case(_analytic_sweep_raw())
+        files = (
+            f"`{ANALYTIC_CASE}`",
+            f"`{ANALYTIC_CASE}` plus a PIP_flex 0-90 deg `pose_range` built in code",
+        )
+        _check_output(out, None)
+        factory: Callable[[], KinematicsBackend] = PlanarFinger
+        model_lines = ["- Model: none (the analytic backend uses no model)"]
+    else:
+        from griplab.cli import resolve_model_path
+        from griplab.osim.backend import OpenSimBackend
+        from griplab.osim.model import load_model
+
+        single, sweep = load_case(REPO_ROOT / SINGLE_CASE), load_case(REPO_ROOT / SWEEP_CASE)
+        files = (f"`{SINGLE_CASE}`", f"`{SWEEP_CASE}`")
+        model_file = resolve_model_path(single, None if model is None else str(model))
+        _check_output(out, model_file)
+        lm = load_model(model_file, single.model.sha256, single.model.allow_hash_mismatch)
+        factory = lambda: OpenSimBackend(lm)  # a fresh backend for every run
+        model_lines = [
+            f"- Model path: `{lm.path.resolve()}`",
+            f"- Model SHA-256: `{lm.sha256}` (hash check against the case's pinned hash: {lm.hash_status})",
+            f"- OpenSim version: {lm.opensim_version}",
+        ]
+    header = _header(backend, single, sweep, factory, model_lines, files)
+    text = "\n".join(
+        [
+            *header,
+            "## Numerical sensitivity",
+            "",
+            "Numerical settings change while every physical input stays at the case value. A change here "
+            "means the answer depends on a numerical choice, not on the hand or the actuator.",
+            "",
+            *_derivative_step_section(single, factory),
+            *_refinement_section(sweep, factory),
+            *_threshold_sections(sweep, factory),
+            "## Physical-assumption sensitivity",
+            "",
+            *_physical_section(single, factory),
+        ]
+    )
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        raise GripLabError(Reason.INVALID_INPUT, f"cannot write {out}: {exc}", "out") from None
