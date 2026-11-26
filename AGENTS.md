@@ -20,7 +20,7 @@ Read before working:
 3. `docs/superpowers/plans/2026-11-25-execution-schedule.md`: how the work splits into sessions (S0–S8), and the start and stop rules for each session.
 4. `docs/PROGRESS.md` (created in Task 1): where the last session stopped and what comes next. Read it first when resuming.
 
-**Status (2026-11-26):** M0–M3 are done (checkpoints `cp-1` to `cp-4`; M3, the coupled multi-joint solver, was reviewed in S7 and its checkpoint CP5 comes after Task 20). The next stage is plan Task 20 (the verification pack, then CP5). `docs/PROGRESS.md` is the live record; paths for tasks not yet done are still missing.
+**Status (2026-11-26):** Plan Tasks 1–20 are done (checkpoints `cp-1` to `cp-5`; M0–M3 plus the verification pack). What remains needs a person: the real attachment mapping (G0.2), the second-machine run (`docs/reproduce.md`), the physical review (`docs/physical-review-checklist.md`) and the bench check (`docs/bench-protocol.md`). `docs/PROGRESS.md` is the live record.
 
 `CLAUDE.md` and `AGENTS.md` already exist and satisfy plan Task 1 Step 3. Do not recreate or overwrite `CLAUDE.md`. Add new rules to `AGENTS.md`.
 
@@ -45,7 +45,8 @@ Keep each stage in its own module. Do not merge stages.
 
 - `src/griplab/core/`: pure NumPy/SciPy maths. It must never import `opensim`. `core/parsing.py` holds the field parsers shared by `case.py` and `sweep.py`.
 - `src/griplab/osim/`: everything that touches OpenSim.
-- `src/griplab/pipeline.py`, `report.py`, `cli.py`, `sensitivity.py`: orchestration, result bundles, the command line and the coarse-versus-fine sampling check.
+- `src/griplab/pipeline.py`, `report.py`, `cli.py`, `sensitivity.py`: orchestration, result bundles, the command line, the coarse-versus-fine sampling check and the sensitivity report (`run_report`).
+- `scripts/sensitivity_report.py`: thin command-line wrapper around `sensitivity.run_report`; it writes `docs/reports/sensitivity-<date>.md`.
 - `reference/first-case/`: preserved original evidence. **Immutable.**
 - `cases/`: input case files (`griplab-case/0.1`).
 - `env/`: pinned conda lockfiles.
