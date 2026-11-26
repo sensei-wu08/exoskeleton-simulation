@@ -44,6 +44,7 @@ REQUIRED_KEYS = {
     "input_snapshot", "input_sha256", "load", "units", "coordinate_order", "model",
     "code_environment", "poses", "summaries", "comparison", "reference_comparison",
     "physical_validation", "unmodelled_checks", "logs", "partial", "n_failed_poses",
+    "post_processing",
 }
 
 

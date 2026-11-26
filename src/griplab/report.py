@@ -109,6 +109,25 @@ def input_sha256(raw: dict) -> str:
 # ------------------------------------------------------------------ report
 
 
+def post_processing_record(run: RunResult) -> dict:
+    """Did the summaries and the comparison get made? A script can check this field.
+
+    Each step is ``{"status": "ok" | "failed" | "not_applicable", "reason": str | None}``. The
+    reason is the failure's message (never empty) and is ``None`` otherwise. ``not_applicable``
+    means the case has no candidates, so there is nothing to summarise or compare. A single-pose
+    run with a candidate still gets both (the CLI only prints the summary line for several poses).
+    """
+    record = {}
+    for step in ("summaries", "comparison"):
+        if step in run.post_processing:
+            record[step] = {"status": "failed", "reason": run.post_processing[step] or "unknown failure"}
+        elif not run.case.candidates:
+            record[step] = {"status": "not_applicable", "reason": None}
+        else:
+            record[step] = {"status": "ok", "reason": None}
+    return record
+
+
 def build_report(
     run: RunResult,
     *,
@@ -166,6 +185,7 @@ def build_report(
         "poses": run.poses,
         "summaries": run.summaries,
         "comparison": run.comparison,
+        "post_processing": post_processing_record(run),
         "reference_comparison": None
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},

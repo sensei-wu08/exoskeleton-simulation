@@ -3,7 +3,8 @@
 Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
 partial (at least one pose failed), 6 completed but a preserved-reference check failed
-(reference mismatch; outranks 5). ``griplab.osim`` is imported lazily, only in the branches
+(reference mismatch; outranks 5). Summaries or a comparison that were not made keep exit code 0
+but change the head line (``COMPLETED WITH POST-PROCESSING ERRORS``). ``griplab.osim`` is imported lazily, only in the branches
 that need OpenSim, so ``run --backend analytic`` never imports it.
 """
 
@@ -307,6 +308,12 @@ def _comparison_line(run) -> str:
 
 _HEAD_OK = "OK:"
 _HEAD_CANDIDATE_ERRORS = "COMPLETED WITH CANDIDATE ERRORS:"
+_HEAD_POST_PROCESSING_ERRORS = "COMPLETED WITH POST-PROCESSING ERRORS:"
+
+
+def _post_processing_failures(run) -> list[str]:
+    """The post-processing steps that were not made, in a fixed order (summaries, comparison)."""
+    return [step for step in ("summaries", "comparison") if step in run.post_processing]
 
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
@@ -314,6 +321,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
     # A candidate that failed (exit code stays 0) must never leave the head reading as a clean OK.
     cand_failed = sum(1 for p in run.poses for c in p.candidates if c.error is not None)
     failed_note = f", {cand_failed} candidate(s) failed" if cand_failed else ""
+    post_failed = _post_processing_failures(run)
+    post_note = ", " + ", ".join(f"{step} not made" for step in post_failed) if post_failed else ""
     if run.execution is Execution.FAILED:
         head = f"FAILED: run did not complete ({n} of {total} poses failed){failed_note}"
     elif run.partial:
@@ -329,23 +338,35 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
                  or (r["status"] == "failed" and r["candidate_id"]))
         )
         label = _source_label(run)
-        # A completed run with failed candidates is never headed "OK:" (exit code stays 0).
-        ok = _HEAD_CANDIDATE_ERRORS if cand_failed else _HEAD_OK
+        # A completed run with failed candidates, or with summaries or a comparison that were not
+        # made, is never headed "OK:" (exit code stays 0). Candidate errors outrank the other.
+        if cand_failed:
+            ok, tail = _HEAD_CANDIDATE_ERRORS, failed_note
+        elif post_failed:
+            ok, tail = _HEAD_POST_PROCESSING_ERRORS, post_note
+        else:
+            ok, tail = _HEAD_OK, ""
         if unknown:
-            head = f"{ok} {total} pose(s) run, {unknown} output(s) unknown{failed_note}{label}"
-        elif cand_failed:  # not reachable with rows from per_pose_rows; kept for hand-made rows
-            head = f"{ok} {total} pose(s) run{failed_note}{label}"
+            head = f"{ok} {total} pose(s) run, {unknown} output(s) unknown{tail}{label}"
+        elif tail:  # a failed candidate row always counts as unknown, so only post-processing gets here
+            head = f"{ok} {total} pose(s) run{tail}{label}"
         elif run.source is Source.COMPUTED and not label:
             head = f"{ok} {total} pose(s) computed"
         else:
             head = f"{ok} {total} pose(s) run{label}"
     mismatched = _mismatched_checks(run)
-    # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, OK.
-    for completed_head in (_HEAD_OK, _HEAD_CANDIDATE_ERRORS):
+    # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, post-processing errors, OK.
+    for completed_head in (_HEAD_OK, _HEAD_CANDIDATE_ERRORS, _HEAD_POST_PROCESSING_ERRORS):
         if mismatched and head.startswith(completed_head):
             head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len(completed_head):]
             break
     lines = [head]
+    if post_failed and not head.startswith(_HEAD_POST_PROCESSING_ERRORS):
+        # A higher-precedence head took the first line: the failure still gets its own line.
+        lines.append(
+            "POST-PROCESSING ERRORS: "
+            + "; ".join(f"{step} not made: {run.post_processing[step]}" for step in post_failed)
+        )
     if mismatched:
         tolerance = next((c.threshold for c in mismatched if c.threshold is not None), None)
         shown = "unknown" if tolerance is None else f"{_format_value(tolerance)} N·m"

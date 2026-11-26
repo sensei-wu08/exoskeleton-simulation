@@ -220,7 +220,7 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 
 | File | Contents |
 |---|---|
-| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, logs. |
+| `report.json` | The full record: input snapshot and hash, model and environment identity, the evaluated poses and how they were interpreted, per-pose demand, per-candidate geometry, solution, checks and verdict, per-candidate summaries, the comparison, `post_processing` (whether the summaries and the comparison were made: each is `{"status": "ok" \| "failed" \| "not_applicable", "reason": ...}`; `reason` is the failure's message, else `null`; `not_applicable` means the case has no candidates), logs. |
 | `per_pose.csv` | One row per output: holding torques, required force, residual, actuator length, leverage per coordinate. Each row has a status, reason and source. |
 | `series.csv` | The plot-ready table, one row per candidate and pose in run order. Columns: `candidate_id`, `pose_id`, `pose_index`, `time_s`, then one `<coord>_<unit>` column for each coordinate the pose range varies (for example `PIP_flex_deg`: the requested value, in the base pose's unit, on every row including failed poses), then `force_N`, `length_m`, `residual_Nm`, `status`, `source`. A case without a pose range has no coordinate columns. An explicit pose that lacks a varied coordinate gets an empty cell there and a `status` reason (`missing_field` unless the row already has one). An unknown number is an empty cell and its `status` names the reason; `status` is `ok` only when the force, length, residual and coordinate values are all known (it says nothing about feasibility). |
 | `COMPLETE.json` | Written last, and only when the run completed. |
@@ -244,6 +244,16 @@ computed.
 If more than one applies, the order is 1, then 6, then 5, then 0. A failed candidate mount does
 not change the exit code. The first summary line then reads
 `COMPLETED WITH CANDIDATE ERRORS: …`, and the error is in the CSV and the report.
+
+Summaries or the candidate comparison that could not be made do not change the exit code either
+(the poses and the bundle are still written). The first line then reads
+`COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made [synthetic_fixture]`
+(or `comparison not made`, or both; no summaries also means no comparison), never `OK:`.
+`report.json` records it under `post_processing`, and the log keeps its `note:` line.
+
+The first line is chosen in this order: `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate
+errors, post-processing errors, `OK`. When a higher one takes the first line, a post-processing
+failure still prints on its own `POST-PROCESSING ERRORS: …` line right after it.
 
 ## Tests
 

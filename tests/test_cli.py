@@ -930,3 +930,42 @@ def test_reference_mismatch_head_outranks_candidate_errors(tmp_path, monkeypatch
     assert lines[0].startswith("REFERENCE MISMATCH:")
     assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
     assert "1 candidate(s) failed" in lines[1]
+
+
+def _refuse_comparison(monkeypatch, message="boom"):
+    import griplab.pipeline as pipeline
+
+    def refuse(summaries):
+        raise GripLabError(Reason.INVALID_INPUT, message, "summaries")
+
+    monkeypatch.setattr(pipeline, "compare_candidates", refuse)
+
+
+def test_reference_mismatch_outranks_post_processing_errors_but_the_line_is_printed(
+    tmp_path, monkeypatch, capsys
+):
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    _refuse_comparison(monkeypatch)
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 6
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("REFERENCE MISMATCH:")
+    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
+    assert "POST-PROCESSING ERRORS: comparison not made: boom" in lines
+
+
+def test_candidate_errors_outrank_post_processing_errors_but_the_line_is_printed(
+    tmp_path, monkeypatch, capsys
+):
+    _refuse_comparison(monkeypatch)
+    path = write_case(
+        tmp_path,
+        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+    )
+    out = tmp_path / "out"
+    assert run_analytic(path, out) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
+    assert lines[1] == "POST-PROCESSING ERRORS: comparison not made: boom"
+    assert report_of(out)["post_processing"]["comparison"] == {"status": "failed", "reason": "boom"}
