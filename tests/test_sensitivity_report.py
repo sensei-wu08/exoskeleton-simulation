@@ -1,0 +1,303 @@
+"""The sensitivity report (Task 20, G11): numerical and physical-assumption sections."""
+import dataclasses
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from griplab.core.analytic import PlanarFinger
+from griplab.core.case import parse_case
+from griplab.core.states import GripLabError, Reason, Source
+from griplab.sensitivity import run_report
+from griplab import sensitivity
+
+REPO = Path(__file__).resolve().parent.parent
+# nan / inf as a whole word (the word "infeasible" is a legitimate verdict and must pass)
+NON_FINITE_WORD = re.compile(r"(?<![a-z])[+-]?(nan|inf|infinity)(?![a-z])")
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def analytic_text(tmp_path_factory) -> str:
+    out = tmp_path_factory.mktemp("report") / "s.md"
+    run_report(backend="analytic", out=out)
+    return read(out)
+
+
+def test_sensitivity_report_analytic_sections(tmp_path):
+    out = tmp_path / "s.md"
+    run_report(backend="analytic", out=out)
+    text = read(out)
+    assert "## Numerical sensitivity" in text and "## Physical-assumption sensitivity" in text
+    assert "nan" not in text.lower()
+    assert NON_FINITE_WORD.search(text.lower()) is None
+
+
+def test_the_two_sections_are_separate_and_ordered(analytic_text):
+    i = analytic_text.index("## Numerical sensitivity")
+    j = analytic_text.index("## Physical-assumption sensitivity")
+    assert i < j
+
+
+def test_header_states_what_the_report_is_and_is_not(analytic_text):
+    head = analytic_text[: analytic_text.index("## Numerical sensitivity")]
+    assert re.search(r"Date \(UTC\): \d{4}-\d{2}-\d{2}", head)
+    assert "Backend: analytic" in head
+    assert "not a physical validation" in head
+    assert "synthetic_fixture" in head  # source labels
+    assert "synthetic-actuator-v0" in head and "synthetic_test_only" in head
+    assert "computed" in head  # said only to deny it: results are not computed end to end
+    assert "Git commit:" in head
+
+
+def test_numerical_section_has_all_four_groups(analytic_text):
+    num = analytic_text[
+        analytic_text.index("## Numerical sensitivity") : analytic_text.index(
+            "## Physical-assumption sensitivity"
+        )
+    ]
+    assert "### Derivative step" in num
+    for step in ("0.0001", "1e-05", "5e-06", "1e-06", "1e-07"):
+        assert f"step {step} rad" in num
+    assert "### Pose-sampling refinement" in num
+    assert "x2" in num and "x4" in num
+    assert "### Residual tolerance" in num
+    for v in ("1e-08", "1e-06", "0.0001"):
+        assert f"residual tolerance {v} N" in num
+    assert "### Near-zero R threshold" in num
+    for v in ("1e-08", "1e-06", "0.0001"):
+        assert f"near-zero R threshold {v} m/rad" in num
+
+
+def test_threshold_rows_state_the_verdict_counts_and_changes_explicitly(analytic_text):
+    for line in re.findall(r"^- (?:residual tolerance|near-zero R threshold) .*$", analytic_text, re.M):
+        assert "verdicts:" in line
+        assert "no verdict changes from the default" in line or "differs from the default at" in line
+
+
+def test_physical_section_covers_every_assumption(analytic_text):
+    phys = analytic_text[analytic_text.index("## Physical-assumption sensitivity") :]
+    for end in "AB":
+        for axis in "xyz":
+            for sign in "+-":
+                assert f"attachment {end} {sign}1 mm along local {axis}" in phys
+    assert "load magnitude x0.5" in phys and "load magnitude x2" in phys
+    assert "load direction rotated +10 deg about ground z" in phys
+    assert "load direction rotated -10 deg about ground z" in phys
+    for axis in "xyz":
+        for sign in "+-":
+            assert f"contact point {sign}1 mm along local {axis}" in phys
+    assert "Required actuator force" in phys and "PIP_flex holding torque" in phys
+
+
+def test_every_row_has_input_output_change_and_relative_change(analytic_text):
+    rows = [ln for ln in analytic_text.splitlines() if ln.startswith("| ") and not ln.startswith("| ---")]
+    data = [r for r in rows if not r.startswith("| Input ")]
+    assert len(data) > 50
+    assert all(r.count("|") == 7 for r in data)  # Input | Output | Value | Change | Relative | Note
+
+
+def test_default_step_row_reproduces_the_default_run(analytic_text):
+    # s = 5e-6 is the default pair (1e-5, 5e-6): zero change in both outputs
+    rows = [ln for ln in analytic_text.splitlines() if ln.startswith("| step 5e-06 rad")]
+    assert len(rows) == 2
+    for r in rows:
+        cells = [c.strip() for c in r.strip("|").split("|")]
+        assert cells[3] == "0", r  # change
+        assert cells[4] in ("0", "0 %", "n/a (base 0)"), r
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def test_relative_change_is_text_when_the_base_is_zero_or_unknown():
+    assert sensitivity._change_cells(0.0, 3.0) == ("3", "n/a (base 0)")
+    assert sensitivity._change_cells(2.0, 3.0) == ("1", "50 %")
+    assert sensitivity._change_cells(-3.5, -7.0) == ("-3.5", "100 %")  # a pull that doubled
+    assert sensitivity._change_cells("unknown (zero_leverage)", 3.0)[1].startswith("unknown")
+    assert sensitivity._change_cells(2.0, "failed (step_check_failed)")[1].startswith("unknown")
+    for pair in ((0.0, 0.0), (1.0, 1.0), (0.0, 2.0), ("x", "y")):
+        assert not NON_FINITE_WORD.search(" ".join(sensitivity._change_cells(*pair)).lower())
+
+
+def test_a_failed_run_is_shown_as_text_with_its_reason_never_a_number():
+    case = parse_case(sensitivity._analytic_raw())
+    tight = dataclasses.replace(case.tolerances, step_abs_Nm=1e-300, step_rel=1e-300)
+    probe = sensitivity._probe(dataclasses.replace(case, tolerances=tight), PlanarFinger)
+    for value in (probe.holding_Nm, probe.R, probe.force_N):
+        assert isinstance(value, str) and "step_check_failed" in value
+    # and the table row built from it shows that text, with n/a changes
+    rows = sensitivity._rows("in", sensitivity._probe(case, PlanarFinger), probe, "PIP_flex")
+    assert all("step_check_failed" in r[2] and r[3] == "n/a" for r in rows)
+
+
+def test_verdict_changes_say_no_change_when_nothing_differs():
+    same = {"p0": ("feasible", "push", "-"), "p1": ("infeasible", "pull", "force_limit")}
+    assert sensitivity._verdict_changes(same, dict(same), lambda pid: pid) == []
+    other = dict(same, p1=("feasible", "pull", "-"))
+    (change,) = sensitivity._verdict_changes(same, other, lambda pid: f"<{pid}>")
+    assert "<p1>" in change and "infeasible" in change and "feasible" in change
+
+
+def test_threshold_rows_reach_the_differs_branch_end_to_end(tmp_path, monkeypatch):
+    # |R| at PIP_flex is below 1 m/rad everywhere on the fixture sweep, so a near-zero R threshold of
+    # 1 m/rad turns every pose into zero leverage: the verdicts must change. If the override did not
+    # reach the solver the row would say "no verdict changes" instead.
+    monkeypatch.setattr(sensitivity, "NEAR_ZERO_R_M_PER_RAD", (1.0,))
+    out = tmp_path / "s.md"
+    run_report(backend="analytic", out=out)
+    (line,) = re.findall(r"^- near-zero R threshold 1 m/rad.*$", read(out), re.M)
+    assert "differs from the default at " in line and "→" in line and "zero_leverage" in line
+    assert "no verdict changes" not in line
+
+
+def test_prose_is_built_from_the_case_not_hard_coded():
+    raw = sensitivity._analytic_sweep_raw()
+    assert sensitivity._range_text(parse_case(raw)) == "PIP_flex 0 to 90 deg, step 5 deg"
+    raw["pose_range"]["vary"]["PIP_flex"].update(stop=60, step=10)
+    assert sensitivity._range_text(parse_case(raw)) == "PIP_flex 0 to 60 deg, step 10 deg"
+    case = parse_case(sensitivity._analytic_raw())
+    assert sensitivity._result_labels(case) == ["synthetic_fixture"]
+    mount = dataclasses.replace(case.candidates[0], source=Source.COMPUTED)
+    real_hw = dataclasses.replace(case.hardware, source="vendor datasheet")
+    case = dataclasses.replace(case, hardware=real_hw, candidates=(mount,))
+    assert sensitivity._result_labels(case) == ["computed"]
+
+
+def test_range_text_says_so_when_the_case_has_no_pose_range():
+    case = parse_case(sensitivity._analytic_raw())
+    assert case.pose_range is None
+    assert sensitivity._range_text(case) == "no pose_range"
+
+
+def test_judged_against_text_follows_the_case_sources():
+    case = parse_case(sensitivity._analytic_raw())
+    assert sensitivity._judged_against(case) == "synthetic hardware, synthetic mount"
+    mount = dataclasses.replace(case.candidates[0], source=Source.COMPUTED)
+    real = dataclasses.replace(case, hardware=dataclasses.replace(case.hardware, source="vendor datasheet"),
+                               candidates=(mount,))
+    text = sensitivity._judged_against(real)
+    assert "synthetic" not in text and "vendor datasheet" in text and "computed" in text
+    none = dataclasses.replace(real, hardware=None)
+    assert sensitivity._judged_against(none).startswith("no hardware profile")
+
+
+def test_physical_rows_reuse_the_base_probe():
+    case = parse_case(sensitivity._analytic_raw())
+    base = sensitivity._probe(case, PlanarFinger)
+    made = []
+
+    def factory():
+        made.append(1)
+        return PlanarFinger()
+
+    rows = sensitivity._physical_rows(case, factory, base)
+    assert len(made) == 22 and len(rows) == 2 + 2 * 22  # variants only; the base run is not repeated
+
+
+def test_load_rotation_is_not_applicable_for_a_body_frame_load():
+    raw = sensitivity._analytic_raw()
+    raw["load"]["force_frame"] = "Iphalanx3"
+    case = parse_case(raw)
+    rows = sensitivity._physical_rows(case, PlanarFinger, sensitivity._probe(case, PlanarFinger))
+    rot = [r for r in rows if "rotated" in r[0]]
+    assert len(rot) == 4  # two rotations x two outputs
+    assert all("not applicable" in r[2] and "ground" in r[5] for r in rot)
+
+
+def test_unknown_backend_is_refused(tmp_path):
+    with pytest.raises(GripLabError) as ei:
+        run_report(backend="nope", out=tmp_path / "s.md")
+    assert ei.value.reason is Reason.INVALID_INPUT and not (tmp_path / "s.md").exists()
+
+
+def test_report_refuses_to_overwrite_the_model_file(tmp_path):
+    model = tmp_path / "m.osim"
+    model.write_text("<x/>", encoding="utf-8")
+    with pytest.raises(GripLabError) as ei:
+        run_report(backend="opensim", out=model, model=model)
+    assert ei.value.reason is Reason.INVALID_INPUT and model.read_text(encoding="utf-8") == "<x/>"
+
+
+def test_script_wrapper_runs_with_the_analytic_backend(tmp_path):
+    out = tmp_path / "sub" / "s.md"
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "sensitivity_report.py"),
+         "--backend", "analytic", "--out", str(out)],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "## Numerical sensitivity" in read(out)
+
+
+def test_script_wrapper_reports_an_error_with_a_nonzero_exit(tmp_path):
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "sensitivity_report.py"),
+         "--backend", "opensim", "--model", str(tmp_path / "nope.osim"), "--out", str(tmp_path / "s.md")],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    assert done.returncode == 2 and "model_not_found" in done.stderr
+    assert not (tmp_path / "s.md").exists()
+
+
+# ------------------------------------------------------------------ real model
+
+
+@pytest.mark.opensim
+def test_sensitivity_report_on_the_real_model(tmp_path, model_path):
+    out = tmp_path / "s.md"
+    run_report(backend="opensim", out=out, model=model_path)
+    text = read(out)
+    assert "## Numerical sensitivity" in text and "## Physical-assumption sensitivity" in text
+    assert "Backend: opensim" in text and "SHA-256" in text and "OpenSim version" in text
+    assert "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa" in text
+    assert "0.0541966" in text  # the first-case PIP holding torque at the default step
+    # pip-dorsal pushes about 14.9 N at the default: the base row, not some other 14.9x row
+    assert re.search(r"^\| default \(base\) \| Required actuator force \(N\) \| 14\.9\d* \|", text, re.M)
+    assert "nan" not in text.lower() and NON_FINITE_WORD.search(text.lower()) is None
+    assert "synthetic_fixture" in text
+
+
+# ------------------------------------------------------------------ CP5 wording fixes
+
+
+def test_derivative_step_note_says_it_is_the_check_over_all_demand_coordinates(analytic_text):
+    notes = re.findall(r"derivative-step check pass \(([^)]*)\)", analytic_text)
+    assert notes
+    for note in notes:
+        assert "all demand coordinates" in note
+        assert "worst element" in note
+        assert "largest torque difference" not in note  # it is the element using most of its allowance
+
+
+def test_derivative_step_note_does_not_claim_the_largest_difference():
+    assert "largest torque difference" not in Path(sensitivity.__file__).read_text(encoding="utf-8")
+
+
+def test_sampling_section_defines_peak_force_and_stroke_separately(analytic_text):
+    assert "Peak force is the maximum |force| over every pose" in analytic_text
+    assert "stroke is the length range max(L) − min(L)" in analytic_text
+    assert "Peak force and stroke are maxima" not in analytic_text
+
+
+def test_threshold_sections_say_counts_are_per_pose_and_give_the_motion_wide_verdict(analytic_text):
+    assert "per pose, not the motion-wide verdict" in analytic_text
+    lines = re.findall(r"^- (?:residual tolerance|near-zero R threshold) .*$", analytic_text, re.M)
+    assert lines
+    for line in lines:
+        assert re.search(r"motion-wide verdict: (feasible|infeasible|unassessed|unknown)", line), line
+    assert re.search(r"Default run .*motion-wide verdict: \w+", analytic_text)
+
+
+def test_script_help_says_an_existing_out_file_is_overwritten():
+    done = subprocess.run(
+        [sys.executable, str(REPO / "scripts" / "sensitivity_report.py"), "--help"],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    assert done.returncode == 0
+    assert "overwritten" in " ".join(done.stdout.split())

@@ -32,10 +32,9 @@ def test_structure_and_ranges():
 
 def test_planar_point_and_vector_transform():  # point translates, vector only rotates
     f = PlanarFinger(); f.set_pose({"MCP2_flex": math.pi/2, "PIP_flex": 0.0, "DIP_flex": 0.0})
-    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
-    assert f.point_in_ground("Iphalanx1", (0.01, 0, 0)) == pytest.approx([0, 0.01, 0], abs=1e-9)
-    assert f.vector_to_ground("Iphalanx1", (1, 0, 0)) == pytest.approx([0, 1, 0], abs=1e-9)
-    assert f.point_in_ground("Iphalanx2", (0, 0, 0)) == pytest.approx([0, 0.045, 0], abs=1e-9)
+    assert f.point_in_ground("Iphalanx1", (0.01, 0, 0)) == pytest.approx([0, 0.01, 0], abs=1e-12)
+    assert f.vector_to_ground("Iphalanx1", (1, 0, 0)) == pytest.approx([0, 1, 0], abs=1e-12)
+    assert f.point_in_ground("Iphalanx2", (0, 0, 0)) == pytest.approx([0, 0.045, 0], abs=1e-12)
 
 
 def test_ground_frame_is_identity_and_metacarpal_fixed():
@@ -49,11 +48,9 @@ def test_cumulative_rotation_and_joint_positions():
     f = PlanarFinger(); a, b = 0.3, 0.5
     f.set_pose({"MCP2_flex": a, "PIP_flex": b, "DIP_flex": 0.0})
     p2 = np.array([0.045*math.cos(a), 0.045*math.sin(a), 0])
-    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
-    assert f.point_in_ground("Iphalanx2", (0, 0, 0)) == pytest.approx(p2, abs=1e-9)
+    assert f.point_in_ground("Iphalanx2", (0, 0, 0)) == pytest.approx(p2, abs=1e-12)
     p3 = p2 + 0.025*np.array([math.cos(a+b), math.sin(a+b), 0])
-    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
-    assert f.point_in_ground("Iphalanx3", (0, 0, 0)) == pytest.approx(p3, abs=1e-9)
+    assert f.point_in_ground("Iphalanx3", (0, 0, 0)) == pytest.approx(p3, abs=1e-12)
     assert f.vector_to_ground("Iphalanx3", (1, 0, 0)) == pytest.approx([math.cos(a+b), math.sin(a+b), 0])
 
 

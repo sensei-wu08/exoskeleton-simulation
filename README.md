@@ -40,10 +40,19 @@ motor selection or a safety result.
 | M0 | Load the real model, verify a pose, reproduce the first-case holding torques, CLI and result bundle | **Done** (checkpoint `cp-2`) |
 | M1 | Actuator geometry and leverage, force solver, limit checks, end-to-end mount run, OpenSim actuator cross-check | **Done** (checkpoint `cp-3`) |
 | M2 | Pose sweeps (grid and coordinated; ground- and body-frame loads), per-candidate summaries, direction-flip warnings, feasibility-filtered comparison ("best among tested candidates"), sampling sensitivity, speed check on timed paths | **Done** (checkpoint `cp-4`) |
-| M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Done** (reviewed; checkpoint CP5 comes after Task 20) |
-| V | Verification and handover evidence pack | **Next** (plan Task 20) |
+| M3 | Coupled multi-joint solver (several targets, several actuators), plan Task 19 | **Done** (checkpoint `cp-5`) |
+| V | Verification and handover pack: sensitivity report, reproduction steps, physical-review checklist, bench protocol, traceability (plan Task 20) | **Done** (checkpoint `cp-5`). The human items (second machine, physical review, bench) are still open |
 
-The test suite has 1247 tests: 0 skipped, 0 failed with `--require-opensim` on the real model.
+### Last verified
+
+- **Date:** 2026-11-26.
+- **Command:** `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the local
+  `wrist.osim` (SHA-256 `b3d33973…f6aa`).
+- **Result:** 1307 passed, 0 skipped, 0 failed.
+- **Environment:** OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`), Python 3.12, numpy 2.4.6, scipy 1.18.1
+  (`env/griplab-win-64.lock.txt`), Windows 11.
+
+To repeat this on another computer, follow [`docs/reproduce.md`](docs/reproduce.md).
 Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ### What has been verified
@@ -82,6 +91,24 @@ Session-by-session notes are in [`docs/PROGRESS.md`](docs/PROGRESS.md).
   is constant across the 19 grid poses (0.0544628 N·m, to about 3e-11), while with the force fixed
   in the world it varies from 0.0318 to 0.0550 N·m. The two frames are different physical loads,
   not two estimates of the same one.
+
+### Verification and handover documents
+
+- [`docs/reports/sensitivity-2026-11-26.md`](docs/reports/sensitivity-2026-11-26.md): how the results
+  move with the derivative step, pose sampling, the thresholds, and ±1 mm / ±10° / ×0.5–×2 changes
+  to the assumed attachments, contact point and load. Every number comes from a real run on the
+  model. Regenerate it with
+  `python scripts/sensitivity_report.py --backend opensim --model PATH --out docs/reports/sensitivity-<date>.md`.
+  Main finding: near the leverage sign change (PIP about 70 deg) the peak force depends strongly on the
+  pose step (228.8 N at 5 deg, 1442 N at 1.25 deg). A sampled peak there is a lower bound, not the peak.
+- [`docs/reproduce.md`](docs/reproduce.md): repeating the build and the reference run on a second
+  Windows computer (G11.6).
+- [`docs/physical-review-checklist.md`](docs/physical-review-checklist.md): what a person must check
+  by hand (G11.7).
+- [`docs/bench-protocol.md`](docs/bench-protocol.md): a bench check of predicted against measured
+  force (G11.8). It is **not** approval for powered testing on a person.
+- [`docs/traceability.md`](docs/traceability.md): every task-sheet item G0.1–G11.8 with its plan
+  task, files and tests, and which items need a person.
 
 ## Setup (Windows, conda)
 
@@ -366,14 +393,16 @@ The suite has three layers:
       core/        pure maths, no OpenSim: case parsing, units, demand, actuator geometry,
                    force solver, feasibility checks, sweeps and summaries, comparison,
                    analytic test finger
-      sensitivity.py  coarse-versus-fine sampling comparison
+      sensitivity.py  coarse-versus-fine sampling comparison; the sensitivity report
       osim/        OpenSim layer: model loading, audit, kinematics backend, actuator cross-check
       pipeline.py  runs a case pose by pose and candidate by candidate
       report.py    builds report.json and the CSVs; writes the bundle atomically
       cli.py       the griplab command
     cases/         example case files
+    scripts/       sensitivity_report.py (writes docs/reports/sensitivity-<date>.md)
     reference/     preserved first-case reference (read-only)
     tests/         the test suite
-    docs/          progress, reproducibility notes, OpenSim actuator notes, deployment scope
+    docs/          progress, reproducibility notes, OpenSim actuator notes, deployment scope,
+                   reproduction, physical-review, bench and traceability docs; reports/
 
 Project rules for contributors and agents are in [`AGENTS.md`](AGENTS.md).
