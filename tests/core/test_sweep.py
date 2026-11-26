@@ -789,8 +789,9 @@ def test_cli_summary_says_failures_are_for_this_candidate(tmp_path, capsys):  # 
 # ------------------------------------------------------------------ real model
 
 
-@pytest.mark.opensim
-def test_sweep_cases_expand_to_twenty_poses(model_path):
+def test_sweep_cases_expand_to_twenty_poses():
+    # No OpenSim and no model file: load_case only parses (model.path is null), so CI checks the
+    # two committed sweep case files too.
     for name in ("first_case_pip_sweep.json", "first_case_pip_sweep_bodyload.json"):
         case = load_case(REPO / "cases" / name)
         assert len(case.poses) == 20 and case.poses[0].id == "ref" and case.poses[-1].id == "grid-0019"
