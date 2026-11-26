@@ -56,7 +56,7 @@ class RunResult:
     comparison: "Comparison | None"  # noqa: F821
     logs: list[str]
     # Post-processing steps that did not run to completion: ``"summaries"`` and/or
-    # ``"comparison"`` -> a non-empty reason. The run itself still completes (exit code 0).
+    # ``"comparison"`` -> a non-empty reason. The run itself still completes; the CLI exits 7.
     post_processing: dict[str, str] = field(default_factory=dict)
     # Steps that do not apply to this kind of run, with the reason: ``"summaries"`` and
     # ``"comparison"`` -> why. A coupled run solves its candidates together, so they are never

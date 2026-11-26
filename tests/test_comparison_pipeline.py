@@ -134,7 +134,7 @@ def test_cli_still_writes_the_bundle_when_the_comparison_is_refused(tmp_path, ca
     monkeypatch.setattr(pipeline, "compare_candidates",
                         lambda s: (_ for _ in ()).throw(GripLabError(Reason.INVALID_INPUT, "boom", "summaries")))
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "refused", capsys)
-    assert code == 0 and "note: comparison not made: boom" in lines
+    assert code == 7 and "note: comparison not made: boom" in lines
     assert not any(ln.startswith("comparison:") for ln in lines)
     (bundle,) = [p for p in (tmp_path / "out-refused").iterdir() if not p.name.startswith(".")]
     assert (bundle / "COMPLETE.json").is_file()
@@ -187,7 +187,7 @@ def test_cli_still_writes_the_bundle_when_the_summary_fails(tmp_path, capsys, mo
 
     monkeypatch.setattr(pipeline, "summarise_run", _boom_summaries(RuntimeError("oops")))
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "nosummary", capsys)
-    assert code == 0
+    assert code == 7
     assert not any(ln.startswith("comparison:") for ln in lines)
     (bundle,) = [p for p in (tmp_path / "out-nosummary").iterdir() if not p.name.startswith(".")]
     assert (bundle / "COMPLETE.json").is_file()
@@ -225,7 +225,7 @@ def _report_of(tmp_path, name):
 def test_head_line_says_so_when_the_comparison_was_not_made(tmp_path, capsys, monkeypatch):
     _refuse_comparison(monkeypatch)
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmp", capsys)
-    assert code == 0
+    assert code == 7
     assert lines[0] == POST_HEAD + "comparison not made [synthetic_fixture]"
     assert not lines[0].startswith("OK:")
     assert "note: comparison not made: boom" in lines  # the log line stays
@@ -234,7 +234,7 @@ def test_head_line_says_so_when_the_comparison_was_not_made(tmp_path, capsys, mo
 def test_head_line_says_so_when_the_summaries_were_not_made(tmp_path, capsys, monkeypatch):
     _fail_summaries(monkeypatch)
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "sum", capsys)
-    assert code == 0
+    assert code == 7
     # no summaries means no comparison either: both are named, never just one
     assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
     assert not lines[0].startswith("OK:")
@@ -247,7 +247,7 @@ def test_head_line_names_both_failures_for_a_refused_summary_too(tmp_path, capsy
     _fail_summaries(monkeypatch, GripLabError(Reason.INVALID_INPUT, "bad summary", "x"))
     _refuse_comparison(monkeypatch)  # never reached: nothing to compare
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "both", capsys)
-    assert code == 0
+    assert code == 7
     assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
 
 
@@ -264,9 +264,21 @@ def test_failure_names_come_in_a_fixed_order_for_each_combination():
     assert _post_processing_failures(run) == ["summaries"]
 
 
-def test_a_post_processing_failure_is_still_exit_0(tmp_path, capsys, monkeypatch):
+def test_a_post_processing_failure_exits_7(tmp_path, capsys, monkeypatch):
     _fail_summaries(monkeypatch)
-    code, _ = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exit", capsys)
+    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exit", capsys)
+    assert code == 7
+    assert lines[0].startswith("COMPLETED WITH POST-PROCESSING ERRORS:")
+
+
+def test_a_failed_comparison_alone_also_exits_7(tmp_path, capsys, monkeypatch):
+    _refuse_comparison(monkeypatch)
+    code, _ = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exitcmp", capsys)
+    assert code == 7
+
+
+def test_a_clean_sweep_still_exits_0(tmp_path, capsys):
+    code, _ = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exitok", capsys)
     assert code == 0
 
 
@@ -370,7 +382,7 @@ def test_an_unexpected_comparison_bug_never_loses_the_run_or_the_bundle(tmp_path
 
     monkeypatch.setattr(pipeline, "compare_candidates", bug)
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmpbug", capsys)
-    assert code == 0
+    assert code == 7
     assert lines[0] == POST_HEAD + "comparison not made [synthetic_fixture]"
     assert "note: comparison not made: unexpected error: RuntimeError: oops" in lines
     assert not any(ln.startswith("comparison:") for ln in lines)
@@ -386,7 +398,7 @@ def test_empty_summaries_with_candidates_are_a_failure_not_ok(tmp_path, capsys, 
 
     monkeypatch.setattr(pipeline, "summarise_run", lambda run: [])  # returns, never raises
     code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "emptysum", capsys)
-    assert code == 0
+    assert code == 7
     assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
     pp = _report_of(tmp_path, "emptysum")["post_processing"]
     assert pp["summaries"] == {"status": "failed", "reason": "no summaries produced"}

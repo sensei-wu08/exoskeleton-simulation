@@ -323,13 +323,15 @@ computed.
 | 4 | OpenSim version mismatch |
 | 5 | Completed, but some poses failed (partial) |
 | 6 | Completed, but the preserved-reference check failed |
+| 7 | Completed, but the per-candidate summaries or the candidate comparison could not be made |
 
-If more than one applies, the order is 1, then 6, then 5, then 0. A failed candidate mount does
+If more than one applies, the order is 1, then 6, then 5, then 7, then 0. A failed candidate mount does
 not change the exit code. The first summary line then reads
 `COMPLETED WITH CANDIDATE ERRORS: …`, and the error is in the CSV and the report.
 
-Summaries or the candidate comparison that could not be made do not change the exit code either
-(the poses and the bundle are still written). The first line then reads
+Summaries or the candidate comparison that could not be made give exit code 7. The poses and the
+bundle are still written, but the result you most likely wanted (which candidate is best across the
+motion) is missing. The first line then reads
 `COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made [synthetic_fixture]`
 (or `comparison not made`, or both; no summaries also means no comparison), never `OK:`.
 `report.json` records it under `post_processing`, and the log keeps its `note:` line.
