@@ -1,5 +1,14 @@
 # griplab progress
 
+## 2026-11-26 - post-processing errors made visible (branch `fix/visible-post-processing-errors`, one PR)
+- When `summarise_run` or `compare_candidates` fails the run still completes and the bundle is written, as before. What changed is how visible it is:
+  - The CLI head line is `COMPLETED WITH POST-PROCESSING ERRORS: n pose(s) run, summaries not made[, comparison not made] [source]`, never `OK:`. Head order: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, post-processing errors, OK. When a higher head wins, a `POST-PROCESSING ERRORS: ...` line follows it directly.
+  - `report.json` has a top-level `post_processing` object: `summaries` and `comparison`, each `{"status": "ok" | "failed" | "not_applicable", "reason": str | null}`. `reason` is the failure message (never empty). `not_applicable` means no candidates. A single-pose run with a candidate still gets both, so it is `ok`.
+  - If the summaries fail the comparison is also recorded as `failed` (reason `summaries were not made`), because there is nothing to compare. So the head names both; "summaries only" cannot happen from the pipeline.
+  - The existing `note:` / log lines are unchanged.
+- Exit code stays 0 for this case (codes 0-6 are fixed by the spec). **Michael: a dedicated exit code (7) is available for post-processing errors if you want one; it needs your approval.**
+- Not changed, flagged: `compare_candidates` is guarded for `GripLabError` only, so an unexpected exception there still escapes `run_pipeline` (CLI exits 1, no bundle), unlike `summarise_run`, which also catches unexpected errors.
+
 ## 2026-11-26 - post-S6 review fixes (branch `fix/post-s6-review`, one PR)
 A final review of `main` after S6 found the items below; this PR fixes them. No new feature.
 - Behaviour changes (each written test-first):

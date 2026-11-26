@@ -194,16 +194,23 @@ def run_pipeline(
     except GripLabError as exc:
         run.summaries = []
         run.logs.append(f"summaries not made: {exc.message}")
+        run.post_processing["summaries"] = exc.message.strip() or exc.reason.value
     except Exception as exc:
         run.summaries = []
-        run.logs.append(f"summaries not made: unexpected error: {type(exc).__name__}: {exc}")
+        reason = f"unexpected error: {type(exc).__name__}: {exc}"
+        run.logs.append(f"summaries not made: {reason}")
+        run.post_processing["summaries"] = reason
     # One honest ranking of the tested candidates (feasible ones only); None with nothing to rank.
     run.comparison = None
-    if run.summaries:
+    if "summaries" in run.post_processing:
+        # Nothing to compare because the summaries are missing: not an empty case, a failure.
+        run.post_processing["comparison"] = "summaries were not made"
+    elif run.summaries:
         try:
             run.comparison = compare_candidates(run.summaries)
         except GripLabError as exc:  # a refused comparison never costs the run its results
             run.logs.append(f"comparison not made: {exc.message}")
+            run.post_processing["comparison"] = exc.message.strip() or exc.reason.value
     return run
 
 

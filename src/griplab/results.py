@@ -55,6 +55,9 @@ class RunResult:
     summaries: list  # list[CandidateSummary]
     comparison: "Comparison | None"  # noqa: F821
     logs: list[str]
+    # Post-processing steps that did not run to completion: ``"summaries"`` and/or
+    # ``"comparison"`` -> a non-empty reason. The run itself still completes (exit code 0).
+    post_processing: dict[str, str] = field(default_factory=dict)
 
     @property
     def n_failed_poses(self) -> int:
