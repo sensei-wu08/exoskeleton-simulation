@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.planar import make_endpoints_coincident, raw_analytic
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
@@ -59,18 +60,11 @@ TWO_TARGETS = {
     "scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
     "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0},
 }
-# A candidate error that depends on the pose, not on the case file: both endpoints at the PIP
-# joint (A at the distal end of Iphalanx1, B at the origin of Iphalanx2), so L = 0 and the
-# direction is undefined (COINCIDENT_ENDPOINTS). It is a per-candidate error, so the run goes on.
-COINCIDENT = {
-    "candidates": [
-        {"id": "planar-1",
-         "a": {"body": "Iphalanx1", "point_local": [0.045, 0.0, 0.0], "unit": "m"},
-         "b": {"body": "Iphalanx2", "point_local": [0.0, 0.0, 0.0], "unit": "m"},
-         "allowed_direction": "both", "source": "synthetic_fixture"}
-    ]
-}
-TWO_POSES = [dict(ZERO),{"MCP2_flex": 0, "PIP_flex": 0}]  # the 2nd is missing DIP
+# A candidate error found at the pose, not in the case file: both endpoints at the PIP joint
+# (L = 0, so the direction is undefined: COINCIDENT_ENDPOINTS). It is a per-candidate error, so
+# the run goes on.
+COINCIDENT = {"candidates": make_endpoints_coincident(raw_analytic())["candidates"]}
+TWO_POSES = [dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}]  # the 2nd is missing DIP
 
 
 # ------------------------------------------------------------------ the brief's tests

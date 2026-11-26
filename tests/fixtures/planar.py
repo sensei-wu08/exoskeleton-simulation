@@ -25,11 +25,16 @@ def planar_sweep_raw(hardware=None, pose_range=None) -> dict:
     return raw
 
 
+# Both ends at the PIP joint: A at the distal end of Iphalanx1, B at the origin of Iphalanx2.
+COINCIDENT_A_LOCAL = (0.045, 0.0, 0.0)
+COINCIDENT_B_LOCAL = (0.0, 0.0, 0.0)
+
+
 def make_endpoints_coincident(raw: dict) -> dict:
     """Put both ends of the first candidate at the PIP joint (A at the distal end of Iphalanx1,
     B at the origin of Iphalanx2). L = 0, so the direction is undefined: COINCIDENT_ENDPOINTS,
     a per-candidate error that is found at the pose (it is not an input error), at every pose.
     """
-    raw["candidates"][0]["a"]["point_local"] = [0.045, 0.0, 0.0]
-    raw["candidates"][0]["b"]["point_local"] = [0.0, 0.0, 0.0]
+    raw["candidates"][0]["a"]["point_local"] = list(COINCIDENT_A_LOCAL)
+    raw["candidates"][0]["b"]["point_local"] = list(COINCIDENT_B_LOCAL)
     return raw

@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.planar import raw_analytic
+from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
@@ -39,9 +39,9 @@ C_PIP = cand("c-pip", "Iphalanx1", (0.030, -0.012, 0.0), "Iphalanx2", (0.010, 0.
 C_BOTH = cand("c-both", "Iphalanx1", (0.030, -0.010, 0.0), "Iphalanx3", (0.010, 0.008, 0.0))
 C_WIDE = cand("c-wide", "Iphalanx1", (0.035, -0.010, 0.0), "Iphalanx3", (0.020, -0.006, 0.0))
 C_MCP = cand("c-mcp", "metacarpal2", (0.02, 0.01, 0.0), "Iphalanx1", (0.005, -0.012, 0.0))
-# Both ends at the PIP joint (A at the distal end of Iphalanx1, B at the origin of Iphalanx2): L = 0,
-# so the direction is undefined (COINCIDENT_ENDPOINTS), a per-candidate error that depends on the pose.
-C_COINCIDENT = cand("coincident", "Iphalanx1", (0.045, 0.0, 0.0), "Iphalanx2", (0.0, 0.0, 0.0))
+# Both ends at the PIP joint: L = 0, so the direction is undefined (COINCIDENT_ENDPOINTS), a
+# per-candidate error found at the pose.
+C_COINCIDENT = cand("coincident", "Iphalanx1", COINCIDENT_A_LOCAL, "Iphalanx2", COINCIDENT_B_LOCAL)
 
 
 def coupled_raw(candidates=None, poses=None, **scope) -> dict:

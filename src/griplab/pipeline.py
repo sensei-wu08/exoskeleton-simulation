@@ -89,22 +89,6 @@ def _check_candidate_body(backend: KinematicsBackend, name: str, field: str) -> 
     raise GripLabError(err.reason, err.message, field)
 
 
-def _check_target_coordinates(backend: KinematicsBackend, names: tuple[str, ...]) -> None:
-    independent = set(backend.independent_coordinates())
-    for name in names:
-        if name in independent:
-            continue
-        try:
-            backend.coordinate_range(name)  # raises COORDINATE_NOT_FOUND for an unknown name
-        except GripLabError as exc:
-            raise GripLabError(exc.reason, exc.message, "scope.target_coordinates") from None
-        raise GripLabError(
-            Reason.DEPENDENT_COORDINATE,
-            f"{name!r} is a dependent (constrained) coordinate; it cannot be used independently",
-            "scope.target_coordinates",
-        )
-
-
 def preflight(case: Case, backend: KinematicsBackend) -> None:
     """Check every name in the case against the backend before any pose runs.
 
@@ -119,7 +103,6 @@ def preflight(case: Case, backend: KinematicsBackend) -> None:
         _check_candidate_body(backend, cand.a.body, f"candidates[{i}].a.body")
         _check_candidate_body(backend, cand.b.body, f"candidates[{i}].b.body")
     validate_demand_coordinates(backend, tuple(case.scope.demand_coordinates))
-    _check_target_coordinates(backend, tuple(case.scope.target_coordinates))
 
 
 # ------------------------------------------------------------------ reference
@@ -443,6 +426,9 @@ def _evaluate_candidate(
         targets = tuple(scope.target_coordinates)
         # parse_case guarantees solver == "single" and exactly one target here (a coupled run
         # goes through _coupled_candidate).
+        assert len(targets) == 1, (
+            "parse_case guarantees one target for a single-solver run with candidates"
+        )
         (target,) = targets
         coordinates = backend.independent_coordinates()
         geometry = actuator_geometry(backend, cand, coordinates, targets, case.tolerances, pose.id)
