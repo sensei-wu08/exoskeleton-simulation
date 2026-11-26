@@ -47,7 +47,9 @@ What griplab aims to do:
     griplab run <case.json> --out DIR [--model PATH] [--backend opensim|analytic]
 
 `python -m griplab.cli ...` works the same way. `--backend analytic` uses a small planar test finger
-instead of OpenSim; it is useful for checking a case file without the model.
+instead of OpenSim; it is useful for checking a case file without the model (a case copied from
+`cases/` stops with exit 1, `coordinate_not_found`, because the test finger has only MCP2/PIP/DIP;
+only exit 2 means a bad field; see [Your own case](../README.md#your-own-case)).
 
 The two sweep cases, with the model path from `GRIPLAB_MODEL`:
 
@@ -75,7 +77,7 @@ A case is a JSON file (schema `griplab-case/0.1`). See `cases/` for working exam
 | `load` | The body, contact point and force vector, in `ground` (fixed in the world) or a body frame. Point and force each carry a unit (for example `m`, `N`). |
 | `scope` | Which joints to report, which joint the actuator assists, the human contribution (torque the person supplies, N·m), the assist fraction (share of the rest the actuator takes), the solver, and what is excluded. |
 | `candidates` | Actuator mounts. Each has attachment points A and B (body and local point, with a unit), an allowed direction (`push`, `pull` or `both`) and a source. |
-| `hardware` | Actuator ratings (push/pull force, min/max length, stroke), each with units and a source. Unknown ratings are `null`, and checks against them are `unassessed`. |
+| `hardware` | Actuator ratings (push/pull force, min/max length, stroke, and `speed` with a `speed_unit` of `m/s` or `mm/s`), each with units and a source. Unknown ratings are `null`, and checks against them are `unassessed`. |
 | `tolerances` | Optional overrides of the numerical defaults (the defaults were approved as final on 2026-11-26). |
 | `pose_range` | Optional. Expands one explicit pose (`base`) into more poses; see [Pose sweeps](#pose-sweeps). |
 
@@ -258,7 +260,7 @@ decide the first output line (the head).
 | Rule | What happens |
 |---|---|
 | Failed candidate mount | It does not change the exit code. The head reads `COMPLETED WITH CANDIDATE ERRORS: …`, and the error is in the CSV and the report. |
-| Post-processing failed (exit 7) | The poses and the bundle are still written, but the result you most likely wanted (which candidate is best across the motion) is missing. The head reads `COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made [synthetic_fixture]` (or `comparison not made`, or both; no summaries also means no comparison), never `OK:`. `report.json` records it under `post_processing`, and the log keeps its `note:` line. |
+| Post-processing failed (exit 7) | Poses and bundle are still written, but the best-candidate answer is missing. The head reads `COMPLETED WITH POST-PROCESSING ERRORS: …`, never `OK:` (see the note below). |
 | No feasible candidate | Exit 0 (infeasible is a valid answer), but the head reads `COMPLETED, NO FEASIBLE CANDIDATE: 20 pose(s) run, 1 infeasible, 0 unassessed [synthetic_fixture]`, never `OK:`. |
 | What "feasible" is judged on | A single-pose run judges each candidate's own result. A sweep judges each candidate's summary, so only a candidate feasible across the whole motion counts. |
 | Coupled run | The set is judged as one: feasible only if its coupled result is feasible at every pose. Then `OK:` stays and `feasible_candidates` lists every actuator. Otherwise the head reads `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, coupled set infeasible at k pose(s), unassessed at j [source]` and the list is empty. |
@@ -269,6 +271,13 @@ decide the first output line (the head).
 | Meaning of `OK:` | At least one candidate is feasible, or there were none. The head and `feasible_candidates` come from the same function, so they cannot disagree. `report.json` lists the feasible ones under `feasible_candidates`. |
 | Order of heads | `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate errors, post-processing errors, no feasible candidate, `OK`. |
 | Post-processing under a higher head | When a higher head takes the first line, a post-processing failure still prints on its own `POST-PROCESSING ERRORS: …` line right after it. The comparison line already shows that no candidate was ranked. |
+
+Note on the post-processing head (exit 7): the poses and the bundle are still written, but the
+result you most likely wanted (which candidate is best across the motion) is missing. The full head
+reads, for example, `COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made
+[synthetic_fixture]`. Instead of `summaries not made` it can read `comparison not made`, or both;
+no summaries also means no comparison. `report.json` records it under `post_processing`, and the
+log keeps its `note:` line.
 
 ## Sensitivity report
 
@@ -356,9 +365,9 @@ The suite has three layers:
 
 - **Missing display meshes.** OpenSim prints `Couldn't find file '*.vtp'` warnings for the model's
   display meshes. They do not affect the results.
-- **Round-off digits.** In the coupled example line above, the residual digits (`1.85627e-11`) and
-  the tiny support torques on the other non-target coordinates are solver and finite-difference
-  round-off, not physical torque. Only the `MCP2_lateral` value (about 0.0475 N·m) is a real load on
-  a support.
+- **Round-off digits.** In the example line under [Coupled runs](#coupled-runs), the residual
+  digits (`1.85627e-11`) and the tiny support torques on the other non-target coordinates are
+  solver and finite-difference round-off, not physical torque. Only the `MCP2_lateral` value
+  (about 0.0475 N·m) is a real load on a support.
 - **OpenSim start-up lines.** `[info] Loaded model ...` and `Found simbody-visualizer ...` are
-  OpenSim's own messages when it loads the model.
+  OpenSim's own start-up messages; they do not affect the results.
