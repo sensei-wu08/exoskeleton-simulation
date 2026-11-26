@@ -445,6 +445,7 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         )
         if pose.coupled is not None:
             lines.append(_coupled_line(pose.pose_id, pose.coupled))
+    lines.extend(f"warning: {w.reason.value}: {w.message}" for w in run.coupled_warnings)
     lines.extend(_summary_line(s) for s in run.summaries if s.n_poses > 1)
     if run.comparison is not None:
         lines.append(_comparison_line(run))

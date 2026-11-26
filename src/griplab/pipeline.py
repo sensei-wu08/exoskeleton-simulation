@@ -33,6 +33,7 @@ from griplab.core.feasibility import (
 from griplab.core.hashing import normalise_sha256
 from griplab.core.multijoint import (
     CoupledSolution,
+    coupled_direction_changes,
     coupled_geometry,
     evaluate_coupled,
     force_bounds,
@@ -214,6 +215,14 @@ def run_pipeline(
         }
         if not case.candidates:
             run.logs.append("coupled solver: no candidates, nothing solved")
+        # Review Focus 5 applies to every solver: a sweep must say where an actuator's force
+        # changes direction, even though nothing is ranked.
+        run.coupled_warnings = list(coupled_direction_changes([p.coupled for p in run.poses]))
+        if run.coupled_warnings:
+            run.logs.append(
+                f"coupled: {len(run.coupled_warnings)} actuator force direction change(s) between "
+                "poses; see coupled_warnings"
+            )
         return run
     # Over every pose of the case: a pose that failed or was never reached is an errored
     # placeholder, so a candidate is never summarised on its successful poses alone.

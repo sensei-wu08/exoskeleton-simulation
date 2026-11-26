@@ -578,3 +578,108 @@ def test_core_module_does_not_import_opensim():
 
     src = open(m.__file__, encoding="utf-8").read()
     assert "import opensim" not in src and "from opensim" not in src
+
+
+# ------------------------------------------------------------------ Ruling 15: approximate checks
+
+
+HELD = "held at its bound by the bounded fit; the required force is not known"
+
+
+def approx_two(tau, directions=("both", "both"), hw=SYN):
+    R = np.diag([-0.01, -0.008])
+    cands = [cand("a", directions[0]), cand("b", directions[1])]
+    return evaluated(R, tau, [geo("a", r=(-0.01, 0.0)), geo("b", r=(0.0, -0.008))], cands, hw=hw)
+
+
+def test_a_pull_only_actuator_that_needs_a_push_is_held_at_its_bound_and_unassessed():
+    # R is negative, so tau < 0 needs a push; a pull-only actuator can only sit at 0 N
+    s = approx_two([-0.035, 0.01], directions=("pull", "both"))
+    assert s.status == "approximate" and s.forces_N[0] == 0.0
+    names = by_name(s)
+    for n in ("direction:a", "force_limit:a"):
+        assert names[n].outcome is Outcome.UNASSESSED, n
+        assert names[n].reason is Reason.APPROXIMATE_ONLY and names[n].message == HELD, n
+    assert s.feasibility is Feasibility.INFEASIBLE
+
+
+def test_an_over_rating_load_leaves_the_actuator_on_its_rating_and_unassessed():
+    s = approx_two([0.5, 0.01])  # needs 50 N from a 20 N actuator
+    assert s.status == "approximate" and s.forces_N[0] == pytest.approx(-20.0, abs=1e-9)
+    names = by_name(s)
+    assert names["direction:a"].outcome is Outcome.UNASSESSED
+    assert names["force_limit:a"].outcome is Outcome.UNASSESSED
+    assert names["force_limit:a"].reason is Reason.APPROXIMATE_ONLY
+    # the other actuator is inside its bounds: its checks are real
+    assert names["force_limit:b"].outcome is Outcome.PASS
+    assert s.feasibility is Feasibility.INFEASIBLE
+
+
+def test_no_approximate_result_says_no_force_required_or_that_a_direction_is_allowed():
+    for tau, dirs in (([-0.035, 0.01], ("pull", "both")), ([0.5, 0.01], ("both", "both")),
+                      ([0.035, 0.0], ("both", "both"))):
+        s = approx_two(tau, dirs)
+        if s.status != "approximate":
+            continue
+        for c in s.checks:
+            if c.name.startswith("direction:"):
+                text = c.message or ""
+                assert "no force required" not in text and "allowed" not in text, (c.name, text)
+
+
+def test_a_zero_force_on_an_interior_value_in_an_approximate_result_is_not_a_requirement():
+    # actuator b is at 0 N because tau_b = 0, which is inside its bounds; the other is capped.
+    s = approx_two([0.5, 0.0])
+    assert s.status == "approximate" and s.forces_N[1] == 0.0
+    assert "no force required" not in (by_name(s)["direction:b"].message or "")
+
+
+def test_an_exact_result_is_unchanged_by_ruling_15():
+    s = two_actuators()
+    assert by_name(s)["direction:a"].message == "required push is allowed" or \
+        by_name(s)["direction:a"].message == "required pull is allowed"
+    assert by_name(s)["force_limit:a"].outcome is Outcome.PASS
+
+
+# ------------------------------------------------------------------ Ruling 16: direction changes
+
+
+def exact_at(pose_id, forces, ids=("a", "b")):
+    R = np.diag([-0.01, -0.008])
+    tau = R @ np.array(forces, dtype=float)
+    return replace(solve(R, list(tau), ids=ids), pose_id=pose_id)
+
+
+def test_direction_changes_between_consecutive_exact_poses():
+    from griplab.core.multijoint import coupled_direction_changes
+
+    sols = [exact_at("p1", (3.0, 1.0)), exact_at("p2", (2.0, 1.0)), exact_at("p3", (-2.0, 1.0)),
+            exact_at("p4", (-1.0, -1.0))]
+    ch = coupled_direction_changes(sols)
+    assert [(c.actuator_id, c.previous_pose_id, c.pose_id) for c in ch] == [
+        ("a", "p2", "p3"), ("b", "p3", "p4")]
+    first = ch[0]
+    assert first.reason is Reason.FORCE_DIRECTION_CHANGE
+    assert (first.previous_direction, first.direction) == ("push", "pull")
+    assert "discrete samples only; no continuous-motion guarantee" in first.message
+    assert "'a'" in first.message and "p2" in first.message and "p3" in first.message
+
+
+def test_direction_changes_skip_zero_forces_and_non_exact_poses():
+    from griplab.core.multijoint import coupled_direction_changes
+
+    approx = replace(exact_at("p2", (-5.0, 1.0)), status="approximate")
+    unassessed = unassessed_solution("p3", C2, ("a", "b"), (Reason.LOAD_UNKNOWN,))
+    sols = [exact_at("p1", (3.0, 1.0)), approx, unassessed, None, exact_at("p4", (0.0, 1.0)),
+            exact_at("p5", (4.0, 1.0))]
+    assert coupled_direction_changes(sols) == ()  # 0 N is not a direction; approximate is not trusted
+    sols = [exact_at("p1", (3.0, 1.0)), approx, exact_at("p4", (-4.0, 1.0))]
+    ch = coupled_direction_changes(sols)
+    assert [(c.actuator_id, c.previous_pose_id, c.pose_id) for c in ch] == [("a", "p1", "p4")]
+
+
+def test_no_direction_change_with_one_pose_or_none():
+    from griplab.core.multijoint import coupled_direction_changes
+
+    assert coupled_direction_changes([]) == ()
+    assert coupled_direction_changes([exact_at("p1", (3.0, 1.0))]) == ()

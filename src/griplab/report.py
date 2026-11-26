@@ -190,6 +190,7 @@ def build_report(
         "summaries": run.summaries,
         "comparison": run.comparison,
         "post_processing": post_processing_record(run),
+        "coupled_warnings": run.coupled_warnings,
         "reference_comparison": None
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},

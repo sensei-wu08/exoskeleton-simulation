@@ -622,3 +622,159 @@ def test_pipeline_coupled_real_model_three_dorsal_seeds(fresh_backend):
     by = {c.candidate_id: [w[0] for w in c.geometry.warnings] for c in pose.candidates}
     assert all(Reason.ZERO_LEVERAGE not in w for w in by.values())
     assert Reason.NON_TARGET_TORQUE in by["mcp-dorsal"]
+
+
+# ------------------------------------------------------------------ Ruling 14: series of an approximate pose
+
+APPROX_STATUS = "approximate_bounded_fit_not_required_force"
+
+
+def tight_raw(**kw):
+    raw = coupled_raw([C_PIP, C_BOTH, C_WIDE], **kw)
+    raw["hardware"] = {**raw["hardware"], "max_push": 1, "max_pull": 1}
+    return raw
+
+
+def test_series_rows_of_an_approximate_pose_never_carry_the_exact_row_status():
+    run = run_of(tight_raw(poses=two_poses()))
+    assert all(p.coupled.status == "approximate" for p in run.poses)
+    rows = series_rows(run)
+    assert len(rows) == 6
+    for r in rows:
+        assert r["status"] == APPROX_STATUS and r["force_N"] != ""  # the fitted force is kept
+        assert r["residual_Nm"] == ""
+    # an exact pose keeps the exact-row status
+    exact = series_rows(run_of(coupled_raw()))
+    assert {r["status"] for r in exact} == {"per_joint_residuals_see_per_pose_csv"}
+
+
+def test_a_mixed_sweep_labels_each_pose_by_its_own_status():
+    raw = coupled_raw([C_PIP, C_BOTH], poses=two_poses())
+    # the first pose needs 6.5 N on the PIP actuator, the second 5.1 N: a 6 N rating splits them
+    raw["hardware"] = {**raw["hardware"], "max_push": 6.0, "max_pull": 6.0}
+    run = run_of(raw)
+    statuses = [p.coupled.status for p in run.poses]
+    assert "approximate" in statuses and "exact" in statuses
+    by_pose = {r["pose_id"]: r["status"] for r in series_rows(run)}
+    for pose, s in zip(run.poses, statuses):
+        want = APPROX_STATUS if s == "approximate" else "per_joint_residuals_see_per_pose_csv"
+        assert by_pose[pose.pose_id] == want
+
+
+# ------------------------------------------------------------------ Ruling 15 through the pipeline
+
+
+def test_a_pull_only_seed_that_needs_a_push_is_unassessed_not_no_force_required():
+    raw = coupled_raw([C_PIP, C_BOTH])
+    raw["candidates"][0]["allowed_direction"] = "push"  # c-pip needs a pull here (force < 0)
+    run = run_of(raw)
+    s = coupled_of(run)
+    assert s.status == "approximate" and s.feasibility is Feasibility.INFEASIBLE
+    by = {c.name: c for c in s.checks}
+    assert by["direction:c-pip"].outcome is Outcome.UNASSESSED
+    assert by["direction:c-pip"].reason is Reason.APPROXIMATE_ONLY
+    assert "no force required" not in (by["direction:c-pip"].message or "")
+
+
+def test_an_over_rating_load_is_unassessed_on_the_capped_actuator():
+    s = coupled_of(run_of(tight_raw()))
+    held = [c for c in s.checks if c.name.startswith("force_limit:")
+            and c.outcome is Outcome.UNASSESSED and c.reason is Reason.APPROXIMATE_ONLY]
+    assert held and s.feasibility is Feasibility.INFEASIBLE
+
+
+# ------------------------------------------------------------------ Ruling 16: direction flips
+
+FLIP_NOTE = "discrete samples only; no continuous-motion guarantee"
+BIG_HW = {"id": "synthetic-actuator-v0", "max_push": 1e9, "max_pull": 1e9, "force_unit": "N",
+          "min_length": 0, "max_length": 1000, "stroke": 1000, "length_unit": "mm",
+          "speed": None, "source": "synthetic_test_only"}
+
+
+def flip_sweep_raw():
+    """The planar flip fixture (R_PIP crosses zero near 32 deg) run as a coupled set."""
+    from fixtures.planar import planar_sweep_raw
+
+    raw = planar_sweep_raw(hardware=BIG_HW)
+    raw["scope"].update({"solver": "coupled", "target_coordinates": ["PIP_flex"],
+                         "human_contribution_Nm": {"PIP_flex": 0.0}})
+    return raw
+
+
+def test_a_coupled_sweep_reports_a_direction_flip_in_the_run_the_log_and_the_report():
+    run = run_of(flip_sweep_raw())
+    assert all(p.coupled.status == "exact" for p in run.poses)
+    flips = run.coupled_warnings
+    assert len(flips) == 1
+    (w,) = flips
+    assert w.reason is Reason.FORCE_DIRECTION_CHANGE and w.actuator_id == "planar-1"
+    assert {w.previous_direction, w.direction} == {"push", "pull"}
+    # the pose ids bracket the 32 deg crossing
+    assert (w.previous_pose_id, w.pose_id) == ("grid-0007", "grid-0008")
+    assert FLIP_NOTE in w.message
+    assert any("force direction change" in line and "coupled_warnings" in line for line in run.logs)
+    report = build_report_for(run)
+    (item,) = report["coupled_warnings"]
+    assert item["reason"] == "force_direction_change" and item["actuator_id"] == "planar-1"
+    assert item["pose_id"] == "grid-0008" and item["previous_pose_id"] == "grid-0007"
+    assert FLIP_NOTE in item["message"]
+
+
+def test_a_coupled_run_without_a_flip_has_an_empty_warning_list():
+    run = run_of(coupled_raw(poses=two_poses()))
+    assert run.coupled_warnings == []
+    assert build_report_for(run)["coupled_warnings"] == []
+    assert build_report_for(run_pipeline(parse_case(raw_analytic()), PlanarFinger()))["coupled_warnings"] == []
+
+
+def test_cli_prints_a_warning_line_for_each_coupled_direction_flip(tmp_path, capsys):
+    code, lines = cli_run(tmp_path, flip_sweep_raw(), capsys)
+    assert code == 0
+    warns = [x for x in lines if x.startswith("warning: force_direction_change")]
+    assert len(warns) == 1
+    assert "planar-1" in warns[0] and "grid-0007" in warns[0] and "grid-0008" in warns[0]
+    assert FLIP_NOTE in warns[0]
+    report = json.loads((bundle_of(tmp_path) / "report.json").read_text(encoding="utf-8"))
+    assert len(report["coupled_warnings"]) == 1
+
+
+@pytest.mark.opensim
+def test_real_model_coupled_pip_sweep_reports_the_pip_dorsal_flip(fresh_backend):
+    raw = copy.deepcopy(load_case(REPO / "cases" / "first_case_coupled_synthetic.json").raw)
+    raw["pose_range"] = {"base": "ref", "mode": "independent_grid",
+                         "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 30, "unit": "deg"}}}
+    run = run_pipeline(parse_case(raw), fresh_backend)
+    assert run.execution is Execution.COMPLETED
+    by_pose = {p.pose_id: p.coupled for p in run.poses}
+
+    def pip(pose):
+        sol = by_pose[pose]
+        return sol.forces_N[sol.actuator_ids.index("pip-dorsal")]
+
+    assert by_pose["grid-0002"].status == "exact" and pip("grid-0002") > 0
+    assert by_pose["grid-0004"].status == "exact" and pip("grid-0004") < 0
+    assert by_pose["grid-0003"].status == "approximate"  # PIP 60: needs more than the 20 N rating
+    flips = [w for w in run.coupled_warnings if w.actuator_id == "pip-dorsal"]
+    assert [(w.previous_pose_id, w.pose_id) for w in flips] == [("grid-0002", "grid-0004")]
+    assert flips[0].reason is Reason.FORCE_DIRECTION_CHANGE and FLIP_NOTE in flips[0].message
+
+
+# ------------------------------------------------------------------ Ruling 17: M1, M2
+
+
+def test_sampling_sensitivity_refuses_a_coupled_case():
+    from griplab.core.states import GripLabError
+    from griplab.sensitivity import sampling_sensitivity
+
+    with pytest.raises(GripLabError) as e:
+        sampling_sensitivity(parse_case(flip_sweep_raw()), PlanarFinger)
+    assert e.value.reason is Reason.UNSUPPORTED_SCOPE and "coupled" in e.value.message
+
+
+def test_healthy_actuators_in_an_unsolved_set_say_the_set_was_not_solved():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    rows = series_rows(run_of(coupled_raw([C_PIP, bad])))
+    by_id = {r["candidate_id"]: r for r in rows}
+    assert by_id["c-pip"]["status"] == "coupled_set_not_solved"  # not "same_body"
+    assert by_id["same"]["status"] == Reason.SAME_BODY.value
+    assert by_id["c-pip"]["force_N"] == "" and by_id["same"]["force_N"] == ""

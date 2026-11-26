@@ -650,6 +650,8 @@ def series_rows(run: RunResult) -> list[dict]:
 
 
 COUPLED_SERIES_STATUS = "per_joint_residuals_see_per_pose_csv"
+COUPLED_SERIES_APPROXIMATE = "approximate_bounded_fit_not_required_force"
+COUPLED_SET_NOT_SOLVED = "coupled_set_not_solved"
 
 
 def _coupled_series_rows(run: RunResult) -> list[dict]:
@@ -682,10 +684,17 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 status = cr.error.value
             elif sol is None:
                 status = Reason.MISSING_FIELD.value
+            elif any(c.error is not None for c in pose.candidates):
+                # a healthy actuator of a set that was not solved: the failing actuator is named
+                # in its own row and in the report, not repeated here
+                status = COUPLED_SET_NOT_SOLVED
             elif force is None or length is None:
                 status = (sol.diagnostics[0] if sol.diagnostics else Reason.MISSING_FIELD).value
             elif any(v is None for v in coords.values()):
                 status = Reason.MISSING_FIELD.value
+            elif sol.status == "approximate":
+                # the force is the bounded fit, not what the joints need: never the exact-row status
+                status = COUPLED_SERIES_APPROXIMATE
             else:
                 status = COUPLED_SERIES_STATUS
             if sol is not None and sol.source is not None:

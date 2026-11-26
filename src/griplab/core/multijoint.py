@@ -41,6 +41,7 @@ from griplab.core.feasibility import (
     overall_feasibility,
     unmodelled_checks,
 )
+from griplab.core.sweep import SAMPLING_NOTE
 from griplab.core.states import (
     Check,
     Feasibility,
@@ -409,6 +410,33 @@ def _direction_check(cand: Candidate, force: float | None, unknown_reason: Reaso
                  f"required {kind} not allowed for actuator {cand.id!r}")
 
 
+_AT_BOUND_N = 1e-9  # an actuator this close to a force bound is "held" there by the bounded fit
+HELD_AT_BOUND = "held at its bound by the bounded fit; the required force is not known"
+
+
+def _held_checks(cand: Candidate, force: float, bounds: tuple[float, float]) -> list[Check] | None:
+    """Direction and force-limit checks for an actuator of an *approximate* result that sits on a
+    bound: the fit stopped there, so the force the joints actually need is not known (Ruling 15).
+    Both are UNASSESSED / APPROXIMATE_ONLY: a pass would be false and a fail a guess. None when
+    the actuator is not on a bound (its fitted force is then an interior value)."""
+    if not any(math.isfinite(b) and abs(force - b) <= _AT_BOUND_N for b in bounds):
+        return None
+    return [
+        Check(f"{name}:{cand.id}", Outcome.UNASSESSED, force, None, "N", Reason.APPROXIMATE_ONLY,
+              HELD_AT_BOUND)
+        for name in ("direction", "force_limit")
+    ]
+
+
+def _fitted_direction_check(cand: Candidate, force: float) -> Check:
+    """Direction check of an interior actuator in an approximate result: the bounds keep its sign
+    in the allowed direction, but the force is a fit, never a requirement (Ruling 15)."""
+    name, unit = f"direction:{cand.id}", "N"
+    kind = "zero" if force == 0.0 else ("push" if force > 0 else "pull")
+    return Check(name, Outcome.PASS, force, None, unit, None,
+                 f"fitted force is {kind} within its bounds (bounded fit, not the required force)")
+
+
 def _without_hardware(check: Check) -> Check:
     """No hardware profile at all is MISSING_FIELD, not just an unknown rating (as in the
     single-joint path)."""
@@ -458,7 +486,12 @@ def evaluate_coupled(
     Rn = np.asarray(R_nontarget, dtype=np.float64).reshape(len(nontarget_coords), len(ids))
     unknown_reason = sol.diagnostics[0] if sol.diagnostics else Reason.NOT_MODELLED
     checks: list[Check] = []
+    approximate = sol.status == STATUS_APPROXIMATE
     for cand, geometry, force in zip(candidates, geometries, sol.forces_N, strict=True):
+        held = (
+            _held_checks(cand, force, force_bounds(cand, hw))
+            if approximate and force is not None else None
+        )
         force_check = replace(
             check_force_limit(force, hw, unknown_reason=unknown_reason),
             name=f"force_limit:{cand.id}",
@@ -469,8 +502,14 @@ def evaluate_coupled(
         )
         if hw is None:
             force_check, length_check = _without_hardware(force_check), _without_hardware(length_check)
+        if held is not None:
+            direction_check, force_check = held
+        elif approximate and force is not None:
+            direction_check = _fitted_direction_check(cand, force)
+        else:
+            direction_check = _direction_check(cand, force, unknown_reason)
         checks += [
-            _direction_check(cand, force, unknown_reason),
+            direction_check,
             force_check,
             length_check,
             replace(geometry.cross_check, name=f"{geometry.cross_check.name}:{cand.id}"),
@@ -537,3 +576,58 @@ def coupled_geometry(
         return geometry
     kept = tuple(w for w in geometry.warnings if w[0] is not Reason.ZERO_LEVERAGE)
     return replace(geometry, warnings=kept)
+
+
+# ------------------------------------------------------------------ direction changes (sweeps)
+
+_ZERO_FORCE_N = 1e-9  # below this a force is "no force", not a direction
+
+
+@dataclass(frozen=True)
+class CoupledDirectionChange:
+    """An actuator whose force changes sign between two exactly solved poses of a coupled sweep."""
+
+    actuator_id: str
+    pose_id: str  # the pose where the new direction is seen
+    previous_pose_id: str  # the previous exactly solved pose with a non-zero force
+    previous_direction: str  # "push" or "pull"
+    direction: str
+    reason: Reason
+    message: str
+
+
+def coupled_direction_changes(
+    solutions: Sequence[CoupledSolution | None],
+) -> tuple[CoupledDirectionChange, ...]:
+    """Sign changes of each actuator's force along a coupled sweep, in pose order.
+
+    Only poses whose status is ``exact`` count: an approximate force is a fit, not a requirement,
+    and an unassessed one is unknown. A zero force (within 1 nN) is no direction and neither
+    starts nor ends a change, as in the single-joint summary. A change is reported against the
+    previous exactly solved pose in which that actuator had a non-zero force. The reason is
+    FORCE_DIRECTION_CHANGE and the message carries the sampling note: nothing between two poses
+    is known (G8, Review Focus 5). A warning, never a failure.
+    """
+    changes: list[CoupledDirectionChange] = []
+    last: dict[str, tuple[str, str]] = {}  # actuator -> (pose id, direction)
+    for sol in solutions:
+        if sol is None or sol.status != STATUS_EXACT:
+            continue
+        for aid, force in zip(sol.actuator_ids, sol.forces_N, strict=True):
+            if force is None or abs(force) <= _ZERO_FORCE_N:
+                continue
+            direction = "push" if force > 0 else "pull"
+            if aid in last and last[aid][1] != direction:
+                prev_pose, prev_direction = last[aid]
+                changes.append(CoupledDirectionChange(
+                    actuator_id=aid, pose_id=sol.pose_id, previous_pose_id=prev_pose,
+                    previous_direction=prev_direction, direction=direction,
+                    reason=Reason.FORCE_DIRECTION_CHANGE,
+                    message=(
+                        f"force direction of actuator {aid!r} changes from {prev_direction} at "
+                        f"{prev_pose} to {direction} at {sol.pose_id} (exactly solved poses); "
+                        f"{SAMPLING_NOTE}"
+                    ),
+                ))
+            last[aid] = (sol.pose_id, direction)
+    return tuple(changes)
