@@ -126,9 +126,11 @@ def test_a_candidate_error_is_kept_per_candidate():
     good, errored = run.poses[0].candidates
     assert good.geometry is not None and good.error is None
     assert errored.error is Reason.SAME_BODY and errored.solution is None
-    # Ruling 1 applies to every candidate of a coupled run: the joint verdict lives in `coupled`
+    # Ruling 1: a healthy candidate's verdict lives in `coupled`; Ruling 12: an errored one is
+    # UNASSESSED, as in the single path, with its error in the verdict
     assert good.feasibility is Feasibility.NOT_APPLICABLE
-    assert errored.feasibility is Feasibility.NOT_APPLICABLE and "same_body" in errored.verdict
+    assert errored.feasibility is Feasibility.UNASSESSED and "same_body" in errored.verdict
+    assert errored.verdict.startswith("unassessed [same_body]")
 
 
 # ------------------------------------------------------------------ Ruling 6: failed geometry
@@ -185,6 +187,37 @@ def test_a_target_no_actuator_reaches_is_zero_leverage_and_still_solved_approxim
     assert s.status == "approximate" and s.feasibility is Feasibility.INFEASIBLE
     mcp_tau = run.poses[0].demand.assistance_Nm[0]
     assert s.residual_Nm[0] == pytest.approx(mcp_tau, abs=1e-12) and abs(mcp_tau) > 1e-3
+
+
+def test_a_dead_target_row_keeps_zero_leverage_in_the_csv_reason_even_when_exact():
+    three = {"target_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flex"]}
+    hold = run_of(coupled_raw(**three, human_contribution_Nm={
+        "MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0})).poses[0].demand.holding_Nm
+    # the human takes the whole MCP demand, so nothing is asked of the row nobody reaches
+    run = run_of(coupled_raw(**three, human_contribution_Nm={
+        "MCP2_flex": hold[0], "PIP_flex": 0.0, "DIP_flex": 0.0}))
+    s = coupled_of(run)
+    assert s.status == "exact" and Reason.ZERO_LEVERAGE in s.diagnostics
+    forces = [r for r in rows_of(run) if r["output"] == "coupled_force"]
+    assert forces and all("zero_leverage" in r["reason"] for r in forces)
+    assert "zero_leverage" in cli._coupled_line("ref", s)
+
+
+def test_unassigned_demand_with_a_human_contribution_and_a_partial_assist_fraction():
+    human = {"PIP_flex": 0.01, "DIP_flex": 0.002}
+    run = run_pipeline(coupled_analytic_case(assist_fraction=0.25, human_contribution_Nm=human),
+                       PlanarFinger())
+    d, s = run.poses[0].demand, coupled_of(run)
+    hold = dict(zip(d.coordinate_order, d.holding_Nm))
+    for coord in TARGETS:
+        want = (1 - 0.25) * (hold[coord] - human[coord])
+        assert s.unassigned_demand_Nm[coord] == pytest.approx(want, abs=1e-12)
+        assert want > 0.001  # a real, non-trivial number
+    # the assisted part is the other quarter, and the actuators deliver exactly that
+    tau = np.array([0.25 * (hold[c] - human[c]) for c in TARGETS])
+    assert np.array(d.assistance_Nm) == pytest.approx(tau, abs=1e-12)
+    R, f = np.array(s.matrix_m_per_rad), np.array(s.forces_N)
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
 
 
 # ------------------------------------------------------------------ the wide, bounded case

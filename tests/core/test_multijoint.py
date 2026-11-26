@@ -256,6 +256,55 @@ def test_a_row_below_the_near_zero_threshold_is_no_leverage_even_with_unbounded_
     assert s.matrix_m_per_rad[0][0] == 5e-7  # the reported matrix is the true one
 
 
+def test_near_zero_boundary_matches_the_single_joint_rule():
+    # |R| < near_zero_R is no leverage everywhere (solver1d, actuator): exactly 1e-6 has leverage
+    from griplab.core.multijoint import coupled_geometry
+
+    nz = T.near_zero_R_m_per_rad
+    unbounded = [(-INF, INF)] * 2
+    on = solve(np.array([[nz, 0.0], [0.0, -0.008]]), [0.035, 0.01], unbounded)
+    assert Reason.ZERO_LEVERAGE not in on.diagnostics and Reason.RANK_DEFICIENT not in on.diagnostics
+    assert on.status == "exact" and on.forces_N[0] == pytest.approx(0.035 / nz, rel=1e-6)
+    below = solve(np.array([[np.nextafter(nz, 0.0), 0.0], [0.0, -0.008]]), [0.035, 0.01], unbounded)
+    assert Reason.ZERO_LEVERAGE in below.diagnostics and below.status == "approximate"
+    # the geometry-level rule agrees at the same boundary
+    for r, unchanged in ((nz, False), (float(np.nextafter(nz, 0.0)), True)):
+        g = replace(geo("a", r=(r, 0.0)), warnings=((Reason.ZERO_LEVERAGE, "DIP_flex at p"),))
+        assert (coupled_geometry(g, C2, T) is g) is unchanged
+
+
+def test_a_failed_solve_has_its_own_reason_everywhere(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("highs exploded")
+
+    monkeypatch.setattr("griplab.core.multijoint.linprog", boom)
+    s = solve(np.array([[-0.01, -0.005, -0.002], [-0.002, -0.008, -0.01]]), [0.035, 0.01])
+    assert s.status == "unassessed" and s.diagnostics[0] is Reason.SOLVER_FAILED
+    assert Reason.OVER_ACTUATED in s.diagnostics  # the shape facts are still reported
+    ev = evaluate_coupled(s, [geo("a"), geo("b"), geo("c")], [cand("a"), cand("b"), cand("c")],
+                          SYN, T, np.zeros((0, 3)), (), {c: None for c in C2})
+    names = by_name(ev)
+    assert names["direction:a"].reason is Reason.SOLVER_FAILED
+    assert names["force_limit:b"].reason is Reason.SOLVER_FAILED
+    assert names["residual:PIP_flex"].reason is Reason.SOLVER_FAILED
+
+
+def test_a_non_finite_matrix_is_unassessed_with_non_finite_not_an_exception():
+    R = np.array([[np.nan, 0.0], [0.0, -0.008]])
+    s = solve(R, [0.035, 0.01])
+    assert s.status == "unassessed" and s.diagnostics[0] is Reason.NON_FINITE
+    assert s.forces_N == (None, None) and s.message and "not finite" in s.message
+    assert s.matrix_m_per_rad == () and s.rank is None  # nothing non-finite is carried
+    assert s.feasibility is Feasibility.UNASSESSED
+    json.dumps(to_jsonable(s), allow_nan=False)
+    ev = evaluate_coupled(s, [geo("a"), geo("b")], [cand("a"), cand("b")], SYN, T,
+                          np.zeros((0, 2)), (), {c: None for c in C2})
+    assert by_name(ev)["force_limit:a"].reason is Reason.NON_FINITE
+    # a non-finite tau is the same: data, not a malformed call
+    t = solve(np.diag([-0.01, -0.008]), [0.035, float("inf")])
+    assert t.status == "unassessed" and t.diagnostics[0] is Reason.NON_FINITE
+
+
 def test_zero_leverage_row_is_rank_deficient_even_with_more_rows_than_actuators():
     R = np.array([[-0.01], [0.0], [0.0]])
     s = solve(R, [0.035, 0.0, 0.0], [(-20, 20)], coords=("a", "b", "c"))

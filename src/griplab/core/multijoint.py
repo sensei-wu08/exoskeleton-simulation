@@ -34,7 +34,7 @@ from griplab.core.actuator import ActuatorGeometry
 from griplab.core.case import Candidate, Hardware, Scope, Tolerances
 from griplab.core.demand import Demand
 from griplab.core.feasibility import (
-    _rating,
+    rating,
     check_force_limit,
     check_length_range,
     check_residual,
@@ -128,8 +128,8 @@ def force_bounds(candidate: Candidate, hw: Hardware | None) -> tuple[float, floa
     An unknown rating (no hardware, or ``None``) is unbounded, ``inf``; a real 0 N rating is a
     limit and stays 0 (``inf if rating is None else rating``, never ``rating or inf``).
     """
-    push = _rating(hw, "max_push_N")
-    pull = _rating(hw, "max_pull_N")
+    push = rating(hw, "max_push_N")
+    pull = rating(hw, "max_pull_N")
     push = math.inf if push is None else push
     pull = math.inf if pull is None else pull
     direction = candidate.allowed_direction
@@ -156,7 +156,7 @@ def _shape_diagnostics(R: np.ndarray, rank: int, near_zero: float) -> tuple[Reas
         found.append(Reason.UNDER_ACTUATED)
     if n_act > n_rows:
         found.append(Reason.OVER_ACTUATED)
-    no_leverage_row = bool(np.any(np.all(np.abs(R) <= near_zero, axis=1)))
+    no_leverage_row = bool(np.any(np.all(np.abs(R) < near_zero, axis=1)))
     if rank < min(n_rows, n_act) or no_leverage_row:
         found.append(Reason.RANK_DEFICIENT)
     if rank < n_act:
@@ -167,14 +167,14 @@ def _shape_diagnostics(R: np.ndarray, rank: int, near_zero: float) -> tuple[Reas
 
 
 def _validate(R, tau, bounds, coordinate_order, actuator_ids) -> np.ndarray:
+    """Shape and bounds problems are a malformed call and raise GripLabError. A non-finite R or
+    tau is data, not a malformed call: ``solve_coupled`` turns that into an unassessed result."""
     R = np.array(R, dtype=np.float64)
     if R.ndim != 2 or R.shape[0] == 0 or R.shape[1] == 0:
         raise GripLabError(
             Reason.INVALID_INPUT, f"R must be a non-empty 2-D matrix, got shape {R.shape}"
         )
     m, n = R.shape
-    if not np.all(np.isfinite(R)):
-        raise GripLabError(Reason.NON_FINITE, "the transmission matrix is not finite")
     for name, got, want in (
         ("tau_assist", len(tau), m),
         ("coordinate_order", len(coordinate_order), m),
@@ -185,9 +185,6 @@ def _validate(R, tau, bounds, coordinate_order, actuator_ids) -> np.ndarray:
             raise GripLabError(
                 Reason.INVALID_INPUT, f"{name} has {got} entries; R has shape {m} x {n}", name
             )
-    for t in tau:
-        if t is not None and not math.isfinite(t):
-            raise GripLabError(Reason.NON_FINITE, f"tau_assist must be finite, got {t!r}")
     for lo, hi in bounds:
         if math.isnan(lo) or math.isnan(hi) or lo > hi:
             raise GripLabError(Reason.INVALID_INPUT, f"invalid force bounds ({lo!r}, {hi!r})")
@@ -212,7 +209,7 @@ def _l1_exact(R: np.ndarray, tau: np.ndarray, lo: np.ndarray, hi: np.ndarray, ne
     exactness itself is decided later from the unscaled residual."""
     m, k = R.shape
     scale = np.max(np.abs(R), axis=1)
-    scale = np.where(scale > near_zero, scale, 1.0)
+    scale = np.where(scale >= near_zero, scale, 1.0)
     Rs, ts = R / scale[:, None], tau / scale
     c = np.concatenate([np.zeros(k), np.ones(k)])
     A_eq = np.hstack([Rs, np.zeros((m, k))])
@@ -257,11 +254,11 @@ def _solve_forces(
     def exact(vec: np.ndarray) -> bool:  # always judged with the true matrix
         return bool(np.max(np.abs(tau - R @ vec)) <= tol.residual_Nm)
 
-    # A row whose every entry is within near_zero_R has no leverage (Ruling 9): the solvers must
+    # A row whose every |entry| is below near_zero_R has no leverage (Ruling 9): the solvers must
     # not use it, or unbounded forces could "meet" it with absurdly large forces through a
     # sub-threshold entry. They see it as a zero row (met only if its tau is 0); the residual
     # and the produced torque still come from the true matrix.
-    dead = np.all(np.abs(R) <= near_zero, axis=1)
+    dead = np.all(np.abs(R) < near_zero, axis=1)
     R_used = np.where(dead[:, None], 0.0, R)
     tau_eff = tau - R_used[:, fixed] @ f[fixed]
 
@@ -335,24 +332,35 @@ def solve_coupled(
     ``R`` is (joints x actuators); ``bounds`` is one ``(lower, upper)`` per actuator. ``checks``
     is empty here and ``feasibility`` follows the status only: ``approximate`` is INFEASIBLE,
     anything else UNASSESSED, because no limit has been checked yet. Never raises for a solver
-    failure (that is ``unassessed`` with a message); a malformed input raises GripLabError.
+    failure (that is ``unassessed`` with SOLVER_FAILED and a message), nor for a non-finite R or
+    tau (``unassessed`` with NON_FINITE, carrying no matrix); a malformed shape raises GripLabError.
     """
     R = _validate(R, tau_assist, bounds, coordinate_order, actuator_ids)
     near_zero = tol.near_zero_R_m_per_rad
-    rank = int(np.linalg.matrix_rank(R, tol=near_zero))
-    if any(t is None for t in tau_assist):
+    if not np.all(np.isfinite(R)) or any(t is not None and not math.isfinite(t) for t in tau_assist):
+        what = "the transmission matrix" if not np.all(np.isfinite(R)) else "an assistance target"
         return unassessed_solution(
-            pose_id, coordinate_order, actuator_ids, (Reason.ASSISTANCE_UNRESOLVED,),
-            "an assistance target is unknown, so nothing is solved",
-            matrix=R, rank=rank,
+            pose_id, coordinate_order, actuator_ids, (Reason.NON_FINITE,),
+            f"{what} is not finite, so nothing is solved",
         )
-    tau = np.array([float(t) for t in tau_assist], dtype=np.float64)
-    diagnostics = _shape_diagnostics(R, rank, near_zero)
+    diagnostics: tuple[Reason, ...] = ()
+    rank: int | None = None
     try:
+        # matrix_rank counts singular values > tol; "no leverage" is < near_zero, so a value of
+        # exactly near_zero counts: the tolerance is the float just below it.
+        rank = int(np.linalg.matrix_rank(R, tol=float(np.nextafter(near_zero, 0.0))))
+        diagnostics = _shape_diagnostics(R, rank, near_zero)
+        if any(t is None for t in tau_assist):
+            return unassessed_solution(
+                pose_id, coordinate_order, actuator_ids, (Reason.ASSISTANCE_UNRESOLVED,),
+                "an assistance target is unknown, so nothing is solved",
+                matrix=R, rank=rank,
+            )
+        tau = np.array([float(t) for t in tau_assist], dtype=np.float64)
         forces, status, objective = _solve_forces(R, tau, bounds, tol)
     except Exception as exc:  # never an uncaught solver exception (Ruling 9)
         return unassessed_solution(
-            pose_id, coordinate_order, actuator_ids, diagnostics or (Reason.NOT_MODELLED,),
+            pose_id, coordinate_order, actuator_ids, (Reason.SOLVER_FAILED, *diagnostics),
             f"the solver failed: {type(exc).__name__}: {exc}", matrix=R, rank=rank,
         )
     produced = R @ forces

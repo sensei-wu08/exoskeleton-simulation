@@ -496,6 +496,7 @@ def _coupled_candidate(
     """
     hw = case.hardware
     cr = CandidateResult(candidate_id=cand.id, pose_id=pose.id, feasibility=Feasibility.NOT_APPLICABLE)
+    # (An errored candidate becomes UNASSESSED below, as in the single path: Ruling 12.)
     mount = cand.source
     try:
         targets = tuple(case.scope.target_coordinates)
@@ -508,6 +509,7 @@ def _coupled_candidate(
     except GripLabError as exc:
         message = exc.message if exc.field is None else f"{exc.message} (field: {exc.field})"
         _candidate_error(cr, exc.reason, message)
+        cr.feasibility = Feasibility.UNASSESSED
         mount = weakest_source((mount, backend.source))
     cr.reasons = (cr.error,) if cr.error is not None else ()
     cr.source = mount if cr.error is not None else feasibility_source(mount, hw)
@@ -592,10 +594,13 @@ def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
     if sol.checks:
         for r in overall_feasibility(sol.checks)[1]:
             reasons.setdefault(r)
-    if sol.status != "exact":
-        for r in sol.diagnostics:
-            if sol.status == "unassessed" or r is Reason.APPROXIMATE_ONLY:
-                reasons.setdefault(r)
+    for r in sol.diagnostics:
+        # A target row nobody reaches stays visible even when the result is exact (its demand
+        # may simply be zero); the other diagnostics only explain a result that is not exact.
+        if r is Reason.ZERO_LEVERAGE or (
+            sol.status != "exact" and (sol.status == "unassessed" or r is Reason.APPROXIMATE_ONLY)
+        ):
+            reasons.setdefault(r)
     return tuple(reasons)
 
 

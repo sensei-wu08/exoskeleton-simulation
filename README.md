@@ -238,7 +238,8 @@ coordinates, so the preserved-reference check runs and passes.
   `support_torque_Nm`. The ideal supports are assumed to absorb it; it is not judged. The
   demand the human keeps, `(1 − assist_fraction)·(hold − human)`, is `unassigned_demand_Nm`.
 - **Candidates are not alternatives.** Each candidate keeps its geometry, but its feasibility is
-  `not_applicable` ("solved as a coupled set; see coupled"); the verdict lives in each pose's
+  `not_applicable` ("solved as a coupled set; see coupled"; a candidate with its own error is
+  `unassessed`, as in a single run); the verdict lives in each pose's
   `coupled` block. There are no per-candidate summaries and no comparison (`post_processing`
   records both as `not_applicable` with the reason). `series.csv` has one row per actuator and
   pose with the coupled force and length; residuals belong to joints, so they are in
