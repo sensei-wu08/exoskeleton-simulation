@@ -632,6 +632,11 @@ def test_a_zero_force_on_an_interior_value_in_an_approximate_result_is_not_a_req
     s = approx_two([0.5, 0.0])
     assert s.status == "approximate" and s.forces_N[1] == 0.0
     assert "no force required" not in (by_name(s)["direction:b"].message or "")
+    limit = by_name(s)["force_limit:b"]
+    assert "no force required" not in (limit.message or "") and "fitted" in (limit.message or "")
+    assert limit.outcome is Outcome.PASS  # inside its rating, so the check itself still passes
+    # and no check of any approximate result says it, whichever actuator or kind
+    assert not any("no force required" in (c.message or "") for c in s.checks)
 
 
 def test_an_exact_result_is_unchanged_by_ruling_15():

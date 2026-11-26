@@ -496,6 +496,14 @@ def evaluate_coupled(
             check_force_limit(force, hw, unknown_reason=unknown_reason),
             name=f"force_limit:{cand.id}",
         )
+        if approximate and held is None and force is not None and force_check.outcome is Outcome.PASS:
+            # an interior actuator of a bounded fit: its force is a fit, never a requirement, and
+            # a zero fit must not read "no force required" (Ruling 15)
+            force_check = replace(
+                force_check,
+                message=f"fitted force {force:g} N is within its rating "
+                "(bounded fit, not the required force)",
+            )
         length_check = replace(
             check_length_range(geometry.length_m, hw, unknown_reason=unknown_reason),
             name=f"length_range:{cand.id}",
