@@ -7,6 +7,9 @@ runs judge its summary (feasible across the whole motion), so one feasible pose 
 import copy
 import dataclasses
 import json
+from pathlib import Path
+
+import pytest
 
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
@@ -212,3 +215,100 @@ def test_feasible_candidates_is_null_with_a_reason_when_the_summaries_were_not_m
     assert rep["feasible_candidates"] is None
     assert "summaries not made" in rep["feasible_candidates_reason"]
     assert "oops" in rep["feasible_candidates_reason"]
+
+
+# ------------------------------------------------------------------ coupled runs
+# A coupled set is feasible only if its coupled result is feasible at every pose, so the set
+# works across the whole motion. The candidates are one set, never alternatives.
+
+COUPLED_NO_FEASIBLE = NO_FEASIBLE + " {n} pose(s) run, coupled set infeasible at {k} pose(s), unassessed at {j}"
+
+
+def _coupled(**kw):
+    from test_coupled_pipeline import coupled_raw
+
+    return coupled_raw(**kw)
+
+
+def _tight(candidates=None, **kw):
+    from test_coupled_pipeline import C_BOTH, C_PIP, C_WIDE
+
+    raw = _coupled(candidates=candidates or [C_PIP, C_BOTH, C_WIDE], **kw)
+    raw["hardware"] = {**raw["hardware"], "max_push": 1, "max_pull": 1}
+    return raw
+
+
+def test_coupled_exact_feasible_case_keeps_ok_and_lists_every_actuator(tmp_path, capsys):
+    code, lines, rep = _run(tmp_path, _coupled(), "cexact", capsys)
+    assert code == 0
+    assert lines[0] == "OK: 1 pose(s) run [synthetic_fixture]"
+    assert rep["feasible_candidates"] == ["c-pip", "c-both"]
+    assert rep["feasible_candidates_reason"] is None
+
+
+def test_coupled_approximate_over_rating_case_is_no_feasible(tmp_path, capsys):
+    code, lines, rep = _run(tmp_path, _tight(), "capprox", capsys)
+    assert code == 0
+    assert lines[0] == COUPLED_NO_FEASIBLE.format(n=1, k=1, j=0) + " [synthetic_fixture]"
+    assert not any(ln.startswith("OK:") for ln in lines)
+    assert any(ln.startswith("coupled ref: approximate") for ln in lines)
+    assert rep["feasible_candidates"] == []
+
+
+def test_coupled_sweep_is_always_unassessed_because_of_motion_wide(tmp_path, capsys):
+    from test_coupled_pipeline import two_poses
+
+    code, lines, rep = _run(tmp_path, _coupled(poses=two_poses()), "csweep", capsys)
+    assert code == 0
+    assert lines[0] == COUPLED_NO_FEASIBLE.format(n=2, k=0, j=2) + " [synthetic_fixture]"
+    assert rep["feasible_candidates"] == []
+
+
+def test_coupled_sweep_of_approximate_poses_counts_them_as_infeasible(tmp_path, capsys):
+    from test_coupled_pipeline import two_poses
+
+    code, lines, _ = _run(tmp_path, _tight(poses=two_poses()), "cmixed", capsys)
+    assert code == 0
+    assert lines[0].startswith(COUPLED_NO_FEASIBLE.format(n=2, k=2, j=0))
+
+
+def test_coupled_set_is_feasible_only_if_every_pose_is():
+    from griplab.report import candidate_feasibility
+    from test_coupled_pipeline import two_poses
+
+    run = run_pipeline(parse_case(_coupled(poses=two_poses())), PlanarFinger())
+    for pose in run.poses:  # pretend the motion-wide check passed
+        pose.coupled = dataclasses.replace(pose.coupled, feasibility=FEAS)
+    assert candidate_feasibility(run)[0] == {"c-pip": FEAS, "c-both": FEAS}
+    assert cli._summary_lines(run, per_pose_rows(run, "h"))[0].startswith("OK:")
+    run.poses[1].coupled = dataclasses.replace(run.poses[1].coupled, feasibility=INF)
+    assert all(f is not FEAS for f in candidate_feasibility(run)[0].values())
+    assert cli._summary_lines(run, per_pose_rows(run, "h"))[0].startswith(
+        COUPLED_NO_FEASIBLE.format(n=2, k=1, j=0))
+
+
+def test_coupled_precedence_candidate_errors_win_over_no_feasible(tmp_path, capsys):
+    from test_coupled_pipeline import C_PIP, cand
+
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    code, lines, rep = _run(tmp_path, _coupled(candidates=[C_PIP, bad]), "cerr", capsys)
+    assert code == 0 and lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
+    assert rep["feasible_candidates"] == []
+
+
+def test_coupled_run_without_candidates_keeps_ok(tmp_path, capsys):
+    code, lines, rep = _run(tmp_path, _coupled(candidates=[]), "cnone", capsys)
+    assert code == 0 and lines[0].startswith("OK:")
+    assert rep["feasible_candidates"] == []
+
+
+@pytest.mark.opensim
+def test_real_model_coupled_case_is_ok_and_lists_the_three_seeds(tmp_path, capsys, model_path):
+    case = Path(__file__).resolve().parent.parent / "cases" / "first_case_coupled_synthetic.json"
+    out = tmp_path / "out"
+    code = cli.main(["run", str(case), "--out", str(out), "--model", str(model_path)])
+    lines = capsys.readouterr().out.splitlines()
+    (bundle,) = [p for p in out.iterdir() if not p.name.startswith(".")]
+    rep = json.loads((bundle / "report.json").read_text(encoding="utf-8"))
+    assert code == 0 and lines[0].startswith("OK: 1 pose(s) run")
+    assert rep["feasible_candidates"] == ["mcp-dorsal", "pip-dorsal", "dip-dorsal"]

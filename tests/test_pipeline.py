@@ -492,10 +492,12 @@ def test_more_than_one_target_with_single_solver_is_unsupported_scope_per_candid
     assert cr.solution is None and cr.feasibility is Feasibility.UNASSESSED
 
 
-def test_coupled_solver_is_not_available_yet():
+def test_coupled_solver_solves_the_set_instead_of_refusing_each_candidate():
     case = analytic_case_with_poses([dict(ZERO)], **{"scope.solver": "coupled"})
-    cr = _cand(run_pipeline(case, PlanarFinger()))
-    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.feasibility is Feasibility.UNASSESSED
+    run = run_pipeline(case, PlanarFinger())
+    cr = _cand(run)
+    assert cr.error is None and cr.solution is None and cr.feasibility is Feasibility.NOT_APPLICABLE
+    assert run.poses[0].coupled is not None and run.poses[0].coupled.status == "exact"
 
 
 def test_no_hardware_leaves_hardware_limits_unassessed_missing_field():
@@ -811,7 +813,9 @@ def test_errored_candidate_source_is_the_weaker_of_the_declared_mount_and_the_ba
     raw = raw_case()
     raw["candidates"][0]["source"] = "computed"
     raw["hardware"]["source"] = "synthetic_test_only"
-    raw["scope"]["solver"] = "coupled"
+    # two targets with the single solver: the candidate errors (UNSUPPORTED_SCOPE) at its own pose
+    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
+    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
     # CP4: on the analytic (synthetic_fixture) backend a declared computed mount is not computed
     cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE

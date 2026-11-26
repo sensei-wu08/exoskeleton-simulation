@@ -1,0 +1,784 @@
+"""The coupled solver inside the pipeline, the report, the CSVs and the CLI (G9.6, Rulings 1-9).
+
+The analytic planar finger runs everywhere; the real-model test is marked ``opensim``.
+Geometry used below (planar finger at MCP 0, PIP 30, DIP 20 deg, probed once):
+``c-pip`` acts on PIP only (R about -0.0040), ``c-both`` on PIP and DIP (about -0.0031 and
+-0.0091), ``c-wide`` on PIP and DIP too, and ``c-mcp`` on MCP only (no leverage on a target).
+"""
+import copy
+import csv
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from fixtures.planar import raw_analytic
+from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
+from griplab import cli
+from griplab.core.analytic import PlanarFinger
+from griplab.core.case import load_case, parse_case
+from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
+from griplab.pipeline import per_pose_rows, run_pipeline
+from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256, series_rows, to_jsonable
+
+REPO = Path(__file__).resolve().parent.parent
+POSE = {"MCP2_flex": 0, "PIP_flex": 30, "DIP_flex": 20}
+TARGETS = ["PIP_flex", "DIP_flex"]
+COUPLED_REASON = "coupled solver: candidates are solved together, not compared"
+
+
+def cand(cid, a_body, a_pt, b_body, b_pt, direction="both"):
+    return {"id": cid, "a": {"body": a_body, "point_local": list(a_pt), "unit": "m"},
+            "b": {"body": b_body, "point_local": list(b_pt), "unit": "m"},
+            "allowed_direction": direction, "source": "synthetic_fixture"}
+
+
+C_PIP = cand("c-pip", "Iphalanx1", (0.030, -0.012, 0.0), "Iphalanx2", (0.010, 0.008, 0.0))
+C_BOTH = cand("c-both", "Iphalanx1", (0.030, -0.010, 0.0), "Iphalanx3", (0.010, 0.008, 0.0))
+C_WIDE = cand("c-wide", "Iphalanx1", (0.035, -0.010, 0.0), "Iphalanx3", (0.020, -0.006, 0.0))
+C_MCP = cand("c-mcp", "metacarpal2", (0.02, 0.01, 0.0), "Iphalanx1", (0.005, -0.012, 0.0))
+
+
+def coupled_raw(candidates=None, poses=None, **scope) -> dict:
+    raw = raw_analytic()
+    raw["poses"] = poses or [{"id": "ref", "unit": "deg", "time_s": None, "values": dict(POSE)}]
+    raw["scope"].update(
+        {"target_coordinates": list(TARGETS), "solver": "coupled",
+         "human_contribution_Nm": {"PIP_flex": 0.0, "DIP_flex": 0.0}, **scope}
+    )
+    raw["candidates"] = copy.deepcopy(candidates if candidates is not None else [C_PIP, C_BOTH])
+    return raw
+
+
+def coupled_analytic_case(**kw):
+    return parse_case(coupled_raw(**kw))
+
+
+def two_poses():
+    return [
+        {"id": "ref", "unit": "deg", "time_s": None, "values": dict(POSE)},
+        {"id": "p2", "unit": "deg", "time_s": None, "values": {**POSE, "PIP_flex": 35}},
+    ]
+
+
+def run_of(raw, backend=None):
+    return run_pipeline(parse_case(raw), backend or PlanarFinger())
+
+
+def coupled_of(run, pose=0):
+    return run.poses[pose].coupled
+
+
+# ------------------------------------------------------------------ the brief's planar test
+
+
+def test_pipeline_coupled_planar():  # G9.6
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    assert run.execution is Execution.COMPLETED
+    s = coupled_of(run)
+    assert s.status == "exact" and s.objective == "min_total_force_L1"
+    assert s.coordinate_order == ("PIP_flex", "DIP_flex") and s.actuator_ids == ("c-pip", "c-both")
+    R = np.array(s.matrix_m_per_rad)
+    assert R.shape == (2, 2) and s.rank == 2
+    tau = np.array(run.poses[0].demand.assistance_Nm)
+    f = np.array(s.forces_N)
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
+    assert f == pytest.approx(np.linalg.solve(R, tau), rel=1e-6)
+    assert s.diagnostics == () and s.feasibility is Feasibility.FEASIBLE
+    assert max(abs(r) for r in s.residual_Nm) <= 1e-9
+
+
+def test_coupled_matrix_rows_follow_the_target_order_not_the_backend_order():
+    run = run_pipeline(coupled_analytic_case(**{"target_coordinates": ["DIP_flex", "PIP_flex"],
+                                                "human_contribution_Nm": {"PIP_flex": 0.0, "DIP_flex": 0.0}}),
+                       PlanarFinger())
+    s = coupled_of(run)
+    assert s.coordinate_order == ("DIP_flex", "PIP_flex")
+    d = run.poses[0].demand
+    assert d.target_coordinates == ("DIP_flex", "PIP_flex")
+    R, tau, f = np.array(s.matrix_m_per_rad), np.array(d.assistance_Nm), np.array(s.forces_N)
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
+    # the DIP row: c-pip has no leverage on DIP, c-both has
+    # finite-difference leverage: zero up to ~1e-13 noise that varies with the NumPy build
+    assert R[0, 0] == pytest.approx(0.0, abs=1e-9) and abs(R[0, 1]) > 1e-3
+
+
+# ------------------------------------------------------------------ Ruling 1: candidate rows
+
+
+def test_candidates_keep_their_geometry_but_get_no_solution_or_verdict_of_their_own():
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    cands = run.poses[0].candidates
+    assert [c.candidate_id for c in cands] == ["c-pip", "c-both"]
+    for cr in cands:
+        assert cr.geometry is not None and cr.solution is None and cr.error is None
+        assert cr.feasibility is Feasibility.NOT_APPLICABLE
+        assert cr.message == "solved as a coupled set; see coupled"
+        assert "solved as a coupled set; see coupled" in cr.verdict
+        assert cr.verdict.startswith("not_applicable")
+        assert cr.source is Source.SYNTHETIC_FIXTURE and cr.checks == []
+
+
+def test_a_candidate_error_is_kept_per_candidate():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    run = run_of(coupled_raw([C_PIP, bad]))
+    good, errored = run.poses[0].candidates
+    assert good.geometry is not None and good.error is None
+    assert errored.error is Reason.SAME_BODY and errored.solution is None
+    # Ruling 1: a healthy candidate's verdict lives in `coupled`; Ruling 12: an errored one is
+    # UNASSESSED, as in the single path, with its error in the verdict
+    assert good.feasibility is Feasibility.NOT_APPLICABLE
+    assert errored.feasibility is Feasibility.UNASSESSED and "same_body" in errored.verdict
+    assert errored.verdict.startswith("unassessed [same_body]")
+
+
+# ------------------------------------------------------------------ Ruling 6: failed geometry
+
+
+def test_failed_geometry_blocks_the_whole_set_and_names_the_actuator():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    run = run_of(coupled_raw([C_PIP, bad]))
+    s = coupled_of(run)
+    assert s.status == "unassessed" and s.forces_N == (None, None)
+    assert s.diagnostics[0] is Reason.SAME_BODY
+    assert "same" in s.message and "c-pip" not in s.message.split("failed")[0]
+    assert s.feasibility is Feasibility.UNASSESSED
+    assert s.actuator_ids == ("c-pip", "same")
+    # not solved on the survivors: no force is invented for c-pip
+    assert all(f is None for f in s.forces_N)
+
+
+# ------------------------------------------------------------------ Ruling 9: degenerate shapes
+
+
+def test_zero_candidates_gives_no_coupled_result_and_a_log_line():
+    run = run_of(coupled_raw([]))
+    assert run.execution is Execution.COMPLETED
+    assert coupled_of(run) is None and run.poses[0].candidates == []
+    assert any("coupled" in line and "no candidates" in line for line in run.logs)
+
+
+def test_unknown_load_is_unassessed_with_the_real_cause_first():
+    raw = coupled_raw()
+    raw["load"] = None
+    s = coupled_of(run_of(raw))
+    assert s.status == "unassessed" and s.diagnostics[0] is Reason.LOAD_UNKNOWN
+    assert Reason.ASSISTANCE_UNRESOLVED in s.diagnostics
+    assert s.forces_N == (None, None) and s.residual_Nm == (None, None)
+    assert s.support_torque_Nm and all(v is None for v in s.support_torque_Nm.values())
+    assert s.feasibility is Feasibility.UNASSESSED
+    by = {c.name: c for c in s.checks}
+    assert by["force_limit:c-pip"].reason is Reason.LOAD_UNKNOWN
+
+
+def test_unresolved_human_contribution_is_unassessed_with_its_own_reason():
+    s = coupled_of(run_of(coupled_raw(human_contribution_Nm={"PIP_flex": 0.0, "DIP_flex": None})))
+    assert s.status == "unassessed" and s.diagnostics[0] is Reason.ASSISTANCE_UNRESOLVED
+    assert s.forces_N == (None, None)
+
+
+def test_a_target_no_actuator_reaches_is_zero_leverage_and_still_solved_approximately():
+    raw = coupled_raw([C_PIP, C_BOTH], target_coordinates=["MCP2_flex", "PIP_flex", "DIP_flex"],
+                      human_contribution_Nm={"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0})
+    run = run_of(raw)
+    s = coupled_of(run)
+    assert Reason.ZERO_LEVERAGE in s.diagnostics and Reason.RANK_DEFICIENT in s.diagnostics
+    assert s.status == "approximate" and s.feasibility is Feasibility.INFEASIBLE
+    mcp_tau = run.poses[0].demand.assistance_Nm[0]
+    # The residual uses the true (finite-difference) R, whose MCP entries are noise of ~1e-13
+    # m/rad for actuators that do not span MCP; that noise moves with the NumPy build (CI saw
+    # 1.35e-12 N·m on numpy 2.5). 1e-9 is the transmission noise floor used by sibling tests.
+    assert s.residual_Nm[0] == pytest.approx(mcp_tau, abs=1e-9) and abs(mcp_tau) > 1e-3
+
+
+def test_a_dead_target_row_keeps_zero_leverage_in_the_csv_reason_even_when_exact():
+    three = {"target_coordinates": ["MCP2_flex", "PIP_flex", "DIP_flex"]}
+    hold = run_of(coupled_raw(**three, human_contribution_Nm={
+        "MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0})).poses[0].demand.holding_Nm
+    # the human takes the whole MCP demand, so nothing is asked of the row nobody reaches
+    run = run_of(coupled_raw(**three, human_contribution_Nm={
+        "MCP2_flex": hold[0], "PIP_flex": 0.0, "DIP_flex": 0.0}))
+    s = coupled_of(run)
+    assert s.status == "exact" and Reason.ZERO_LEVERAGE in s.diagnostics
+    forces = [r for r in rows_of(run) if r["output"] == "coupled_force"]
+    assert forces and all("zero_leverage" in r["reason"] for r in forces)
+    assert "zero_leverage" in cli._coupled_line("ref", s)
+
+
+def test_unassigned_demand_with_a_human_contribution_and_a_partial_assist_fraction():
+    human = {"PIP_flex": 0.01, "DIP_flex": 0.002}
+    run = run_pipeline(coupled_analytic_case(assist_fraction=0.25, human_contribution_Nm=human),
+                       PlanarFinger())
+    d, s = run.poses[0].demand, coupled_of(run)
+    hold = dict(zip(d.coordinate_order, d.holding_Nm))
+    for coord in TARGETS:
+        want = (1 - 0.25) * (hold[coord] - human[coord])
+        assert s.unassigned_demand_Nm[coord] == pytest.approx(want, abs=1e-12)
+        assert want > 0.001  # a real, non-trivial number
+    # the assisted part is the other quarter, and the actuators deliver exactly that
+    tau = np.array([0.25 * (hold[c] - human[c]) for c in TARGETS])
+    assert np.array(d.assistance_Nm) == pytest.approx(tau, abs=1e-12)
+    R, f = np.array(s.matrix_m_per_rad), np.array(s.forces_N)
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
+
+
+# ------------------------------------------------------------------ the wide, bounded case
+
+
+def test_wide_over_actuated_case_with_tight_bounds_is_approximate_with_residuals():
+    tight = {**raw_analytic()["hardware"], "max_push": 1, "max_pull": 1}
+    raw = coupled_raw([C_PIP, C_BOTH, C_WIDE])
+    raw["hardware"] = tight
+    run = run_of(raw)
+    s = coupled_of(run)
+    assert s.status == "approximate" and s.objective == "bounded_least_squares"
+    assert Reason.OVER_ACTUATED in s.diagnostics and Reason.APPROXIMATE_ONLY in s.diagnostics
+    assert s.feasibility is Feasibility.INFEASIBLE
+    assert all(abs(f) <= 1.0 + 1e-12 for f in s.forces_N)
+    assert max(abs(r) for r in s.residual_Nm) > 1e-3
+    by = {c.name: c for c in s.checks}
+    assert by["residual:PIP_flex"].outcome is Outcome.FAIL or by["residual:DIP_flex"].outcome is Outcome.FAIL
+    # every residual is in the CSV rows and the report, none hidden
+    rows = per_pose_rows(run, input_sha256(run.case.raw))
+    shown = {r["output"]: r for r in rows if r["output"].startswith("coupled_residual_torque")}
+    assert set(shown) == {"coupled_residual_torque:PIP_flex", "coupled_residual_torque:DIP_flex"}
+    assert all(r["value"] is not None and r["status"] != "ok" for r in shown.values()
+               if abs(r["value"]) > 1e-6)
+
+
+def test_the_same_wide_case_with_ample_ratings_is_exact():
+    run = run_of(coupled_raw([C_PIP, C_BOTH, C_WIDE]))
+    s = coupled_of(run)
+    assert s.status == "exact" and Reason.OVER_ACTUATED in s.diagnostics
+    assert Reason.NON_UNIQUE in s.diagnostics  # rank 2 < 3 actuators
+    R, f = np.array(s.matrix_m_per_rad), np.array(s.forces_N)
+    assert np.max(np.abs(R @ f - np.array(run.poses[0].demand.assistance_Nm))) <= 1e-9
+
+
+# ------------------------------------------------------------------ warnings with several targets
+
+
+def test_per_candidate_zero_leverage_warnings_are_dropped_when_the_actuator_acts_on_a_target():
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    for cr in run.poses[0].candidates:
+        assert Reason.ZERO_LEVERAGE not in [w[0] for w in cr.geometry.warnings]
+
+
+def test_an_actuator_with_no_leverage_on_any_target_keeps_its_alarm():
+    run = run_of(coupled_raw([C_PIP, C_BOTH, C_MCP]))
+    by = {c.candidate_id: c for c in run.poses[0].candidates}
+    assert Reason.ZERO_LEVERAGE in [w[0] for w in by["c-mcp"].geometry.warnings]
+    assert Reason.ZERO_LEVERAGE not in [w[0] for w in by["c-pip"].geometry.warnings]
+
+
+def test_single_joint_runs_keep_their_zero_leverage_warnings():
+    raw = raw_analytic()  # solver single, one target (PIP)
+    raw["poses"][0]["values"] = dict(POSE)
+    raw["candidates"] = [copy.deepcopy(C_MCP)]  # acts on MCP only: no leverage on the target
+    cr = run_pipeline(parse_case(raw), PlanarFinger()).poses[0].candidates[0]
+    assert Reason.ZERO_LEVERAGE in [w[0] for w in cr.geometry.warnings]
+
+
+# ------------------------------------------------------------------ Ruling 3: source labels
+
+
+class _ComputedFinger(PlanarFinger):
+    source = Source.COMPUTED
+
+
+def test_coupled_source_is_the_weakest_of_the_mounts_and_the_hardware():
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
+    # a computed backend with synthetic mounts: still synthetic
+    run = run_pipeline(coupled_analytic_case(), _ComputedFinger())
+    assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
+    # computed mounts with synthetic hardware: synthetic (the ratings are invented)
+    raw = coupled_raw()
+    for c in raw["candidates"]:
+        c["source"] = "computed"
+    run = run_of(raw, _ComputedFinger())
+    assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
+    # computed mounts with real (non-synthetic) hardware: computed
+    raw["hardware"]["source"] = "vendor datasheet"
+    run = run_of(raw, _ComputedFinger())
+    assert coupled_of(run).source is Source.COMPUTED
+    # one synthetic mount among computed ones weakens the set
+    raw["candidates"][0]["source"] = "synthetic_fixture"
+    run = run_of(raw, _ComputedFinger())
+    assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
+
+
+def test_an_unassessed_coupled_result_still_carries_a_source():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    s = coupled_of(run_of(coupled_raw([C_PIP, bad])))
+    assert s.source is Source.SYNTHETIC_FIXTURE
+
+
+# ------------------------------------------------------------------ Ruling 8: motion-wide check
+
+
+def test_a_multi_pose_coupled_run_is_never_feasible_because_motion_is_not_checked():
+    run = run_of(coupled_raw(poses=two_poses()))
+    for pose in run.poses:
+        s = pose.coupled
+        assert s.status == "exact"
+        by = {c.name: c for c in s.checks}
+        assert by["motion_wide"].outcome is Outcome.UNASSESSED
+        assert by["motion_wide"].reason is Reason.NOT_MODELLED
+        assert "not checked for coupled runs" in by["motion_wide"].message
+        assert s.feasibility is Feasibility.UNASSESSED
+
+
+def test_an_unassessed_multi_pose_result_gets_the_motion_wide_check_too():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    for raw in (coupled_raw([C_PIP, bad], poses=two_poses()),  # failed geometry
+                {**coupled_raw(poses=two_poses()), "load": None}):  # unknown load
+        for pose in run_of(raw).poses:
+            by = {c.name: c for c in pose.coupled.checks}
+            assert by["motion_wide"].outcome is Outcome.UNASSESSED
+            assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
+def test_a_single_pose_coupled_run_has_no_motion_wide_check():
+    s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
+    assert "motion_wide" not in {c.name for c in s.checks}
+
+
+def test_a_motion_wide_check_never_hides_an_infeasible_verdict():
+    tight = {**raw_analytic()["hardware"], "max_push": 1, "max_pull": 1}
+    raw = coupled_raw([C_PIP, C_BOTH], poses=two_poses())
+    raw["hardware"] = tight
+    run = run_of(raw)
+    assert all(p.coupled.feasibility is Feasibility.INFEASIBLE for p in run.poses)
+
+
+# ------------------------------------------------------------------ Rulings 2, 7: post-processing
+
+
+def test_a_coupled_run_makes_no_summaries_or_comparison_and_says_why():
+    run = run_of(coupled_raw(poses=two_poses()))
+    assert run.summaries == [] and run.comparison is None
+    assert run.post_processing == {}  # not a failure
+    pp = build_report_for(run)["post_processing"]
+    assert pp == {
+        "summaries": {"status": "not_applicable", "reason": COUPLED_REASON},
+        "comparison": {"status": "not_applicable", "reason": COUPLED_REASON},
+    }
+
+
+def test_a_coupled_run_with_no_candidates_still_reports_the_coupled_reason():
+    pp = build_report_for(run_of(coupled_raw([])))["post_processing"]
+    assert pp["summaries"] == {"status": "not_applicable", "reason": COUPLED_REASON}
+
+
+def test_a_single_run_without_candidates_keeps_a_null_reason():
+    raw = raw_analytic()
+    raw["candidates"] = []
+    pp = build_report_for(run_of(raw))["post_processing"]
+    assert pp["summaries"] == {"status": "not_applicable", "reason": None}
+
+
+def build_report_for(run, reference=None):
+    return build_report(
+        run, run_id="r", started_utc="s", finished_utc="f", model_identity={"backend": "analytic"},
+        environment={}, reference=reference,
+    )
+
+
+# ------------------------------------------------------------------ rows and series
+
+
+def rows_of(run):
+    return per_pose_rows(run, input_sha256(run.case.raw))
+
+
+def test_per_pose_rows_carry_forces_residuals_support_and_unassigned_demand():
+    run = run_pipeline(coupled_analytic_case(assist_fraction=0.5), PlanarFinger())
+    s = coupled_of(run)
+    rows = rows_of(run)
+    assert all(tuple(r) == PER_POSE_COLUMNS for r in rows)
+    forces = {r["candidate_id"]: r for r in rows if r["output"] == "coupled_force"}
+    assert set(forces) == {"c-pip", "c-both"}
+    for cid, f in zip(s.actuator_ids, s.forces_N):
+        assert forces[cid]["value"] == f and forces[cid]["unit"] == "N"
+        assert forces[cid]["status"] == s.feasibility.value
+        assert forces[cid]["source"] == s.source.value
+    resid = {r["output"]: r for r in rows if r["output"].startswith("coupled_residual_torque:")}
+    for coord, v in zip(s.coordinate_order, s.residual_Nm):
+        assert resid[f"coupled_residual_torque:{coord}"]["value"] == v
+        assert resid[f"coupled_residual_torque:{coord}"]["status"] == "ok"
+    support = {r["output"]: r for r in rows if r["output"].startswith("coupled_support_torque:")}
+    assert set(support) == {f"coupled_support_torque:{c}" for c in s.support_torque_Nm}
+    unassigned = {r["output"]: r for r in rows if r["output"].startswith("coupled_unassigned_demand:")}
+    hold = dict(zip(run.poses[0].demand.coordinate_order, run.poses[0].demand.holding_Nm))
+    for coord in TARGETS:
+        assert unassigned[f"coupled_unassigned_demand:{coord}"]["value"] == pytest.approx(
+            0.5 * hold[coord], abs=1e-12)
+    # candidates still carry their geometry rows, and no per-candidate required_force row
+    assert any(r["candidate_id"] == "c-pip" and r["output"] == "actuator_length" for r in rows)
+    assert not any(r["output"].startswith("required_force") for r in rows)
+
+
+def test_unknown_coupled_rows_have_a_status_and_a_reason():
+    raw = coupled_raw()
+    raw["load"] = None
+    rows = rows_of(run_of(raw))
+    unknown = [r for r in rows if r["value"] is None and r["output"].startswith("coupled_")]
+    assert unknown
+    assert all(r["status"] and r["reason"] for r in unknown)
+    assert all(r["status"] != "ok" for r in unknown)
+
+
+def test_series_has_one_row_per_actuator_per_pose_and_no_residual_value():
+    run = run_of(coupled_raw(poses=two_poses()))
+    rows = series_rows(run)
+    assert [(r["candidate_id"], r["pose_id"]) for r in rows] == [
+        ("c-pip", "ref"), ("c-both", "ref"), ("c-pip", "p2"), ("c-both", "p2"),
+    ]
+    first = rows[0]
+    assert first["force_N"] == coupled_of(run).forces_N[0]
+    assert first["length_m"] == run.poses[0].candidates[0].geometry.length_m
+    assert first["residual_Nm"] == ""
+    assert "per joint" in first["status"] or "per_joint" in first["status"]
+    assert first["status"] != "ok" and first["source"] == "synthetic_fixture"
+    assert [r["pose_index"] for r in rows] == [0, 0, 1, 1]
+
+
+def test_series_rows_of_unknown_forces_name_the_reason():
+    raw = coupled_raw()
+    raw["load"] = None
+    rows = series_rows(run_of(raw))
+    assert [r["force_N"] for r in rows] == ["", ""]
+    assert all(r["status"] == Reason.LOAD_UNKNOWN.value for r in rows)
+
+
+def test_series_rows_of_a_failed_pose_say_so():
+    poses = [{"id": "ref", "unit": "deg", "time_s": None, "values": dict(POSE)},
+             {"id": "bad", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0, "PIP_flex": 30}}]
+    run = run_of(coupled_raw(poses=poses))
+    rows = [r for r in series_rows(run) if r["pose_id"] == "bad"]
+    assert len(rows) == 2 and all(r["force_N"] == "" and r["status"] for r in rows)
+
+
+# ------------------------------------------------------------------ report
+
+
+def test_report_json_carries_the_coupled_block_and_never_infinity():
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    report = build_report_for(run)
+    block = report["poses"][0]["coupled"]
+    assert block["status"] == "exact" and block["source"] == "synthetic_fixture"
+    assert block["actuator_ids"] == ["c-pip", "c-both"]
+    assert set(block["support_torque_Nm"]) == set(PlanarFinger().independent_coordinates()) - set(TARGETS)
+    assert block["feasibility"] == "feasible"
+    text = json.dumps(report, allow_nan=False)
+    assert "Infinity" not in text and "NaN" not in text
+
+
+def test_report_json_with_unlimited_hardware_has_no_infinite_bounds_in_it():
+    raw = coupled_raw()
+    raw["hardware"] = None
+    run = run_of(raw)
+    json.dumps(build_report_for(run), allow_nan=False)
+    assert coupled_of(run).feasibility is Feasibility.UNASSESSED
+
+
+# ------------------------------------------------------------------ the CLI
+
+
+def write_case_file(tmp_path, raw, name="case.json"):
+    p = tmp_path / name
+    p.write_text(json.dumps(raw), encoding="utf-8")
+    return p
+
+
+def cli_run(tmp_path, raw, capsys, out="out"):
+    code = cli.main(["run", str(write_case_file(tmp_path, raw)), "--out", str(tmp_path / out),
+                     "--backend", "analytic"])
+    return code, capsys.readouterr().out.splitlines()
+
+
+def bundle_of(tmp_path, out="out") -> Path:
+    (d,) = [p for p in (tmp_path / out).iterdir() if not p.name.startswith(".")]
+    return d
+
+
+def test_cli_prints_one_coupled_line_per_pose_and_a_clean_head(tmp_path, capsys):
+    code, lines = cli_run(tmp_path, coupled_raw(), capsys)
+    assert code == 0
+    assert lines[0].startswith("OK:") and "POST-PROCESSING" not in lines[0]
+    (line,) = [x for x in lines if x.startswith("coupled ref:")]
+    assert "exact (min_total_force_L1)" in line
+    assert "forces c-pip " in line and "c-both " in line and " N" in line
+    assert "max |residual|" in line and "N·m" in line
+    assert "feasibility feasible" in line and line.endswith("[synthetic_fixture]")
+    assert not any(x.startswith("POST-PROCESSING ERRORS") for x in lines)
+    # no per-candidate solution lines and no flood of coupled_ rows
+    assert not any(x.startswith("ref c-pip") for x in lines)
+    assert not any("coupled_residual_torque" in x for x in lines)
+    assert not any(x.startswith("summary ") or x.startswith("comparison") for x in lines)
+
+
+def test_cli_coupled_line_for_an_unassessed_pose_shows_unknown_never_zero(tmp_path, capsys):
+    raw = coupled_raw()
+    raw["load"] = None
+    code, lines = cli_run(tmp_path, raw, capsys)
+    assert code == 0
+    (line,) = [x for x in lines if x.startswith("coupled ref:")]
+    assert "unassessed" in line and "load_unknown" in line and "0 N" not in line
+
+
+def test_cli_coupled_line_for_an_approximate_pose_says_infeasible_with_residuals(tmp_path, capsys):
+    raw = coupled_raw([C_PIP, C_BOTH, C_WIDE])
+    raw["hardware"] = {**raw["hardware"], "max_push": 1, "max_pull": 1}
+    code, lines = cli_run(tmp_path, raw, capsys)
+    assert code == 0  # feasibility never sets the exit code
+    (line,) = [x for x in lines if x.startswith("coupled ref:")]
+    assert "approximate (bounded_least_squares)" in line and "infeasible" in line
+    assert "max |residual|" in line and "approximate_only" in line
+
+
+def test_cli_a_failed_geometry_makes_the_head_name_the_candidate_errors(tmp_path, capsys):
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    code, lines = cli_run(tmp_path, coupled_raw([C_PIP, bad]), capsys)
+    assert code == 0
+    assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
+    assert any(x.startswith("ref same: failed (same_body)") for x in lines)
+    (line,) = [x for x in lines if x.startswith("coupled ref:")]
+    assert "unassessed" in line and "'same'" in line
+
+
+def test_cli_bundle_has_the_coupled_csv_rows_and_series(tmp_path, capsys):
+    code, _ = cli_run(tmp_path, coupled_raw(poses=two_poses()), capsys)
+    assert code == 0
+    d = bundle_of(tmp_path)
+    series = list(csv.DictReader(open(d / "series.csv", encoding="utf-8")))
+    assert len(series) == 4 and {r["candidate_id"] for r in series} == {"c-pip", "c-both"}
+    per_pose = list(csv.DictReader(open(d / "per_pose.csv", encoding="utf-8")))
+    assert any(r["output"] == "coupled_force" for r in per_pose)
+    report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    assert report["post_processing"]["summaries"]["status"] == "not_applicable"
+    assert all(p["coupled"]["status"] == "exact" for p in report["poses"])
+
+
+def test_cli_multi_pose_coupled_line_says_motion_is_not_checked(tmp_path, capsys):
+    _, lines = cli_run(tmp_path, coupled_raw(poses=two_poses()), capsys)
+    coupled = [x for x in lines if x.startswith("coupled ")]
+    assert len(coupled) == 2 and all("feasibility unassessed" in x for x in coupled)
+    assert all("motion_wide" in x or "not_modelled" in x for x in coupled)
+
+
+def test_cli_zero_candidates_says_so(tmp_path, capsys):
+    code, lines = cli_run(tmp_path, coupled_raw([]), capsys)
+    assert code == 0
+    assert any("note: coupled solver: no candidates" in x for x in lines)
+    assert lines[0].startswith("OK:")
+
+
+# ------------------------------------------------------------------ files and seeds
+
+
+def test_the_coupled_case_file_carries_the_dorsal_seeds_unchanged():
+    case = load_case(REPO / "cases" / "first_case_coupled_synthetic.json")
+    assert case.candidates == (MCP_DORSAL, PIP_DORSAL, DIP_DORSAL)
+    assert case.hardware == SYN
+    pip = load_case(REPO / "cases" / "first_case_pip_synthetic.json")
+    assert case.poses == pip.poses and case.load == pip.load and case.model == pip.model
+    assert case.scope.solver == "coupled"
+    assert case.scope.target_coordinates == case.scope.demand_coordinates
+    assert case.scope.human_contribution_Nm == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
+    assert case.scope.assist_fraction == 1.0
+
+
+# ------------------------------------------------------------------ real model
+
+
+@pytest.mark.opensim
+def test_pipeline_coupled_real_model_three_dorsal_seeds(fresh_backend):
+    case = load_case(REPO / "cases" / "first_case_coupled_synthetic.json")
+    run = run_pipeline(case, fresh_backend)
+    assert run.execution is Execution.COMPLETED and run.poses[0].error is None
+    pose = run.poses[0]
+    s = pose.coupled
+    assert s.status == "exact" and s.objective == "min_total_force_L1"
+    assert s.actuator_ids == ("mcp-dorsal", "pip-dorsal", "dip-dorsal")
+    assert s.coordinate_order == ("MCP2_flex", "PIP_flex", "DIP_flex") and s.rank == 3
+    assert s.diagnostics == ()
+    tau = np.array(pose.demand.assistance_Nm)
+    R = np.array(s.matrix_m_per_rad)
+    f = np.array(s.forces_N)
+    # each force is its own joint's tau / R, to 1e-6 relative (the matrix is diagonal)
+    assert f == pytest.approx(tau / np.diag(R), rel=1e-6)
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
+    assert f == pytest.approx((12.45, 14.91, 4.23), abs=0.01)  # a loose sanity check only
+    # the dorsal MCP mount also loads MCP2_lateral; the ideal support absorbs it, and it is reported
+    assert s.support_torque_Nm["MCP2_lateral"] != 0.0
+    assert s.support_torque_Nm["MCP2_lateral"] == pytest.approx(0.00382 * f[0], rel=2e-2)
+    assert set(s.support_torque_Nm) == set(fresh_backend.independent_coordinates()) - set(
+        case.scope.target_coordinates)
+    assert s.unassigned_demand_Nm == {"MCP2_flex": 0.0, "PIP_flex": 0.0, "DIP_flex": 0.0}
+    assert s.feasibility is Feasibility.FEASIBLE and s.source is Source.SYNTHETIC_FIXTURE
+    # the preserved-reference check ran on this pose and passed
+    assert pose.reference_check is not None and pose.reference_check.outcome is Outcome.PASS
+    # the false zero-leverage alarms are gone; the real non-target torque note stays
+    by = {c.candidate_id: [w[0] for w in c.geometry.warnings] for c in pose.candidates}
+    assert all(Reason.ZERO_LEVERAGE not in w for w in by.values())
+    assert Reason.NON_TARGET_TORQUE in by["mcp-dorsal"]
+
+
+# ------------------------------------------------------------------ Ruling 14: series of an approximate pose
+
+APPROX_STATUS = "approximate_bounded_fit_not_required_force"
+
+
+def tight_raw(**kw):
+    raw = coupled_raw([C_PIP, C_BOTH, C_WIDE], **kw)
+    raw["hardware"] = {**raw["hardware"], "max_push": 1, "max_pull": 1}
+    return raw
+
+
+def test_series_rows_of_an_approximate_pose_never_carry_the_exact_row_status():
+    run = run_of(tight_raw(poses=two_poses()))
+    assert all(p.coupled.status == "approximate" for p in run.poses)
+    rows = series_rows(run)
+    assert len(rows) == 6
+    for r in rows:
+        assert r["status"] == APPROX_STATUS and r["force_N"] != ""  # the fitted force is kept
+        assert r["residual_Nm"] == ""
+    # an exact pose keeps the exact-row status
+    exact = series_rows(run_of(coupled_raw()))
+    assert {r["status"] for r in exact} == {"per_joint_residuals_see_per_pose_csv"}
+
+
+def test_a_mixed_sweep_labels_each_pose_by_its_own_status():
+    raw = coupled_raw([C_PIP, C_BOTH], poses=two_poses())
+    # the first pose needs 6.5 N on the PIP actuator, the second 5.1 N: a 6 N rating splits them
+    raw["hardware"] = {**raw["hardware"], "max_push": 6.0, "max_pull": 6.0}
+    run = run_of(raw)
+    statuses = [p.coupled.status for p in run.poses]
+    assert "approximate" in statuses and "exact" in statuses
+    by_pose = {r["pose_id"]: r["status"] for r in series_rows(run)}
+    for pose, s in zip(run.poses, statuses):
+        want = APPROX_STATUS if s == "approximate" else "per_joint_residuals_see_per_pose_csv"
+        assert by_pose[pose.pose_id] == want
+
+
+# ------------------------------------------------------------------ Ruling 15 through the pipeline
+
+
+def test_a_pull_only_seed_that_needs_a_push_is_unassessed_not_no_force_required():
+    raw = coupled_raw([C_PIP, C_BOTH])
+    raw["candidates"][0]["allowed_direction"] = "push"  # c-pip needs a pull here (force < 0)
+    run = run_of(raw)
+    s = coupled_of(run)
+    assert s.status == "approximate" and s.feasibility is Feasibility.INFEASIBLE
+    by = {c.name: c for c in s.checks}
+    assert by["direction:c-pip"].outcome is Outcome.UNASSESSED
+    assert by["direction:c-pip"].reason is Reason.APPROXIMATE_ONLY
+    assert "no force required" not in (by["direction:c-pip"].message or "")
+
+
+def test_an_over_rating_load_is_unassessed_on_the_capped_actuator():
+    s = coupled_of(run_of(tight_raw()))
+    held = [c for c in s.checks if c.name.startswith("force_limit:")
+            and c.outcome is Outcome.UNASSESSED and c.reason is Reason.APPROXIMATE_ONLY]
+    assert held and s.feasibility is Feasibility.INFEASIBLE
+
+
+# ------------------------------------------------------------------ Ruling 16: direction flips
+
+FLIP_NOTE = "discrete samples only; no continuous-motion guarantee"
+BIG_HW = {"id": "synthetic-actuator-v0", "max_push": 1e9, "max_pull": 1e9, "force_unit": "N",
+          "min_length": 0, "max_length": 1000, "stroke": 1000, "length_unit": "mm",
+          "speed": None, "source": "synthetic_test_only"}
+
+
+def flip_sweep_raw():
+    """The planar flip fixture (R_PIP crosses zero near 32 deg) run as a coupled set."""
+    from fixtures.planar import planar_sweep_raw
+
+    raw = planar_sweep_raw(hardware=BIG_HW)
+    raw["scope"].update({"solver": "coupled", "target_coordinates": ["PIP_flex"],
+                         "human_contribution_Nm": {"PIP_flex": 0.0}})
+    return raw
+
+
+def test_a_coupled_sweep_reports_a_direction_flip_in_the_run_the_log_and_the_report():
+    run = run_of(flip_sweep_raw())
+    assert all(p.coupled.status == "exact" for p in run.poses)
+    flips = run.coupled_warnings
+    assert len(flips) == 1
+    (w,) = flips
+    assert w.reason is Reason.FORCE_DIRECTION_CHANGE and w.actuator_id == "planar-1"
+    assert {w.previous_direction, w.direction} == {"push", "pull"}
+    # the pose ids bracket the 32 deg crossing
+    assert (w.previous_pose_id, w.pose_id) == ("grid-0007", "grid-0008")
+    assert FLIP_NOTE in w.message
+    assert any("force direction change" in line and "coupled_warnings" in line for line in run.logs)
+    report = build_report_for(run)
+    (item,) = report["coupled_warnings"]
+    assert item["reason"] == "force_direction_change" and item["actuator_id"] == "planar-1"
+    assert item["pose_id"] == "grid-0008" and item["previous_pose_id"] == "grid-0007"
+    assert FLIP_NOTE in item["message"]
+
+
+def test_a_coupled_run_without_a_flip_has_an_empty_warning_list():
+    run = run_of(coupled_raw(poses=two_poses()))
+    assert run.coupled_warnings == []
+    assert build_report_for(run)["coupled_warnings"] == []
+    assert build_report_for(run_pipeline(parse_case(raw_analytic()), PlanarFinger()))["coupled_warnings"] == []
+
+
+def test_cli_prints_a_warning_line_for_each_coupled_direction_flip(tmp_path, capsys):
+    code, lines = cli_run(tmp_path, flip_sweep_raw(), capsys)
+    assert code == 0
+    warns = [x for x in lines if x.startswith("warning: force_direction_change")]
+    assert len(warns) == 1
+    assert "planar-1" in warns[0] and "grid-0007" in warns[0] and "grid-0008" in warns[0]
+    assert FLIP_NOTE in warns[0]
+    report = json.loads((bundle_of(tmp_path) / "report.json").read_text(encoding="utf-8"))
+    assert len(report["coupled_warnings"]) == 1
+
+
+@pytest.mark.opensim
+def test_real_model_coupled_pip_sweep_reports_the_pip_dorsal_flip(fresh_backend):
+    raw = copy.deepcopy(load_case(REPO / "cases" / "first_case_coupled_synthetic.json").raw)
+    raw["pose_range"] = {"base": "ref", "mode": "independent_grid",
+                         "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 30, "unit": "deg"}}}
+    run = run_pipeline(parse_case(raw), fresh_backend)
+    assert run.execution is Execution.COMPLETED
+    by_pose = {p.pose_id: p.coupled for p in run.poses}
+
+    def pip(pose):
+        sol = by_pose[pose]
+        return sol.forces_N[sol.actuator_ids.index("pip-dorsal")]
+
+    assert by_pose["grid-0002"].status == "exact" and pip("grid-0002") > 0
+    assert by_pose["grid-0004"].status == "exact" and pip("grid-0004") < 0
+    assert by_pose["grid-0003"].status == "approximate"  # PIP 60: needs more than the 20 N rating
+    flips = [w for w in run.coupled_warnings if w.actuator_id == "pip-dorsal"]
+    assert [(w.previous_pose_id, w.pose_id) for w in flips] == [("grid-0002", "grid-0004")]
+    assert flips[0].reason is Reason.FORCE_DIRECTION_CHANGE and FLIP_NOTE in flips[0].message
+
+
+# ------------------------------------------------------------------ Ruling 17: M1, M2
+
+
+def test_sampling_sensitivity_refuses_a_coupled_case():
+    from griplab.core.states import GripLabError
+    from griplab.sensitivity import sampling_sensitivity
+
+    with pytest.raises(GripLabError) as e:
+        sampling_sensitivity(parse_case(flip_sweep_raw()), PlanarFinger)
+    assert e.value.reason is Reason.UNSUPPORTED_SCOPE and "coupled" in e.value.message
+
+
+def test_healthy_actuators_in_an_unsolved_set_say_the_set_was_not_solved():
+    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    rows = series_rows(run_of(coupled_raw([C_PIP, bad])))
+    by_id = {r["candidate_id"]: r for r in rows}
+    assert by_id["c-pip"]["status"] == "coupled_set_not_solved"  # not "same_body"
+    assert by_id["same"]["status"] == Reason.SAME_BODY.value
+    assert by_id["c-pip"]["force_N"] == "" and by_id["same"]["force_N"] == ""

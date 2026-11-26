@@ -112,15 +112,19 @@ def input_sha256(raw: dict) -> str:
 def post_processing_record(run: RunResult) -> dict:
     """Did the summaries and the comparison get made? A script can check this field.
 
-    Each step is ``{"status": "ok" | "failed" | "not_applicable", "reason": str | None}``. The
-    reason is the failure's message (never empty) and is ``None`` otherwise. ``not_applicable``
-    means the case has no candidates, so there is nothing to summarise or compare. A single-pose
+    Each step is ``{"status": "ok" | "failed" | "not_applicable", "reason": str | None}``. For
+    ``failed`` the reason is the failure's message (never empty). ``not_applicable`` means there
+    is nothing to summarise or compare: either the case has no candidates (reason ``None``) or
+    the run's kind says so (a coupled run solves its candidates together and never ranks them
+    against each other; the reason says that). Otherwise the reason is ``None``. A single-pose
     run with a candidate still gets both (the CLI only prints the summary line for several poses).
     """
     record = {}
     for step in ("summaries", "comparison"):
         if step in run.post_processing:
             record[step] = {"status": "failed", "reason": run.post_processing[step] or "unknown failure"}
+        elif step in run.post_processing_not_applicable:
+            record[step] = {"status": "not_applicable", "reason": run.post_processing_not_applicable[step]}
         elif not run.case.candidates:
             record[step] = {"status": "not_applicable", "reason": None}
         else:
@@ -128,18 +132,35 @@ def post_processing_record(run: RunResult) -> dict:
     return record
 
 
+def coupled_pose_feasibilities(run: RunResult) -> list[Feasibility]:
+    """The coupled set's feasibility at each pose that has a coupled result, in run order."""
+    return [p.coupled.feasibility for p in run.poses if p.coupled is not None]
+
+
 def candidate_feasibility(run: RunResult) -> tuple[dict[str, Feasibility] | None, str | None]:
     """The feasibility that decides each candidate, by candidate id in case order, and why unknown.
 
-    A single-pose run uses the candidate's own result (``CandidateResult.feasibility``). A
-    multi-pose run uses its summary (``run.summaries``), so only a candidate that is feasible
-    across the motion counts. A candidate with no result (its pose failed) is ``unassessed``.
+    A coupled run solves its candidates as one set: the set is feasible only if its coupled
+    result is feasible at every pose (so across the whole motion), and then every actuator is
+    listed; otherwise no actuator is (the set is ``infeasible`` if any pose is, else
+    ``unassessed``). A single-pose run uses the candidate's own result
+    (``CandidateResult.feasibility``). A multi-pose run uses its summary (``run.summaries``), so
+    only a candidate that is feasible across the motion counts. A candidate with no result (its pose failed) is ``unassessed``.
     Returns ``(None, reason)`` when a multi-pose run's summaries were not made: the answer is
     unknown, not "none feasible". A run without candidates returns ``({}, None)``.
     """
     ids = [c.id for c in run.case.candidates]
     if not ids:
         return {}, None
+    if run.case.scope.solver == "coupled":
+        poses = coupled_pose_feasibilities(run)
+        if len(poses) == len(run.case.poses) and all(f is Feasibility.FEASIBLE for f in poses):
+            whole = Feasibility.FEASIBLE
+        elif Feasibility.INFEASIBLE in poses:
+            whole = Feasibility.INFEASIBLE
+        else:
+            whole = Feasibility.UNASSESSED
+        return {i: whole for i in ids}, None
     if len(run.case.poses) == 1:
         own = {cr.candidate_id: cr.feasibility for p in run.poses for cr in p.candidates}
         return {i: own.get(i, Feasibility.UNASSESSED) for i in ids}, None
@@ -220,6 +241,7 @@ def build_report(
         # ``null`` with a reason only when the summaries were not made.
         "feasible_candidates": feasible,
         "feasible_candidates_reason": feasible_reason,
+        "coupled_warnings": run.coupled_warnings,
         "reference_comparison": None
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},

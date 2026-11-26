@@ -58,6 +58,13 @@ class RunResult:
     # Post-processing steps that did not run to completion: ``"summaries"`` and/or
     # ``"comparison"`` -> a non-empty reason. The run itself still completes (exit code 0).
     post_processing: dict[str, str] = field(default_factory=dict)
+    # Steps that do not apply to this kind of run, with the reason: ``"summaries"`` and
+    # ``"comparison"`` -> why. A coupled run solves its candidates together, so they are never
+    # ranked against each other. Not a failure: ``post_processing`` stays empty.
+    post_processing_not_applicable: dict[str, str] = field(default_factory=dict)
+    # A coupled sweep's per-actuator force direction changes (``CoupledDirectionChange``, reason
+    # FORCE_DIRECTION_CHANGE): warnings with pose ids and the sampling note, never failures.
+    coupled_warnings: list = field(default_factory=list)
 
     @property
     def n_failed_poses(self) -> int:

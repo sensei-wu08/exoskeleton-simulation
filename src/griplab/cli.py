@@ -10,7 +10,9 @@ Head line, first match wins: ``FAILED``, ``REFERENCE MISMATCH``, ``PARTIAL``, ``
 CANDIDATE ERRORS``, ``COMPLETED WITH POST-PROCESSING ERRORS``, ``COMPLETED, NO FEASIBLE CANDIDATE``,
 ``OK``. The no-feasible head (exit code stays 0, infeasible is a valid answer) needs candidates and
 none feasible: a single-pose run judges each candidate's own result, a multi-pose run its summary
-(feasible across the motion). ``not_applicable`` counts as neither feasible nor infeasible; with
+(feasible across the motion), and a coupled run the set's result at every pose (the set counts as
+feasible only if every pose is; the head then says ``coupled set infeasible at k pose(s),
+unassessed at j``). ``not_applicable`` counts as neither feasible nor infeasible; with
 nothing left to judge, or with no candidates, the head stays ``OK``.
 
 ``griplab.osim`` is imported lazily, only in the branches that need OpenSim, so
@@ -36,10 +38,19 @@ from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import CandidateSummary, weakest_source
-from griplab.pipeline import DASH, hardware_is_synthetic, per_pose_rows, resolve_reference, run_pipeline
+from griplab.pipeline import (
+    COUPLED_ROW_PREFIX,
+    DASH,
+    coupled_reasons,
+    hardware_is_synthetic,
+    per_pose_rows,
+    resolve_reference,
+    run_pipeline,
+)
 from griplab.report import (
     build_report,
     candidate_feasibility,
+    coupled_pose_feasibilities,
     input_sha256,
     series_rows,
     to_jsonable,
@@ -263,9 +274,10 @@ def _source_label(run) -> str:
     if mounts:
         parts.append(f"mount {', '.join(mounts)}")
     hw = run.case.hardware
-    if hardware_is_synthetic(hw) and any(
-        c.solution is not None for p in run.poses for c in p.candidates
-    ):
+    judged = any(c.solution is not None for p in run.poses for c in p.candidates) or any(
+        p.coupled is not None for p in run.poses
+    )
+    if hardware_is_synthetic(hw) and judged:
         parts.append(f"hardware {hw.source}")
     return f" [{', '.join(parts)}]" if parts else ""
 
@@ -283,6 +295,45 @@ def _candidate_line(pose_id: str, cr) -> str:
     else:
         shown = f"{_format_value(sol.force_N)} N ({sol.direction})"
     return f"{pose_id} {cr.candidate_id} {sol.coordinate}: {shown} — {cr.verdict}"
+
+
+def _coupled_line(pose_id: str, s) -> str:
+    """``coupled <pose>: <status> (<objective>) forces <id> <force> N, ...; max |residual| ...;
+    feasibility <f> [reasons] [<source>]``.
+
+    An unassessed result names why and shows no number (unknown is never printed as 0). An
+    approximate one lists every joint's residual. Diagnostics (over actuated, non unique, ...)
+    and the largest support torque are shown when there are any. The source is always named.
+    """
+    source = "no source" if s.source is None else s.source.value
+    reasons = coupled_reasons(s)
+    feasibility = f"feasibility {s.feasibility.value}"
+    if reasons:
+        feasibility += f" [{', '.join(r.value for r in reasons)}]"
+    if s.status == "unassessed":
+        why = ", ".join(r.value for r in s.diagnostics)
+        note = f": {s.message}" if s.message else ""
+        return f"coupled {pose_id}: unassessed ({why}), forces unknown{note}; {feasibility} [{source}]"
+    forces = ", ".join(
+        f"{cid} {f:+.6g} N" for cid, f in zip(s.actuator_ids, s.forces_N, strict=True)
+    )
+    residuals = [abs(r) for r in s.residual_Nm]
+    parts = [f"coupled {pose_id}: {s.status} ({s.objective}) forces {forces}"]
+    if s.status == "approximate":
+        every = ", ".join(
+            f"{c} {_format_value(r)} N·m" for c, r in zip(s.coordinate_order, s.residual_Nm, strict=True)
+        )
+        parts.append(f"residuals {every} (max |residual| {_format_value(max(residuals))} N·m)")
+    else:
+        parts.append(f"max |residual| {_format_value(max(residuals))} N·m")
+    known = {c: t for c, t in s.support_torque_Nm.items() if t is not None}
+    if known:
+        worst = max(known, key=lambda c: abs(known[c]))
+        parts.append(f"max |support torque| {_format_value(abs(known[worst]))} N·m on {worst}")
+    if s.diagnostics:
+        parts.append("diagnostics " + ", ".join(r.value for r in s.diagnostics))
+    parts.append(feasibility)
+    return "; ".join(parts) + f" [{source}]"
 
 
 def _summary_line(s: CandidateSummary) -> str:
@@ -328,12 +379,14 @@ _HEAD_POST_PROCESSING_ERRORS = "COMPLETED WITH POST-PROCESSING ERRORS:"
 _HEAD_NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
 
 
-def _no_feasible_counts(run) -> tuple[int, int] | None:
-    """``(infeasible, unassessed)`` when candidates were judged and none is feasible, else None.
+def _no_feasible_detail(run) -> str | None:
+    """The counts for the no-feasible head when candidates were judged and none is feasible.
 
     The source is ``candidate_feasibility``: a single-pose run's own results, a multi-pose run's
-    summaries. ``not_applicable`` counts as neither feasible nor infeasible, and a run with
-    nothing to judge (no candidates, all not applicable, or an unknown answer) returns None.
+    summaries, and for a coupled run the set's result at each pose (the set is feasible only if
+    every pose is). ``not_applicable`` counts as neither feasible nor infeasible. Returns None
+    when there is nothing to judge (no candidates, all not applicable, an unknown answer) or a
+    candidate is feasible.
     """
     by_id, _ = candidate_feasibility(run)
     if not by_id:
@@ -341,9 +394,16 @@ def _no_feasible_counts(run) -> tuple[int, int] | None:
     values = list(by_id.values())
     if Feasibility.FEASIBLE in values:
         return None
-    infeasible = values.count(Feasibility.INFEASIBLE)
-    unassessed = values.count(Feasibility.UNASSESSED)
-    return (infeasible, unassessed) if infeasible + unassessed else None
+    if run.case.scope.solver == "coupled":
+        poses = coupled_pose_feasibilities(run)
+        infeasible, unassessed = poses.count(Feasibility.INFEASIBLE), poses.count(Feasibility.UNASSESSED)
+        if infeasible + unassessed == 0:
+            return None
+        return f"coupled set infeasible at {infeasible} pose(s), unassessed at {unassessed}"
+    infeasible, unassessed = values.count(Feasibility.INFEASIBLE), values.count(Feasibility.UNASSESSED)
+    if infeasible + unassessed == 0:
+        return None
+    return f"{infeasible} infeasible, {unassessed} unassessed"
 
 
 def _post_processing_failures(run) -> list[str]:
@@ -391,12 +451,9 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
             head = f"{ok} {total} pose(s) run{label}"
     mismatched = _mismatched_checks(run)
     # Lowest precedence below the errors: a clean run where no candidate is feasible. Exit code 0.
-    no_feasible = _no_feasible_counts(run) if head.startswith(_HEAD_OK) and not mismatched else None
+    no_feasible = _no_feasible_detail(run) if head.startswith(_HEAD_OK) and not mismatched else None
     if no_feasible is not None:
-        head = (
-            f"{_HEAD_NO_FEASIBLE} {total} pose(s) run, {no_feasible[0]} infeasible, "
-            f"{no_feasible[1]} unassessed{_source_label(run)}"
-        )
+        head = f"{_HEAD_NO_FEASIBLE} {total} pose(s) run, {no_feasible}{_source_label(run)}"
     # Precedence: FAILED, reference mismatch, PARTIAL, candidate errors, post-processing errors,
     # no feasible candidate, OK. The comparison line already shows "none" under a higher head.
     for completed_head in (_HEAD_OK, _HEAD_CANDIDATE_ERRORS, _HEAD_POST_PROCESSING_ERRORS):
@@ -420,8 +477,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         )
     messages = {p.pose_id: p.message for p in run.poses if p.error is not None}
     for r in rows:
-        if r["candidate_id"]:
-            continue  # candidates get their own lines below, with their verdicts
+        if r["candidate_id"] or r["output"].startswith(COUPLED_ROW_PREFIX):
+            continue  # candidates and the coupled set get their own lines below
         if r["status"] == "failed":
             shown = f"failed ({r['reason']})"
             if messages.get(r["pose_id"]):
@@ -432,7 +489,15 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
             shown = f"{_format_value(r['value'])} {r['unit']}"
         lines.append(f"{r['pose_id']}  {r['output']}: {shown} [{r['status']}]")
     for pose in run.poses:
-        lines.extend(_candidate_line(pose.pose_id, cr) for cr in pose.candidates)
+        # A coupled candidate has no solution of its own: only an error is worth a line.
+        lines.extend(
+            _candidate_line(pose.pose_id, cr)
+            for cr in pose.candidates
+            if cr.error is not None or cr.solution is not None
+        )
+        if pose.coupled is not None:
+            lines.append(_coupled_line(pose.pose_id, pose.coupled))
+    lines.extend(f"warning: {w.reason.value}: {w.message}" for w in run.coupled_warnings)
     lines.extend(_summary_line(s) for s in run.summaries if s.n_poses > 1)
     if run.comparison is not None:
         lines.append(_comparison_line(run))

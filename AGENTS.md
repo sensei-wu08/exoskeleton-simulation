@@ -20,7 +20,7 @@ Read before working:
 3. `docs/superpowers/plans/2026-11-25-execution-schedule.md`: how the work splits into sessions (S0–S8), and the start and stop rules for each session.
 4. `docs/PROGRESS.md` (created in Task 1): where the last session stopped and what comes next. Read it first when resuming.
 
-**Status (2026-11-26):** M0–M2 are done (checkpoints `cp-1` to `cp-4`). The next stage is M3 (plan Task 19, the coupled multi-joint solver). `docs/PROGRESS.md` is the live record; paths for tasks not yet done are still missing.
+**Status (2026-11-26):** M0–M3 are done (checkpoints `cp-1` to `cp-4`; M3, the coupled multi-joint solver, was reviewed in S7 and its checkpoint CP5 comes after Task 20). The next stage is plan Task 20 (the verification pack, then CP5). `docs/PROGRESS.md` is the live record; paths for tasks not yet done are still missing.
 
 `CLAUDE.md` and `AGENTS.md` already exist and satisfy plan Task 1 Step 3. Do not recreate or overwrite `CLAUDE.md`. Add new rules to `AGENTS.md`.
 
