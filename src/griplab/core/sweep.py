@@ -45,7 +45,8 @@ from dataclasses import dataclass
 import numpy as np
 
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
-from griplab.core.case import Case, Hardware, NamedPose, Tolerances, _check_unit, _convert, _fail, _num, _obj
+from griplab.core.case import Case, Hardware, NamedPose, Tolerances
+from griplab.core.parsing import check_unit, convert, fail, num, obj
 from griplab.core.feasibility import check_speed, check_stroke
 from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
@@ -63,18 +64,18 @@ _EXPLICIT = "explicit"
 
 
 def _grid_values(entry: dict, path: str) -> list[float]:
-    start = _num(entry["start"], f"{path}.start")
-    stop = _num(entry["stop"], f"{path}.stop")
-    step = _num(entry["step"], f"{path}.step")
+    start = num(entry["start"], f"{path}.start")
+    stop = num(entry["stop"], f"{path}.stop")
+    step = num(entry["step"], f"{path}.step")
     if not step > 0:
-        raise _fail(Reason.INVALID_INPUT, f"step must be > 0, got {step!r}", f"{path}.step")
+        raise fail(Reason.INVALID_INPUT, f"step must be > 0, got {step!r}", f"{path}.step")
     if start > stop:
-        raise _fail(Reason.INVALID_INPUT, f"start {start!r} exceeds stop {stop!r}", f"{path}.start")
+        raise fail(Reason.INVALID_INPUT, f"start {start!r} exceeds stop {stop!r}", f"{path}.start")
     span = (stop - start) / step
     n = math.floor(span + _GRID_EPS) if math.isfinite(span) else None
     # The cap counts the values (floor first): a fractional remainder adds none.
     if n is None or n + 1 > MAX_EXPANDED_POSES:
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"this grid has more than {MAX_EXPANDED_POSES} values; use a larger step",
             f"{path}.step",
@@ -86,8 +87,8 @@ def _grid_values(entry: dict, path: str) -> list[float]:
 
 
 def _path_values(entry: dict, samples: int, path: str) -> list[float]:
-    start = _num(entry["start"], f"{path}.start")
-    stop = _num(entry["stop"], f"{path}.stop")
+    start = num(entry["start"], f"{path}.start")
+    stop = num(entry["stop"], f"{path}.stop")
     return [float(v) for v in np.linspace(start, stop, samples)]
 
 
@@ -104,12 +105,12 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     Raises GripLabError(INVALID_INPUT / MISSING_FIELD / NON_FINITE / UNIT_UNKNOWN) with the
     dotted field path (``pose_range.vary.PIP_flex.step``). Pure: nothing is modified.
     """
-    top = _obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
+    top = obj(pose_range, "pose_range", ("base", "mode", "vary"), ("samples", "duration_s"))
     mode = top["mode"]
     if mode not in MODES:
-        raise _fail(Reason.INVALID_INPUT, f"mode must be one of {MODES}, got {mode!r}", "pose_range.mode")
+        raise fail(Reason.INVALID_INPUT, f"mode must be one of {MODES}, got {mode!r}", "pose_range.mode")
     if top["base"] != base.id:
-        raise _fail(
+        raise fail(
             Reason.INVALID_INPUT,
             f"base {top['base']!r} is not the pose this range is expanded from ({base.id!r})",
             "pose_range.base",
@@ -117,50 +118,50 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     coordinated = mode == "coordinated"
     for key in ("samples", "duration_s"):
         if key in top and not coordinated:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT, f"{key} is only used by the coordinated mode", f"pose_range.{key}"
             )
     samples, duration = 0, None
     if coordinated:
         if "samples" not in top:
-            raise _fail(Reason.MISSING_FIELD, "missing required key 'samples'", "pose_range.samples")
+            raise fail(Reason.MISSING_FIELD, "missing required key 'samples'", "pose_range.samples")
         samples = top["samples"]
         if isinstance(samples, bool) or not isinstance(samples, int):
-            raise _fail(Reason.INVALID_INPUT, f"samples must be an integer, got {samples!r}", "pose_range.samples")
+            raise fail(Reason.INVALID_INPUT, f"samples must be an integer, got {samples!r}", "pose_range.samples")
         if not 2 <= samples <= MAX_EXPANDED_POSES:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"samples must be between 2 and {MAX_EXPANDED_POSES}, got {samples}",
                 "pose_range.samples",
             )
-        duration = _num(top.get("duration_s"), "pose_range.duration_s", allow_null=True)
+        duration = num(top.get("duration_s"), "pose_range.duration_s", allow_null=True)
         if duration is not None and duration < 0:
-            raise _fail(Reason.INVALID_INPUT, f"duration must be >= 0, got {duration!r}", "pose_range.duration_s")
+            raise fail(Reason.INVALID_INPUT, f"duration must be >= 0, got {duration!r}", "pose_range.duration_s")
 
     vary = top["vary"]
     if not isinstance(vary, dict):
-        raise _fail(Reason.INVALID_INPUT, "expected an object", "pose_range.vary")
+        raise fail(Reason.INVALID_INPUT, "expected an object", "pose_range.vary")
     if not vary:
-        raise _fail(Reason.INVALID_INPUT, "vary needs at least one coordinate", "pose_range.vary")
+        raise fail(Reason.INVALID_INPUT, "vary needs at least one coordinate", "pose_range.vary")
     names, grids, units, rads = [], [], [], []
     required = ("start", "stop", "unit") if coordinated else ("start", "stop", "step", "unit")
     for name, entry in vary.items():
         path = f"pose_range.vary.{name}"
         if name not in base.values_rad:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"{name!r} is not a coordinate of the base pose {base.id!r}; "
                 "an omitted coordinate is never defaulted",
                 path,
             )
-        entry = _obj(entry, path, required)
+        entry = obj(entry, path, required)
         unit = entry["unit"]
-        _check_unit(to_rad, unit, f"{path}.unit")
+        check_unit(to_rad, unit, f"{path}.unit")
         values = _path_values(entry, samples, path) if coordinated else _grid_values(entry, path)
         names.append(name)
         grids.append(values)
         units.append(unit)
-        rads.append([_convert(to_rad, v, unit, path) for v in values])
+        rads.append([convert(to_rad, v, unit, path) for v in values])
 
     if coordinated:
         index_sets = [(i,) * len(names) for i in range(samples)]
@@ -170,7 +171,7 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     else:
         total = math.prod(len(g) for g in grids)
         if total > MAX_EXPANDED_POSES:
-            raise _fail(
+            raise fail(
                 Reason.INVALID_INPUT,
                 f"the grid has {total} poses; the limit is {MAX_EXPANDED_POSES}",
                 "pose_range.vary",

@@ -1,0 +1,70 @@
+"""Shared field parsers for the case file and its pose range. Pure Python; no opensim.
+
+``case.py`` (the case file) and ``sweep.py`` (``pose_range``) parse with the same helpers, so a
+bad value gets one strictness and one error style: a ``GripLabError`` whose ``.field`` is the
+dotted path of the offending value (``name[i]`` for list indices).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from griplab.core.states import GripLabError, Reason
+
+
+def join(parent: str, key: str) -> str:
+    return f"{parent}.{key}" if parent else key
+
+
+def fail(reason: Reason, message: str, field_path: str | None) -> GripLabError:
+    text = f"{field_path}: {message}" if field_path else message
+    return GripLabError(reason, text, field_path)
+
+
+def obj(value: Any, path: str, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+    if not isinstance(value, dict):
+        raise fail(Reason.INVALID_INPUT, "expected an object", path or None)
+    allowed = set(required) | set(optional)
+    for key in value:
+        if key not in allowed:
+            raise fail(Reason.INVALID_INPUT, f"unknown key {key!r}", join(path, str(key)))
+    for key in required:
+        if key not in value:
+            raise fail(Reason.MISSING_FIELD, f"missing required key {key!r}", join(path, key))
+    return value
+
+
+def num(
+    value: Any,
+    path: str,
+    *,
+    allow_null: bool = False,
+    nonfinite: Reason = Reason.NON_FINITE,
+) -> float | None:
+    if value is None:
+        if allow_null:
+            return None
+        raise fail(Reason.NON_FINITE, "null is not a number", path)
+    if isinstance(value, bool):
+        raise fail(Reason.NON_FINITE, "boolean is not a number", path)
+    if not isinstance(value, (int, float)):
+        raise fail(Reason.INVALID_INPUT, f"expected a number, got {type(value).__name__}", path)
+    try:
+        number = float(value)
+    except OverflowError:
+        raise fail(nonfinite, "number out of range", path) from None
+    if not math.isfinite(number):
+        raise fail(nonfinite, f"value {number!r} is not finite", path)
+    return number
+
+
+def convert(fn, value: float, unit: Any, path: str) -> float:
+    try:
+        return fn(value, unit)
+    except GripLabError as exc:
+        raise fail(exc.reason, exc.message, path) from None
+
+
+def check_unit(fn, unit: Any, path: str) -> None:
+    convert(fn, 0.0, unit, path)
