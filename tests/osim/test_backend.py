@@ -30,8 +30,8 @@ def _q(b):
 def test_reference_contact_point(backend, first_case):
     backend.set_pose(first_case.poses[0].values_rad)
     p = backend.point_in_ground("Iphalanx3", (0.001614, -0.023009, 0.004969))
-    # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
-    assert p == pytest.approx([0.08301593223211562, 0.6217045645128026, 0.1398503476908885], abs=1e-9)
+    # stays exact (1e-12) on purpose: runs only against the locked env (OpenSim) and is part of the reference gate
+    assert p == pytest.approx([0.08301593223211562, 0.6217045645128026, 0.1398503476908885], abs=1e-12)
 
 
 def test_ten_independent_coordinates(backend, first_case):
