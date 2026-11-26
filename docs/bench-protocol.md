@@ -60,14 +60,18 @@ of Python (run from the repository root with the `griplab` environment active):
     case = load_case(Path("bench_case.json"))                                  # your bench case
     run = run_pipeline(case, PlanarFinger(lengths_m=(0.045, 0.025, 0.020)))    # your lengths, m
     for pose in run.poses:
+        if pose.error is not None:
+            print(pose.pose_id, "pose error:", pose.error.value, pose.message)
         for c in pose.candidates:
             if c.error is not None:
                 print(pose.pose_id, c.candidate_id, "error:", c.error.value, c.message)
             else:
-                print(pose.pose_id, c.candidate_id, "f_N", c.solution.force_N,
-                      "L_m", c.geometry.length_m, "R_m_per_rad", c.geometry.transmission_m_per_rad)
+                s = c.solution
+                print(pose.pose_id, c.candidate_id, "f_N", s.force_N, "L_m", c.geometry.length_m,
+                      f"R_{s.coordinate}_m_per_rad", s.transmission_m_per_rad)
 
-This prints the force (N, push positive), length (m) and leverage per coordinate (m/rad). It writes
+This prints the force (N, push positive), length (m) and leverage at the target coordinate (m/rad).
+A failed pose prints its error instead of rows. `f_N` is `None` when the demand is unknown. It writes
 no result bundle, so keep the printed output with the bench record. The backend is the analytic
 test finger, so treat the values as `synthetic_fixture`, as in a `griplab run --backend analytic` bundle.
 
