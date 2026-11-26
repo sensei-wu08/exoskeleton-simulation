@@ -16,6 +16,7 @@ from griplab.core.states import (
 from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
 from griplab.report import PER_POSE_COLUMNS, input_sha256
 from griplab.results import RunResult
+from fixtures.planar import make_endpoints_coincident
 
 FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
 ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
@@ -476,19 +477,15 @@ def test_unresolved_assistance_blocks_mounting_with_its_own_reason():
     assert cr.reasons == (Reason.ASSISTANCE_UNRESOLVED,)
 
 
-def _two_target_case():
-    return analytic_case_with_poses(
-        [dict(ZERO)],
-        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
-    )
+def _coincident_case():
+    return parse_case(make_endpoints_coincident(raw_case()))
 
 
-def test_more_than_one_target_with_single_solver_is_unsupported_scope_per_candidate():
-    run = run_pipeline(_two_target_case(), PlanarFinger())
+def test_coincident_endpoints_is_a_per_candidate_error():
+    run = run_pipeline(_coincident_case(), PlanarFinger())
     cr = _cand(run)
     assert run.execution is Execution.COMPLETED and run.poses[0].error is None
-    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.message == "use solver: coupled"
+    assert cr.error is Reason.COINCIDENT_ENDPOINTS and "apart" in cr.message
     assert cr.solution is None and cr.feasibility is Feasibility.UNASSESSED
 
 
@@ -555,14 +552,13 @@ def test_zero_leverage_keeps_its_cause_end_to_end():
 
 def test_one_bad_candidate_does_not_stop_the_others():
     raw = raw_case()
-    bad = json.loads(json.dumps(raw["candidates"][0]))
-    bad["id"] = "same-body"
-    bad["b"]["body"] = bad["a"]["body"]
+    bad = json.loads(json.dumps(make_endpoints_coincident(raw_case())["candidates"][0]))
+    bad["id"] = "coincident"
     raw["candidates"] = [bad, raw["candidates"][0]]
     run = run_pipeline(parse_case(raw), PlanarFinger())
     first, second = run.poses[0].candidates
     assert run.execution is Execution.COMPLETED and not run.partial
-    assert first.candidate_id == "same-body" and first.error is Reason.SAME_BODY
+    assert first.candidate_id == "coincident" and first.error is Reason.COINCIDENT_ENDPOINTS
     assert first.geometry is None and first.feasibility is Feasibility.UNASSESSED
     assert second.error is None and second.feasibility is Feasibility.FEASIBLE
     assert any("1 candidate evaluation(s) failed" in line for line in run.logs)
@@ -645,10 +641,10 @@ def test_candidate_rows_unknown_have_status_and_reason():
 
 
 def test_candidate_error_row_is_failed_with_reason():
-    run = run_pipeline(_two_target_case(), PlanarFinger())
+    run = run_pipeline(_coincident_case(), PlanarFinger())
     (r,) = [r for r in rows_for(run) if r["candidate_id"]]
     assert r["output"] == "candidate" and r["value"] is None
-    assert r["status"] == "failed" and r["reason"] == "unsupported_scope"
+    assert r["status"] == "failed" and r["reason"] == "coincident_endpoints"
     assert r["source"] == "synthetic_fixture"
 
 
@@ -807,15 +803,14 @@ def test_computed_mount_is_weakened_only_by_synthetic_hardware():
 
 
 def test_errored_candidate_source_is_the_weaker_of_the_declared_mount_and_the_backend():
-    run = run_pipeline(_two_target_case(), PlanarFinger())
+    run = run_pipeline(_coincident_case(), PlanarFinger())
     cr = _cand(run)
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
     raw = raw_case()
     raw["candidates"][0]["source"] = "computed"
     raw["hardware"]["source"] = "synthetic_test_only"
-    # two targets with the single solver: the candidate errors (UNSUPPORTED_SCOPE) at its own pose
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+    # coincident endpoints: the candidate errors (COINCIDENT_ENDPOINTS) at its own pose
+    make_endpoints_coincident(raw)
     # CP4: on the analytic (synthetic_fixture) backend a declared computed mount is not computed
     cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
@@ -839,11 +834,9 @@ def test_hardware_is_synthetic_ignores_case():
 
 def _candidate_error_run():
     """A candidate declared ``computed`` on the analytic backend that errors at a pose that ran:
-    two targets are an unsupported scope for the single-joint solver, raised before any geometry."""
-    raw = raw_case()
+    coincident endpoints give no direction, so the geometry fails at the pose."""
+    raw = make_endpoints_coincident(raw_case())
     raw["candidates"][0]["source"] = "computed"
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
     return run_pipeline(parse_case(raw), PlanarFinger())
 
 
@@ -852,7 +845,7 @@ def test_a_candidate_error_never_claims_more_than_the_backend_had():  # CP4 defe
     (pose,) = run.poses
     assert pose.error is None  # the pose ran; only the candidate failed
     (cr,) = pose.candidates
-    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.geometry is None
+    assert cr.error is Reason.COINCIDENT_ENDPOINTS and cr.geometry is None
     assert PlanarFinger().source is Source.SYNTHETIC_FIXTURE
     assert cr.source is Source.SYNTHETIC_FIXTURE  # not the declared computed
     assert "synthetic mount" in cr.verdict and "computed" not in cr.verdict

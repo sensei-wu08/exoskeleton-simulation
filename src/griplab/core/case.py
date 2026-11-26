@@ -510,6 +510,29 @@ def _expand_declared_range(poses: tuple[NamedPose, ...], pose_range: dict) -> tu
     return expanded
 
 
+def _check_candidates_fit_scope(scope: Scope, candidates: tuple[Candidate, ...]) -> None:
+    """Input errors that do not depend on the pose fail here, before anything runs (exit 2).
+
+    The single-joint solver needs exactly one target coordinate (a load-only case, with no
+    candidates, may name several). Both ends of an actuator on one body is never a valid mount.
+    """
+    if candidates and scope.solver == "single" and len(scope.target_coordinates) != 1:
+        raise fail(
+            Reason.UNSUPPORTED_SCOPE,
+            f"the single solver needs exactly one target coordinate, got "
+            f"{len(scope.target_coordinates)}; use solver: coupled",
+            "scope.solver",
+        )
+    for i, cand in enumerate(candidates):
+        if cand.a.body == cand.b.body:
+            raise fail(
+                Reason.SAME_BODY,
+                f"both actuator endpoints are on body {cand.a.body!r}; "
+                "a single rigid body cannot be actuated against itself",
+                f"candidates[{i}].b.body",
+            )
+
+
 # ------------------------------------------------------------------ entry points
 
 
@@ -534,6 +557,7 @@ def parse_case(data: dict, base_dir: Path | None = None) -> Case:
     load = _parse_load(o["load"])
     scope = _parse_scope(o["scope"])
     candidates = _parse_candidates(o["candidates"])
+    _check_candidates_fit_scope(scope, candidates)
     hardware = _parse_hardware(o["hardware"])
     tolerances = _parse_tolerances(o.get("tolerances", {}))
     return Case(

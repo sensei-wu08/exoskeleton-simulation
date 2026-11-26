@@ -854,3 +854,30 @@ def test_hardware_speed_unit_validated_even_when_speed_null():
 def test_hardware_valid_speed_unit_with_null_speed_accepted():
     d = edited(analytic(), lambda d: d["hardware"].update(speed=None, speed_unit="mm/s"))
     assert parse_case(d).hardware.speed_m_per_s is None
+
+
+# ------------------------------------------- pose-independent candidate/scope errors (I1, M2)
+
+
+def test_single_solver_with_two_targets_and_candidates_is_rejected_at_parse():
+    def two_targets(d):
+        d["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
+        d["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+
+    expect(edited(analytic(), two_targets), Reason.UNSUPPORTED_SCOPE, "scope.solver")
+
+
+def test_load_only_case_with_two_targets_still_parses():
+    def two_targets(d):
+        d["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
+        d["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+        d["candidates"] = []
+
+    assert len(parse_case(edited(analytic(), two_targets)).scope.target_coordinates) == 2
+
+
+def test_candidate_with_both_ends_on_one_body_is_rejected_at_parse():
+    def same_body(d):
+        d["candidates"][0]["b"]["body"] = d["candidates"][0]["a"]["body"]
+
+    expect(edited(analytic(), same_body), Reason.SAME_BODY, "candidates[0].b.body")

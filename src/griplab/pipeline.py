@@ -21,7 +21,12 @@ from griplab.core.actuator import actuator_geometry
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import Candidate, Case, Hardware
 from griplab.core.compare import compare_candidates
-from griplab.core.demand import Demand, compute_demand
+from griplab.core.demand import (
+    Demand,
+    compute_demand,
+    validate_demand_coordinates,
+    validate_load_inputs,
+)
 from griplab.core.feasibility import (
     check_direction,
     check_force_limit,
@@ -77,15 +82,14 @@ MOTION_WIDE_CHECK = "motion_wide"
 # ------------------------------------------------------------------ preflight
 
 
-def _check_body(backend: KinematicsBackend, name: str, kind: str, field: str, extra=()) -> None:
-    if name in extra or backend.has_body(name):
+def _check_candidate_body(backend: KinematicsBackend, name: str, field: str) -> None:
+    if backend.has_body(name):
         return
-    known = (*extra, *backend.body_names())
-    err = unknown_name_error(Reason.BODY_NOT_FOUND, kind, name, known)
+    err = unknown_name_error(Reason.BODY_NOT_FOUND, "body", name, backend.body_names())
     raise GripLabError(err.reason, err.message, field)
 
 
-def _check_coordinates(backend: KinematicsBackend, names: tuple[str, ...], field: str) -> None:
+def _check_target_coordinates(backend: KinematicsBackend, names: tuple[str, ...]) -> None:
     independent = set(backend.independent_coordinates())
     for name in names:
         if name in independent:
@@ -93,30 +97,29 @@ def _check_coordinates(backend: KinematicsBackend, names: tuple[str, ...], field
         try:
             backend.coordinate_range(name)  # raises COORDINATE_NOT_FOUND for an unknown name
         except GripLabError as exc:
-            raise GripLabError(exc.reason, exc.message, field) from None
+            raise GripLabError(exc.reason, exc.message, "scope.target_coordinates") from None
         raise GripLabError(
             Reason.DEPENDENT_COORDINATE,
             f"{name!r} is a dependent (constrained) coordinate; it cannot be used independently",
-            field,
+            "scope.target_coordinates",
         )
 
 
 def preflight(case: Case, backend: KinematicsBackend) -> None:
     """Check every name in the case against the backend before any pose runs.
 
-    Raises GripLabError (BODY_NOT_FOUND, COORDINATE_NOT_FOUND or DEPENDENT_COORDINATE), so a
-    typo fails once, up front, instead of failing every pose one by one.
+    Raises GripLabError (BODY_NOT_FOUND, COORDINATE_NOT_FOUND, DEPENDENT_COORDINATE or, for a
+    load on ground, INVALID_INPUT), so a typo fails once, up front, instead of failing every
+    pose one by one. The load and demand-coordinate checks are the demand module's own
+    (``validate_load_inputs``, ``validate_demand_coordinates``), so each has one message.
     """
-    load = case.load
-    if load is not None:
-        _check_body(backend, load.body, "body", "load.body")
-        if load.force_frame != "ground":
-            _check_body(backend, load.force_frame, "force frame", "load.force_frame", ("ground",))
+    if case.load is not None:
+        validate_load_inputs(backend, case.load)
     for i, cand in enumerate(case.candidates):
-        _check_body(backend, cand.a.body, "body", f"candidates[{i}].a.body")
-        _check_body(backend, cand.b.body, "body", f"candidates[{i}].b.body")
-    _check_coordinates(backend, tuple(case.scope.demand_coordinates), "scope.demand_coordinates")
-    _check_coordinates(backend, tuple(case.scope.target_coordinates), "scope.target_coordinates")
+        _check_candidate_body(backend, cand.a.body, f"candidates[{i}].a.body")
+        _check_candidate_body(backend, cand.b.body, f"candidates[{i}].b.body")
+    validate_demand_coordinates(backend, tuple(case.scope.demand_coordinates))
+    _check_target_coordinates(backend, tuple(case.scope.target_coordinates))
 
 
 # ------------------------------------------------------------------ reference
@@ -438,15 +441,8 @@ def _evaluate_candidate(
     mount = cand.source
     try:
         targets = tuple(scope.target_coordinates)
-        if scope.solver != "single":
-            raise GripLabError(
-                Reason.UNSUPPORTED_SCOPE,
-                f"scope.solver {scope.solver!r} is not a single-joint run; "
-                "a coupled run goes through _coupled_candidate",
-                "scope.solver",
-            )
-        if len(targets) != 1:
-            raise GripLabError(Reason.UNSUPPORTED_SCOPE, "use solver: coupled")
+        # parse_case guarantees solver == "single" and exactly one target here (a coupled run
+        # goes through _coupled_candidate).
         (target,) = targets
         coordinates = backend.independent_coordinates()
         geometry = actuator_geometry(backend, cand, coordinates, targets, case.tolerances, pose.id)

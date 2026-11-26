@@ -23,3 +23,13 @@ def planar_sweep_raw(hardware=None, pose_range=None) -> dict:
     raw["hardware"] = hardware
     raw["pose_range"] = pose_range or copy.deepcopy(FLIP_GRID)
     return raw
+
+
+def make_endpoints_coincident(raw: dict) -> dict:
+    """Put both ends of the first candidate at the PIP joint (A at the distal end of Iphalanx1,
+    B at the origin of Iphalanx2). L = 0, so the direction is undefined: COINCIDENT_ENDPOINTS,
+    a per-candidate error that is found at the pose (it is not an input error), at every pose.
+    """
+    raw["candidates"][0]["a"]["point_local"] = [0.045, 0.0, 0.0]
+    raw["candidates"][0]["b"]["point_local"] = [0.0, 0.0, 0.0]
+    return raw

@@ -19,7 +19,7 @@ from griplab.core.sweep import (
 from griplab.pipeline import resolve_reference, run_pipeline
 from griplab.report import build_report, write_bundle
 from griplab.results import CandidateResult
-from fixtures.planar import planar_sweep_raw, raw_analytic
+from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_analytic
 from fixtures.seeds import SYN
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -779,8 +779,7 @@ def test_cli_summary_keeps_no_push_no_pull_for_a_real_zero(tmp_path, capsys):  #
 
 def test_cli_summary_says_failures_are_for_this_candidate(tmp_path, capsys):  # CP4 M3
     raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]  # a candidate error at every pose
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+    make_endpoints_coincident(raw)  # a candidate error at every pose
     (line,) = _summary_line(tmp_path, capsys, raw)
     assert "4 poses, 4 failed for this candidate;" in line
     assert "4 poses, 4 failed;" not in line

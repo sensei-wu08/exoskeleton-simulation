@@ -55,7 +55,22 @@ def report_of(out: Path) -> dict:
     return json.loads((only_bundle(out) / "report.json").read_text(encoding="utf-8"))
 
 
-TWO_POSES = [dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}]  # the 2nd is missing DIP
+TWO_TARGETS = {
+    "scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
+    "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0},
+}
+# A candidate error that depends on the pose, not on the case file: both endpoints at the PIP
+# joint (A at the distal end of Iphalanx1, B at the origin of Iphalanx2), so L = 0 and the
+# direction is undefined (COINCIDENT_ENDPOINTS). It is a per-candidate error, so the run goes on.
+COINCIDENT = {
+    "candidates": [
+        {"id": "planar-1",
+         "a": {"body": "Iphalanx1", "point_local": [0.045, 0.0, 0.0], "unit": "m"},
+         "b": {"body": "Iphalanx2", "point_local": [0.0, 0.0, 0.0], "unit": "m"},
+         "allowed_direction": "both", "source": "synthetic_fixture"}
+    ]
+}
+TWO_POSES = [dict(ZERO),{"MCP2_flex": 0, "PIP_flex": 0}]  # the 2nd is missing DIP
 
 
 # ------------------------------------------------------------------ the brief's tests
@@ -296,16 +311,14 @@ def test_infeasible_candidate_still_exits_0_and_says_why(tmp_path, capsys):
 
 def test_candidate_error_is_in_the_summary_and_bundle_with_exit_0(tmp_path, capsys):
     path = write_case(
-        tmp_path,
-        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+        tmp_path, **COINCIDENT,
     )
     out = tmp_path / "out"
     assert run_analytic(path, out) == 0
     text = capsys.readouterr().out
-    assert "ref planar-1: failed (unsupported_scope): use solver: coupled" in text
+    assert "ref planar-1: failed (coincident_endpoints):" in text
     (cand,) = report_of(out)["poses"][0]["candidates"]
-    assert cand["error"] == "unsupported_scope" and cand["solution"] is None
+    assert cand["error"] == "coincident_endpoints" and cand["solution"] is None
     # the head line must not read as a clean OK: the failed candidate is counted and named
     assert not text.splitlines()[0].startswith("OK:")
     assert text.splitlines()[0] == (
@@ -314,14 +327,12 @@ def test_candidate_error_is_in_the_summary_and_bundle_with_exit_0(tmp_path, caps
     )
     (row,) = [r for r in csv.DictReader(
         (only_bundle(out) / "per_pose.csv").open(encoding="utf-8")) if r["candidate_id"]]
-    assert row["status"] == "failed" and row["value"] == "" and row["reason"] == "unsupported_scope"
+    assert row["status"] == "failed" and row["value"] == "" and row["reason"] == "coincident_endpoints"
 
 
 def test_failed_candidate_is_named_in_a_partial_head_line_too(tmp_path, capsys):
     path = write_case(
-        tmp_path, TWO_POSES,
-        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+        tmp_path, TWO_POSES, **COINCIDENT,
     )
     assert run_analytic(path, tmp_path / "out") == 5
     assert capsys.readouterr().out.splitlines()[0] == (
@@ -908,9 +919,7 @@ def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, fake_re
 
 def test_a_completed_run_with_a_candidate_error_is_not_headed_ok(tmp_path, capsys):
     path = write_case(
-        tmp_path,
-        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+        tmp_path, **COINCIDENT,
     )
     assert run_analytic(path, tmp_path / "out") == 0  # exit code stays 0 (decision)
     head = capsys.readouterr().out.splitlines()[0]
@@ -922,9 +931,7 @@ def test_reference_mismatch_head_outranks_candidate_errors(tmp_path, monkeypatch
     _inject_reference_check(monkeypatch, _mismatch_check())
     path = write_case(
         tmp_path,
-        **{"model.reference_sha256": ORIGINAL_MODEL_SHA,
-           "scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+        **{"model.reference_sha256": ORIGINAL_MODEL_SHA}, **COINCIDENT,
     )
     assert run_analytic(path, tmp_path / "out") == 6
     lines = capsys.readouterr().out.splitlines()
@@ -960,9 +967,7 @@ def test_candidate_errors_outrank_post_processing_errors_but_the_line_is_printed
 ):
     _refuse_comparison(monkeypatch)
     path = write_case(
-        tmp_path,
-        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
+        tmp_path, **COINCIDENT,
     )
     out = tmp_path / "out"
     # the head shows candidate errors first, but the exit code reports the post-processing failure
@@ -971,3 +976,32 @@ def test_candidate_errors_outrank_post_processing_errors_but_the_line_is_printed
     assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
     assert lines[1] == "POST-PROCESSING ERRORS: comparison not made: boom"
     assert report_of(out)["post_processing"]["comparison"] == {"status": "failed", "reason": "boom"}
+
+
+# ------------------------------------------- pose-independent input errors exit 2 (I1, M2, X3)
+
+
+def test_single_solver_with_two_targets_exits_2(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, **TWO_TARGETS), out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: unsupported_scope:") and "scope.solver" in err
+    assert not out.exists() or list(out.iterdir()) == []
+
+
+def test_same_body_candidate_exits_2(tmp_path, capsys):
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    (cand,) = raw["candidates"]
+    cand["b"]["body"] = cand["a"]["body"]
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, candidates=[cand]), out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: same_body:") and "candidates[0].b.body" in err
+
+
+def test_load_on_ground_gives_the_ground_message(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, **{"load.body": "ground"}), out) == 2
+    err = capsys.readouterr().err
+    assert "a load applied to ground does nothing" in err and "load.body" in err
+    assert "body_not_found" not in err

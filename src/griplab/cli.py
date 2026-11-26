@@ -84,6 +84,7 @@ _INPUT_ERRORS = frozenset(
         Reason.DEPENDENT_COORDINATE,
         Reason.OUTPUT_EXISTS,
         Reason.UNSUPPORTED_SCOPE,
+        Reason.SAME_BODY,
     }
 )
 

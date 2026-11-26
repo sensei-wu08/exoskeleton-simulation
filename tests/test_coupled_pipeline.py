@@ -39,6 +39,9 @@ C_PIP = cand("c-pip", "Iphalanx1", (0.030, -0.012, 0.0), "Iphalanx2", (0.010, 0.
 C_BOTH = cand("c-both", "Iphalanx1", (0.030, -0.010, 0.0), "Iphalanx3", (0.010, 0.008, 0.0))
 C_WIDE = cand("c-wide", "Iphalanx1", (0.035, -0.010, 0.0), "Iphalanx3", (0.020, -0.006, 0.0))
 C_MCP = cand("c-mcp", "metacarpal2", (0.02, 0.01, 0.0), "Iphalanx1", (0.005, -0.012, 0.0))
+# Both ends at the PIP joint (A at the distal end of Iphalanx1, B at the origin of Iphalanx2): L = 0,
+# so the direction is undefined (COINCIDENT_ENDPOINTS), a per-candidate error that depends on the pose.
+C_COINCIDENT = cand("coincident", "Iphalanx1", (0.045, 0.0, 0.0), "Iphalanx2", (0.0, 0.0, 0.0))
 
 
 def coupled_raw(candidates=None, poses=None, **scope) -> dict:
@@ -122,30 +125,30 @@ def test_candidates_keep_their_geometry_but_get_no_solution_or_verdict_of_their_
 
 
 def test_a_candidate_error_is_kept_per_candidate():
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     run = run_of(coupled_raw([C_PIP, bad]))
     good, errored = run.poses[0].candidates
     assert good.geometry is not None and good.error is None
-    assert errored.error is Reason.SAME_BODY and errored.solution is None
+    assert errored.error is Reason.COINCIDENT_ENDPOINTS and errored.solution is None
     # Ruling 1: a healthy candidate's verdict lives in `coupled`; Ruling 12: an errored one is
     # UNASSESSED, as in the single path, with its error in the verdict
     assert good.feasibility is Feasibility.NOT_APPLICABLE
-    assert errored.feasibility is Feasibility.UNASSESSED and "same_body" in errored.verdict
-    assert errored.verdict.startswith("unassessed [same_body]")
+    assert errored.feasibility is Feasibility.UNASSESSED and "coincident_endpoints" in errored.verdict
+    assert errored.verdict.startswith("unassessed [coincident_endpoints]")
 
 
 # ------------------------------------------------------------------ Ruling 6: failed geometry
 
 
 def test_failed_geometry_blocks_the_whole_set_and_names_the_actuator():
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     run = run_of(coupled_raw([C_PIP, bad]))
     s = coupled_of(run)
     assert s.status == "unassessed" and s.forces_N == (None, None)
-    assert s.diagnostics[0] is Reason.SAME_BODY
-    assert "same" in s.message and "c-pip" not in s.message.split("failed")[0]
+    assert s.diagnostics[0] is Reason.COINCIDENT_ENDPOINTS
+    assert "coincident" in s.message and "c-pip" not in s.message.split("failed")[0]
     assert s.feasibility is Feasibility.UNASSESSED
-    assert s.actuator_ids == ("c-pip", "same")
+    assert s.actuator_ids == ("c-pip", "coincident")
     # not solved on the survivors: no force is invented for c-pip
     assert all(f is None for f in s.forces_N)
 
@@ -314,7 +317,7 @@ def test_coupled_source_is_the_weakest_of_the_mounts_and_the_hardware():
 
 
 def test_an_unassessed_coupled_result_still_carries_a_source():
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     s = coupled_of(run_of(coupled_raw([C_PIP, bad])))
     assert s.source is Source.SYNTHETIC_FIXTURE
 
@@ -335,7 +338,7 @@ def test_a_multi_pose_coupled_run_is_never_feasible_because_motion_is_not_checke
 
 
 def test_an_unassessed_multi_pose_result_gets_the_motion_wide_check_too():
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     for raw in (coupled_raw([C_PIP, bad], poses=two_poses()),  # failed geometry
                 {**coupled_raw(poses=two_poses()), "load": None}):  # unknown load
         for pose in run_of(raw).poses:
@@ -545,13 +548,13 @@ def test_cli_coupled_line_for_an_approximate_pose_says_infeasible_with_residuals
 
 
 def test_cli_a_failed_geometry_makes_the_head_name_the_candidate_errors(tmp_path, capsys):
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     code, lines = cli_run(tmp_path, coupled_raw([C_PIP, bad]), capsys)
     assert code == 0
     assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
-    assert any(x.startswith("ref same: failed (same_body)") for x in lines)
+    assert any(x.startswith("ref coincident: failed (coincident_endpoints)") for x in lines)
     (line,) = [x for x in lines if x.startswith("coupled ref:")]
-    assert "unassessed" in line and "'same'" in line
+    assert "unassessed" in line and "'coincident'" in line
 
 
 def test_cli_bundle_has_the_coupled_csv_rows_and_series(tmp_path, capsys):
@@ -780,9 +783,9 @@ def test_sampling_sensitivity_refuses_a_coupled_case():
 
 
 def test_healthy_actuators_in_an_unsolved_set_say_the_set_was_not_solved():
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     rows = series_rows(run_of(coupled_raw([C_PIP, bad])))
     by_id = {r["candidate_id"]: r for r in rows}
-    assert by_id["c-pip"]["status"] == "coupled_set_not_solved"  # not "same_body"
-    assert by_id["same"]["status"] == Reason.SAME_BODY.value
-    assert by_id["c-pip"]["force_N"] == "" and by_id["same"]["force_N"] == ""
+    assert by_id["c-pip"]["status"] == "coupled_set_not_solved"  # not "coincident_endpoints"
+    assert by_id["coincident"]["status"] == Reason.COINCIDENT_ENDPOINTS.value
+    assert by_id["c-pip"]["force_N"] == "" and by_id["coincident"]["force_N"] == ""

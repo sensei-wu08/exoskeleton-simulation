@@ -39,7 +39,7 @@ def _vec3(v) -> tuple[float, float, float]:
     return (_f(v[0]), _f(v[1]), _f(v[2]))
 
 
-def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
+def validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
     """Fail with the case-file path of the bad input, not the bad name (the backends only know the name)."""
     if load.body == "ground":
         raise GripLabError(
@@ -56,7 +56,7 @@ def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
         raise GripLabError(err.reason, err.message, "load.force_frame")
 
 
-def _validate_demand_coordinates(backend: KinematicsBackend, coords: tuple[str, ...]) -> None:
+def validate_demand_coordinates(backend: KinematicsBackend, coords: tuple[str, ...]) -> None:
     """Every demand coordinate must be a known, independent coordinate (checked with or without a load)."""
     independent = set(backend.independent_coordinates())
     for c in coords:
@@ -103,7 +103,7 @@ def compute_demand(
             "scope.target_coordinates",
         )
 
-    _validate_demand_coordinates(backend, coords)
+    validate_demand_coordinates(backend, coords)
     if load is None:
         return Demand(
             force_frame=None,
@@ -119,7 +119,7 @@ def compute_demand(
             assumptions=assumptions,
         )
 
-    _validate_load_inputs(backend, load)
+    validate_load_inputs(backend, load)
     force = np.asarray(backend.vector_to_ground(load.force_frame, load.force_N), dtype=np.float64)
     point = np.asarray(backend.point_in_ground(load.body, load.point_local_m), dtype=np.float64)
     coarse_step, fine_step = tol.steps_rad

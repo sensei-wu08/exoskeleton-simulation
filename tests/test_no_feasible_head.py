@@ -16,7 +16,7 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 from griplab.pipeline import per_pose_rows, run_pipeline
-from fixtures.planar import planar_sweep_raw, raw_analytic
+from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_analytic
 
 NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
 # Generous ratings: every pose and the whole motion are feasible.
@@ -200,8 +200,7 @@ def test_partial_wins_over_no_feasible(tmp_path, capsys):
 
 def test_candidate_errors_win_over_no_feasible(tmp_path, capsys):
     raw = _single(max_push=1, max_pull=1)
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+    make_endpoints_coincident(raw)
     code, lines, _ = _run(tmp_path, raw, "caderr", capsys)
     assert code == 0 and lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
     assert not any("NO FEASIBLE" in ln for ln in lines)
@@ -324,9 +323,9 @@ def test_coupled_set_is_feasible_only_if_every_pose_is():
 
 
 def test_coupled_precedence_candidate_errors_win_over_no_feasible(tmp_path, capsys):
-    from test_coupled_pipeline import C_PIP, cand
+    from test_coupled_pipeline import C_COINCIDENT, C_PIP
 
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     code, lines, rep = _run(tmp_path, _coupled(candidates=[C_PIP, bad]), "cerr", capsys)
     assert code == 0 and lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
     assert rep["feasible_candidates"] == []
