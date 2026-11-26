@@ -9,7 +9,7 @@ import pytest
 
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
-from griplab.core.states import GripLabError, Reason
+from griplab.core.states import GripLabError, Reason, Source
 from griplab.sensitivity import run_report
 from griplab import sensitivity
 
@@ -144,11 +144,49 @@ def test_verdict_changes_say_no_change_when_nothing_differs():
     assert "<p1>" in change and "infeasible" in change and "feasible" in change
 
 
+def test_threshold_rows_reach_the_differs_branch_end_to_end(tmp_path, monkeypatch):
+    # |R| at PIP_flex is below 1 m/rad everywhere on the fixture sweep, so a near-zero R threshold of
+    # 1 m/rad turns every pose into zero leverage: the verdicts must change. If the override did not
+    # reach the solver the row would say "no verdict changes" instead.
+    monkeypatch.setattr(sensitivity, "NEAR_ZERO_R_M_PER_RAD", (1.0,))
+    out = tmp_path / "s.md"
+    run_report(backend="analytic", out=out)
+    (line,) = re.findall(r"^- near-zero R threshold 1 m/rad.*$", read(out), re.M)
+    assert "differs from the default at " in line and "→" in line and "zero_leverage" in line
+    assert "no verdict changes" not in line
+
+
+def test_prose_is_built_from_the_case_not_hard_coded():
+    raw = sensitivity._analytic_sweep_raw()
+    assert sensitivity._range_text(parse_case(raw)) == "PIP_flex 0 to 90 deg, step 5 deg"
+    raw["pose_range"]["vary"]["PIP_flex"].update(stop=60, step=10)
+    assert sensitivity._range_text(parse_case(raw)) == "PIP_flex 0 to 60 deg, step 10 deg"
+    case = parse_case(sensitivity._analytic_raw())
+    assert sensitivity._result_labels(case) == ["synthetic_fixture"]
+    mount = dataclasses.replace(case.candidates[0], source=Source.COMPUTED)
+    real_hw = dataclasses.replace(case.hardware, source="vendor datasheet")
+    case = dataclasses.replace(case, hardware=real_hw, candidates=(mount,))
+    assert sensitivity._result_labels(case) == ["computed"]
+
+
+def test_physical_rows_reuse_the_base_probe():
+    case = parse_case(sensitivity._analytic_raw())
+    base = sensitivity._probe(case, PlanarFinger)
+    made = []
+
+    def factory():
+        made.append(1)
+        return PlanarFinger()
+
+    rows = sensitivity._physical_rows(case, factory, base)
+    assert len(made) == 22 and len(rows) == 2 + 2 * 22  # variants only; the base run is not repeated
+
+
 def test_load_rotation_is_not_applicable_for_a_body_frame_load():
     raw = sensitivity._analytic_raw()
     raw["load"]["force_frame"] = "Iphalanx3"
     case = parse_case(raw)
-    rows = sensitivity._physical_rows(case, PlanarFinger)
+    rows = sensitivity._physical_rows(case, PlanarFinger, sensitivity._probe(case, PlanarFinger))
     rot = [r for r in rows if "rotated" in r[0]]
     assert len(rot) == 4  # two rotations x two outputs
     assert all("not applicable" in r[2] and "ground" in r[5] for r in rot)
@@ -201,6 +239,7 @@ def test_sensitivity_report_on_the_real_model(tmp_path, model_path):
     assert "Backend: opensim" in text and "SHA-256" in text and "OpenSim version" in text
     assert "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa" in text
     assert "0.0541966" in text  # the first-case PIP holding torque at the default step
-    assert re.search(r"\| 14\.9\d*\b", text)  # pip-dorsal pushes about 14.9 N
+    # pip-dorsal pushes about 14.9 N at the default: the base row, not some other 14.9x row
+    assert re.search(r"^\| default \(base\) \| Required actuator force \(N\) \| 14\.9\d* \|", text, re.M)
     assert "nan" not in text.lower() and NON_FINITE_WORD.search(text.lower()) is None
     assert "synthetic_fixture" in text

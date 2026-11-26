@@ -28,9 +28,9 @@ from griplab import REPO_ROOT
 from griplab.core.backend import KinematicsBackend
 from griplab.core.case import Case, load_case, parse_case, strict_json_loads
 from griplab.core.compare import compare_runs, peak_force_N, refine_pose_range
-from griplab.core.states import GripLabError, Reason
+from griplab.core.states import GripLabError, Reason, Source
 from griplab.core.sweep import SAMPLING_NOTE
-from griplab.pipeline import run_pipeline
+from griplab.pipeline import feasibility_source, run_pipeline
 from griplab.results import RunResult
 
 
@@ -296,9 +296,8 @@ def _sign(value: int) -> str:
 # ------------------------------------------------------------------ numerical section
 
 
-def _derivative_step_section(case: Case, factory) -> list[str]:
+def _derivative_step_section(case: Case, factory, base: _Probe) -> list[str]:
     coord = case.scope.target_coordinates[0]
-    base = _probe(case, factory)
     rows = _base_rows(base, coord, ("holding", "R"))
     for s in DERIVATIVE_STEPS_RAD:
         # the fine (second) step is the primary one; s = 5e-6 reproduces the default pair
@@ -317,6 +316,19 @@ def _derivative_step_section(case: Case, factory) -> list[str]:
         *_table(rows),
         "",
     ]
+
+
+def _range_text(case: Case) -> str:
+    """The pose range of ``case`` in words, e.g. ``PIP_flex 0 to 90 deg, step 5 deg``."""
+    return "; ".join(
+        f"{name} {v['start']:g} to {v['stop']:g} {v['unit']}, step {v['step']:g} {v['unit']}"
+        for name, v in case.pose_range["vary"].items()
+    )
+
+
+def _result_labels(case: Case) -> list[str]:
+    """The source label each candidate's feasibility carries: the weaker of its mount and the hardware."""
+    return sorted({feasibility_source(c.source, case.hardware).value for c in case.candidates})
 
 
 def _pose_label(run: RunResult, pose_id: str, coord: str) -> str:
@@ -377,7 +389,7 @@ def _refinement_section(case: Case, factory) -> list[str]:
     return [
         "### Pose-sampling refinement",
         "",
-        f"Case `{case.case_id}`: the sweep as written (PIP_flex 0 to 90 deg, step 5 deg) against the "
+        f"Case `{case.case_id}`: the sweep as written ({_range_text(case)}) against the "
         "same sweep with the step divided by 2 and by 4, through `sampling_sensitivity`. Peak force and "
         f"stroke are maxima over every pose of the run. The value is the finer run's, the change is "
         f"against the coarse run. Note: {note}.",
@@ -467,7 +479,7 @@ def _threshold_sections(case: Case, factory) -> list[str]:
     return [
         "### Residual tolerance",
         "",
-        f"Case `{case.case_id}` (PIP_flex 0 to 90 deg in 5 deg steps, {len(case.poses)} poses). "
+        f"Case `{case.case_id}` ({_range_text(case)}; {len(case.poses)} poses). "
         f"{verdict_def} Default run (residual tolerance {tol.residual_Nm:g} N·m, near-zero R "
         f"{tol.near_zero_R_m_per_rad:g} m/rad): {default_parts}.",
         "",
@@ -487,10 +499,9 @@ def _threshold_sections(case: Case, factory) -> list[str]:
 # ------------------------------------------------------------------ physical-assumption section
 
 
-def _physical_rows(case: Case, factory) -> list[Row]:
+def _physical_rows(case: Case, factory, base: _Probe) -> list[Row]:
     coord = case.scope.target_coordinates[0]
     outs = ("force", "holding")
-    base = _probe(case, factory)
     rows = _base_rows(base, coord, outs)
 
     def run_with(label: str, variant: Case) -> None:
@@ -526,9 +537,8 @@ def _physical_rows(case: Case, factory) -> list[Row]:
     return rows
 
 
-def _physical_section(case: Case, factory) -> list[str]:
+def _physical_section(case: Case, factory, base: _Probe) -> list[str]:
     coord = case.scope.target_coordinates[0]
-    base = _probe(case, factory)
     pose = case.poses[0]
     load, cand = case.load, case.candidates[0]
     human = case.scope.human_contribution_Nm.get(coord)
@@ -549,7 +559,7 @@ def _physical_section(case: Case, factory) -> list[str]:
         "only, so an attachment change leaves it unchanged. The verdict in each force note is judged "
         "against synthetic hardware on a synthetic mount.",
         "",
-        *_table(_physical_rows(case, factory)),
+        *_table(_physical_rows(case, factory, base)),
         "",
     ]
 
@@ -564,7 +574,7 @@ def _git_state() -> str:
             done = subprocess.run(
                 ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             return None
         return done.stdout.strip() if done.returncode == 0 else None
 
@@ -589,8 +599,12 @@ def _check_output(out: Path, model_file: Path | None) -> None:
         raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
 
 
-def _header(backend: str, single: Case, sweep: Case, factory, model_lines: list[str], files: tuple) -> list[str]:
+def _header(
+    backend: str, backend_source: Source, single: Case, sweep: Case, model_lines: list[str], files: tuple
+) -> list[str]:
     hw = single.hardware
+    labels = _result_labels(single)
+    not_computed = "" if Source.COMPUTED.value in labels else ", not `computed`"
     mounts = ", ".join(sorted({c.source.value for c in single.candidates}))
     hardware = "no hardware profile" if hw is None else f"{hw.id} ({hw.source})"
     what = (
@@ -612,10 +626,10 @@ def _header(backend: str, single: Case, sweep: Case, factory, model_lines: list[
         f"- Git commit: {_git_state()}",
         f"- Cases: one pose {files[0]} (`{single.case_id}`, candidate `{single.candidates[0].id}`); sweep "
         f"{files[1]} (`{sweep.case_id}`, {len(sweep.poses)} poses)",
-        f"- Source labels: backend result `{factory().source.value}`; attachment points `{mounts}` "
+        f"- Source labels: backend result `{backend_source.value}`; attachment points `{mounts}` "
         f"(placeholders, not real mounting data); hardware profile {hardware} (invented ratings); "
         f"load `{single.load.source}`. The forces and verdicts below are therefore labelled "
-        f"`synthetic_fixture`, not `computed`: {basis} and every attachment point and rating is a "
+        f"`{', '.join(labels)}`{not_computed}: {basis} and every attachment point and rating is a "
         "placeholder.",
         "- Scope: this is a numerical and assumption sensitivity of a static model, not a physical "
         "validation. It is not a safety, motor-selection or powered-testing result; physical_validation "
@@ -647,6 +661,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         )
         _check_output(out, None)
         factory: Callable[[], KinematicsBackend] = PlanarFinger
+        backend_source = PlanarFinger.source
         model_lines = ["- Model: none (the analytic backend uses no model)"]
     else:
         from griplab.cli import resolve_model_path
@@ -659,12 +674,14 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         _check_output(out, model_file)
         lm = load_model(model_file, single.model.sha256, single.model.allow_hash_mismatch)
         factory = lambda: OpenSimBackend(lm)  # a fresh backend for every run
+        backend_source = OpenSimBackend.source
         model_lines = [
             f"- Model path: `{lm.path.resolve()}`",
             f"- Model SHA-256: `{lm.sha256}` (hash check against the case's pinned hash: {lm.hash_status})",
             f"- OpenSim version: {lm.opensim_version}",
         ]
-    header = _header(backend, single, sweep, factory, model_lines, files)
+    base = _probe(single, factory)  # the one default run of the single-pose case
+    header = _header(backend, backend_source, single, sweep, model_lines, files)
     text = "\n".join(
         [
             *header,
@@ -673,12 +690,12 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
             "Numerical settings change while every physical input stays at the case value. A change here "
             "means the answer depends on a numerical choice, not on the hand or the actuator.",
             "",
-            *_derivative_step_section(single, factory),
+            *_derivative_step_section(single, factory, base),
             *_refinement_section(sweep, factory),
             *_threshold_sections(sweep, factory),
             "## Physical-assumption sensitivity",
             "",
-            *_physical_section(single, factory),
+            *_physical_section(single, factory, base),
         ]
     )
     try:
