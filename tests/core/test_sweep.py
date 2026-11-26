@@ -495,7 +495,8 @@ def test_direction_changes_follow_run_order_and_skip_none_and_unsolved():
     s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
     assert s.direction_changes == ("c", "f")
     (warn,) = [(r, m) for r, m in s.warnings if r is Reason.FORCE_DIRECTION_CHANGE]
-    assert warn[1] == "c, f"
+    assert warn[1].startswith("c, f:")  # CP4 M1: the message says what the change is relative to
+    assert "previous solved pose in run order" in warn[1]
     assert not any(c.outcome is Outcome.FAIL for c in s.checks)
 
 
@@ -673,6 +674,39 @@ def test_cli_analytic_sweep_writes_series_csv(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "4 pose(s)" in out
     assert "summary" in out and "synthetic_fixture" in out
+
+
+def _summary_line(tmp_path, capsys, raw):
+    from griplab import cli
+
+    case = tmp_path / "c.json"
+    case.write_text(json.dumps(raw))
+    cli.main(["run", str(case), "--out", str(tmp_path / "out"), "--backend", "analytic"])
+    return [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("summary ")]
+
+
+def test_cli_summary_says_unknown_not_no_push_when_no_force_was_solved(tmp_path, capsys):  # CP4 M2
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    raw["load"] = None  # no load: the demand and so every force is unknown
+    (line,) = _summary_line(tmp_path, capsys, raw)
+    assert "max push unknown, max pull unknown" in line
+    assert "no push" not in line and "no pull" not in line
+
+
+def test_cli_summary_keeps_no_push_no_pull_for_a_real_zero(tmp_path, capsys):  # CP4 M2
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    raw["load"]["force"] = [0.0, 0.0, 0.0]  # a solved force of exactly 0 is "no push / no pull"
+    (line,) = _summary_line(tmp_path, capsys, raw)
+    assert "max push no push, max pull no pull" in line
+
+
+def test_cli_summary_says_failures_are_for_this_candidate(tmp_path, capsys):  # CP4 M3
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]  # a candidate error at every pose
+    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+    (line,) = _summary_line(tmp_path, capsys, raw)
+    assert "4 poses, 4 failed for this candidate;" in line
+    assert "4 poses, 4 failed;" not in line
 
 
 # ------------------------------------------------------------------ real model

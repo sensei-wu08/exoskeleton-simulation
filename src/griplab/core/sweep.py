@@ -239,6 +239,19 @@ class CandidateSummary:
     its infeasible poses, de-duplicated, first seen first); empty for any other feasibility.
     ``n_solved`` counts the poses with a solved force, so a candidate whose every force is a real
     0 (both maxima ``None``) can be told from one with no solved force at all.
+
+    ``n_failed`` counts the poses that have *no result for this candidate*: a pose that failed
+    (and so failed for every candidate) and a candidate-level error at a pose that ran. It is not
+    the run's count of failed poses (``RunResult.n_failed_poses``), so it can exceed it.
+
+    ``direction_changes`` lists the poses where the force direction differs from the previous
+    *solved* pose **in run order** (the order the poses were run: the case's explicit poses first,
+    then the expanded ones). That order is not always the physical order of a motion, so the jump
+    from an explicit pose to the first expanded pose can count as a change even though nothing
+    flipped within the swept range. Unsolved and zero-force poses are skipped.
+
+    ``checks`` are the whole-motion checks: stroke, the worst per-pose force limit and speed
+    (``not_applicable`` unless the poses are a timed coordinated path).
     """
 
     candidate_id: str
@@ -440,7 +453,13 @@ def summarise_candidate(
     for reason, pose_ids in unsolved.items():
         warnings.append((reason, f"{', '.join(pose_ids)}: no solved force; the aggregates exclude these poses"))
     if changes:
-        warnings.append((Reason.FORCE_DIRECTION_CHANGE, ", ".join(changes)))
+        warnings.append(
+            (
+                Reason.FORCE_DIRECTION_CHANGE,
+                f"{', '.join(changes)}: force direction differs from the previous solved pose in "
+                "run order (explicit poses first, then the expanded ones)",
+            )
+        )
 
     rate, speed_reason = _speed(results, pose_times, mode)
     checks = (

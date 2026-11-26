@@ -274,15 +274,17 @@ def _summary_line(s: CandidateSummary) -> str:
     def n(value, unit, none):
         return none if value is None else f"{_format_value(value)} {unit}"
 
-    push = n(s.max_push_N, "N", "no push")
-    pull = n(s.max_pull_N, "N", "no pull")
+    # With no solved force the maxima are unknown, not "no push": nothing says the force is zero.
+    push = n(s.max_push_N, "N", "unknown" if s.n_solved == 0 else "no push")
+    pull = n(s.max_pull_N, "N", "unknown" if s.n_solved == 0 else "no pull")
     stroke = "stroke " + n(s.stroke_m, "m", "unknown")
     if s.max_length_rate_m_per_s is None:
         speed = f"speed not available ({s.speed_reason.value})"
     else:
         speed = f"max length rate {_format_value(s.max_length_rate_m_per_s)} m/s"
     flips = f"force direction changes at {', '.join(s.direction_changes)}" if s.direction_changes else "no force direction change"
-    failed = f", {s.n_failed} failed" if s.n_failed else ""
+    # n_failed counts candidate errors as well as failed poses, so it is stated per candidate.
+    failed = f", {s.n_failed} failed for this candidate" if s.n_failed else ""
     source = "no source" if s.source is None else s.source.value
     return (
         f"summary {s.candidate_id}: {s.n_poses} poses{failed}; max push {push}, max pull {pull}; "
