@@ -1,5 +1,32 @@
 # griplab progress
 
+## 2026-11-26 - S7 (Task 19) done: coupled multi-joint solver; M3 done (branch `worktree-s7-coupled`, one PR)
+- Task 19 adds `scope.solver: "coupled"`. The candidates of a pose are one set of actuators acting on several target joints at once (`core/multijoint.py`). It solves `R f = tau`, where `R` is the leverage matrix (rows are target joints, columns are actuators):
+  - **Exact:** the answer with the smallest total force (an L1 linear program, HiGHS). The status is `exact`.
+  - **Approximate:** if the force limits make that impossible, a bounded least-squares fit. The status is `approximate`, the verdict is always `infeasible`, and every joint's residual is shown. Nothing is clamped and then called a success.
+  - **Unassessed:** unknown demand, a failed candidate geometry, a non-finite matrix or a solver failure gives forces `null` with a reason (`solver_failed` is a new reason).
+  - The result also reports the torque the actuators put on every non-target coordinate (`support_torque_Nm`, assumed absorbed by the ideal supports) and the demand left to the human (`unassigned_demand_Nm`).
+  - Pipeline, report and CLI: `PoseResult.coupled`, one `coupled <pose>:` CLI line per pose, new `coupled_*` rows in `per_pose.csv`, one row per actuator and pose in `series.csv`. New case `cases/first_case_coupled_synthetic.json` (three placeholder dorsal mounts).
+- Measured on the real model (first-case pose, load and demand coordinates; placeholder mounts `mcp-dorsal`, `pip-dorsal`, `dip-dorsal`; synthetic hardware; all `synthetic_fixture`):
+  - Status `exact`, diagnostics none, rank 3; forces 12.4528, 14.9092 and 4.23206 N, each equal to its joint's torque divided by its leverage to about 3e-9 relative.
+  - Residual about 2e-11 N·m (solver round-off). `MCP2_lateral` support torque 0.0475 N·m (the dorsal MCP mount loads it); the other non-target coordinates are 1e-8 or less (round-off).
+  - The preserved-reference check ran on this pose and passed (0 N·m difference). Feasibility `feasible` for the modelled checks, label `synthetic_fixture`.
+  - A PIP 0 to 90 degree coupled sweep (step 30) shows the set stays exact at 0, 30 and 90 degrees but is approximate at 60 degrees (pip-dorsal needs about 41 N against the 20 N rating, so the fit holds it at 20 N). `pip-dorsal` changes from push (+8.5 N at grid-0002) to pull (-13.5 N at grid-0004): reported as a `force_direction_change` warning.
+- Decisions (Rulings 1-17 in the S7 ledger; change any you disagree with):
+  - Candidates are not alternatives in a coupled run: each keeps its geometry and any error of its own, and the verdict lives in the pose's `coupled` block. No summaries and no comparison are made (`post_processing` says `not_applicable`, with the reason, and it is not a failure). A candidate with an error is `unassessed`, as in a single run; healthy ones are `not_applicable`.
+  - `CoupledSolution` carries a `source` (the weakest of the mounts and the hardware) and a `message`. It never says `computed` for synthetic mounts or hardware.
+  - If any candidate's geometry fails the set is not solved on the survivors (a subset is a different problem); every actuator's force is `null` and the failing one is named.
+  - On a multi-pose coupled run every result carries an `unassessed` `motion_wide` check (stroke and speed are not checked), so no pose reads `feasible`.
+  - Zero leverage is judged per actuator against all targets and per row of the matrix, not per target per actuator (the old warning was a false alarm for a diagonal set). One near-zero rule everywhere: `|R| < 1e-6 m/rad` is no leverage.
+  - A dead target row with a tiny demand stays `approximate` (only an accepted exact solve is `exact`): honest and pessimistic in a degenerate case. Parked.
+  - In an approximate result an actuator sitting on a bound has its direction and force-limit checks `unassessed` (the required force is not known); series rows carry `approximate_bounded_fit_not_required_force`.
+  - Coupled sweeps report per-actuator direction changes between exactly solved poses (a warning with the sampling note). Sampling sensitivity refuses a coupled case.
+  - Commit trailers name the implementer's model (Sonnet).
+  - Left for Michael (existing convention, both solvers): an `OK:` head line can appear above an `infeasible` verdict, because feasibility never sets the exit code.
+- Tests: 1247 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like pass without the model: 1139 passed, 108 skipped. CI: see PR.
+- Last commit: see `git log --oneline -1`. No checkpoint tag: CP5 comes after Task 20.
+- Next: S8 = Task 20 (the verification and handover pack, then CP5).
+
 ## 2026-11-26 - post-processing errors made visible (branch `fix/visible-post-processing-errors`, one PR)
 - When `summarise_run` or `compare_candidates` fails the run still completes and the bundle is written, as before. What changed is how visible it is:
   - The CLI head line is `COMPLETED WITH POST-PROCESSING ERRORS: n pose(s) run, summaries not made[, comparison not made] [source]`, never `OK:`. Head order: FAILED, REFERENCE MISMATCH, PARTIAL, candidate errors, post-processing errors, OK. When a higher head wins, a `POST-PROCESSING ERRORS: ...` line follows it directly.
