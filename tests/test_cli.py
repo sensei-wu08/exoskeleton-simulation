@@ -999,3 +999,39 @@ def test_load_on_ground_gives_the_ground_message(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "a load applied to ground does nothing" in err and "load.body" in err
     assert "body_not_found" not in err
+
+
+# ------------------------------------------------------------------ series.csv rows (Task 2 fix round 1)
+
+# A pose range that varies a coordinate the backend does not know ("bogus", present only in the base
+# pose) gives a run where the base and grid poses fail at set_pose and the explicit pose "p2" runs
+# without a coordinate the range varies. series_rows must label that row, not raise.
+MISSING_VARIED = {
+    "poses": [
+        {"id": "ref", "unit": "deg", "time_s": None, "values": {**ZERO, "bogus": 0}},
+        {"id": "p2", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0, "PIP_flex": 10, "DIP_flex": 0}},
+    ],
+    "pose_range": {
+        "base": "ref", "mode": "independent_grid",
+        "vary": {"bogus": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}},
+    },
+}
+
+
+@pytest.mark.parametrize("solver", ["single", "coupled"])
+def test_cli_explicit_pose_missing_a_varied_coordinate_is_partial_with_a_labelled_series_row(
+    tmp_path, solver
+):
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    raw.update(MISSING_VARIED)
+    raw["scope"]["solver"] = solver
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps(raw), encoding="utf-8")
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 5
+    d = only_bundle(out)
+    assert (d / "COMPLETE.json").exists() and (d / "series.csv").exists()
+    rows = list(csv.DictReader((d / "series.csv").open(encoding="utf-8")))
+    (p2,) = [r for r in rows if r["pose_id"] == "p2"]
+    assert p2["status"] == Reason.MISSING_FIELD.value
+    assert p2["bogus_deg"] == "" and p2["force_N"] != ""

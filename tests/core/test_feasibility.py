@@ -9,10 +9,10 @@ from griplab.core.feasibility import (
     check_length_range,
     check_residual,
     check_speed,
-    without_hardware,
     check_stroke,
     overall_feasibility,
     unmodelled_checks,
+    without_hardware,
 )
 from griplab.core.case import Tolerances
 from griplab.core.solver1d import solve_single_joint
@@ -224,6 +224,13 @@ def test_stroke_float_noise_at_the_limit_still_passes():
     assert 0.07 - 0.01 > 0.06  # the subtraction really does overshoot in floating point
     assert check_stroke([0.01, 0.07], hw, unknown_reason=MISSING).outcome is Outcome.PASS
     assert check_stroke([0.01, 0.07 + 1e-9], hw, unknown_reason=MISSING).outcome is Outcome.FAIL
+
+
+def test_stroke_unknown_length_without_a_reason_is_rejected_but_known_lengths_need_none():
+    assert check_stroke([0.03, 0.05], SYN, unknown_reason=None).outcome is Outcome.PASS
+    with pytest.raises(GripLabError) as ei:
+        check_stroke([0.03, None], SYN, unknown_reason=None)
+    assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "unknown_reason"
 
 
 def test_stroke_exceeded_fails():
@@ -655,13 +662,6 @@ def test_speed_without_a_rate_needs_the_reason_it_is_missing():
 
 
 # ---- without_hardware: "no hardware profile" is MISSING_FIELD, an unknown rating LIMIT_UNKNOWN ----
-
-
-def test_stroke_unknown_length_without_a_reason_is_rejected_but_known_lengths_need_none():
-    assert check_stroke([0.03, 0.05], SYN, unknown_reason=None).outcome is Outcome.PASS
-    with pytest.raises(GripLabError) as ei:
-        check_stroke([0.03, None], SYN, unknown_reason=None)
-    assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "unknown_reason"
 
 
 def test_without_hardware_rewrites_only_an_unknown_limit_when_there_is_no_profile():

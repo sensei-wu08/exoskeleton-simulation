@@ -308,9 +308,10 @@ def _unsolved_reason(r: CandidateResult) -> Reason:
         return r.error
     if r.solution is not None and r.solution.reason is not None:
         return r.solution.reason
-    # A result with no error carries a solution, and an unsolved solution carries its reason; the
-    # pipeline gives every pose a candidate result of that shape. No run reaches this line.
-    raise AssertionError("a result with no error has no solution reason: unsolved yet unexplained")
+    # No error and no solution reason: the result record lacks the solution (or geometry) it should
+    # carry. The pipeline never builds one, but series_rows runs outside the post-processing guard,
+    # so this is a labelled null (the record is what is missing), never an exception.
+    return Reason.MISSING_FIELD
 
 
 def solved_direction(r: CandidateResult) -> str | None:
@@ -549,9 +550,9 @@ def candidate_results(run: RunResult, candidate) -> list[CandidateResult]:
             out.append(_placeholder(candidate, run.source, pose_id, pose.error, pose.message or ""))
         else:
             found = next((c for c in pose.candidates if c.candidate_id == candidate.id), None)
-            if found is None:  # a pose that ran evaluates every candidate; none is ever left out
-                raise AssertionError(f"pose {pose_id!r} ran but has no result for candidate {candidate.id!r}")
-            out.append(found)
+            # A pose that ran evaluates every candidate, so a missing result is not expected; if it
+            # happens the row is a labelled null (series_rows is outside the post-processing guard).
+            out.append(found or _placeholder(candidate, run.source, pose_id, Reason.MISSING_FIELD, "no result"))
     return out
 
 
@@ -686,20 +687,19 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 status = pose.error.value
             elif cr is not None and cr.error is not None:
                 status = cr.error.value
-            elif sol is None:  # a coupled run solves every pose that has candidates, and a row needs one
-                raise AssertionError(f"coupled run has no solution at pose {pose_id!r}")
+            elif sol is None:  # a coupled run solves every pose that has candidates: the solution is missing
+                status = Reason.MISSING_FIELD.value
             elif any(c.error is not None for c in pose.candidates):
                 # a healthy actuator of a set that was not solved: the failing actuator is named
                 # in its own row and in the report, not repeated here
                 status = COUPLED_SET_NOT_SOLVED
             elif force is None or length is None:
-                # an unsolved set always carries its diagnostics; a candidate with no error has a geometry
-                if not sol.diagnostics:
-                    raise AssertionError(f"coupled solution at pose {pose_id!r} is unsolved with no diagnostics")
-                status = sol.diagnostics[0].value
+                # an unsolved set carries its diagnostics; with none recorded the cause is not modelled
+                # (the same fallback as multijoint.evaluate_coupled)
+                status = (sol.diagnostics[0] if sol.diagnostics else Reason.NOT_MODELLED).value
             elif any(v is None for v in coords.values()):
-                # a pose that ran has every coordinate the range varies (the backend requires them)
-                raise AssertionError(f"pose {pose_id!r} ran without a coordinate the range varies")
+                # an explicit pose that ran but lacks a coordinate the range varies (as in series_rows)
+                status = Reason.MISSING_FIELD.value
             elif sol.status == "approximate":
                 # the force is the bounded fit, not what the joints need: never the exact-row status
                 status = COUPLED_SERIES_APPROXIMATE

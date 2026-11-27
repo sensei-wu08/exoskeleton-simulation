@@ -851,8 +851,46 @@ def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm):
     assert all(p.reference_check is None for p in body_run.poses)
 
 
-def test_a_result_with_no_error_and_no_solution_reason_is_an_invariant_break_not_missing_field():
+# ---- series.csv rows for results that lack what they should carry: labelled, never an exception ----
+# series_rows runs outside the pipeline's post-processing guard, so a missing part is a null with a
+# reason in the row's status, not a raise.
+
+
+def _small_run(solver="single"):
+    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw["scope"]["solver"] = solver
+    return run_pipeline(parse_case(raw), PlanarFinger())
+
+
+def test_unsolved_reason_of_a_result_with_no_error_and_no_solution_reason_is_missing_field():
     from griplab.core.sweep import _unsolved_reason
     assert _unsolved_reason(failed("a", Reason.LOAD_UNKNOWN)) is Reason.LOAD_UNKNOWN
-    with pytest.raises(AssertionError):
-        _unsolved_reason(result("a", 1.0, 0.04))  # solved: no reason exists to give
+    assert _unsolved_reason(CandidateResult("c", "a")) is Reason.MISSING_FIELD
+
+
+def test_series_row_of_a_pose_with_no_candidate_result_is_missing_field():
+    run = _small_run()
+    run.poses[0].candidates = []
+    rows = series_rows(run)
+    assert rows[0]["status"] == Reason.MISSING_FIELD.value
+    assert rows[0]["force_N"] == "" and rows[0]["length_m"] == ""
+    assert rows[1]["status"] == "ok"
+
+
+def test_coupled_series_row_without_a_solution_is_missing_field():
+    run = _small_run("coupled")
+    run.poses[0].coupled = None
+    rows = series_rows(run)
+    assert rows[0]["status"] == Reason.MISSING_FIELD.value and rows[0]["force_N"] == ""
+    assert rows[1]["status"] != Reason.MISSING_FIELD.value
+
+
+def test_coupled_series_row_of_an_unsolved_set_with_no_diagnostics_is_not_modelled():
+    import dataclasses
+    run = _small_run("coupled")
+    sol = run.poses[0].coupled
+    run.poses[0].coupled = dataclasses.replace(
+        sol, forces_N=(None,) * len(sol.forces_N), diagnostics=()
+    )
+    rows = series_rows(run)
+    assert rows[0]["status"] == Reason.NOT_MODELLED.value and rows[0]["force_N"] == ""
