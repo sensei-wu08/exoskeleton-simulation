@@ -138,10 +138,27 @@ def resolve_model_path(case: Case, flag: str | None) -> Path:
     )
 
 
+def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> None:
+    """Never write over the model file or into the repo's ``reference/`` directory (hard rule 6).
+
+    One guard for ``run``, ``smoke``, ``audit`` and the sensitivity report. ``model_file`` is None
+    when no model is involved. ``field`` names the offending option in the error.
+    """
+    target = Path(path).resolve()
+    reference_dir = Path(_reference.DEFAULT_REFERENCE_PATH).parent.parent.resolve()
+    if target == reference_dir or reference_dir in target.parents:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"refusing to write inside the preserved reference directory: {target}",
+            field,
+        )
+    if model_file is not None and target == Path(model_file).resolve():
+        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)
+
+
 def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
     path = Path(path).resolve()
-    if protect is not None and path == protect.resolve():
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {path}", "out")
+    refuse_protected_output(path, protect, "out")
     text = json.dumps(to_jsonable(data), ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,24 +168,12 @@ def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
     return path
 
 
-def _refuse_reference_dir(path: Path, field: str) -> None:
-    """Never write into the repo's ``reference/`` directory (preserved evidence, hard rule 6)."""
-    reference_dir = Path(_reference.DEFAULT_REFERENCE_PATH).parent.parent.resolve()
-    target = Path(path).resolve()
-    if target == reference_dir or reference_dir in target.parents:
-        raise GripLabError(
-            Reason.INVALID_INPUT,
-            f"refusing to write inside the preserved reference directory: {target}",
-            field,
-        )
-
-
 # ------------------------------------------------------------------ smoke and audit
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
     if args.json_out:  # before any OpenSim work: nothing is written on a refusal
-        _refuse_reference_dir(Path(args.json_out), "json-out")
+        refuse_protected_output(Path(args.json_out), None, "json-out")
     from griplab.osim.backend import OpenSimBackend
     from griplab.osim.model import load_model
 
@@ -196,14 +201,13 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    _refuse_reference_dir(Path(args.out), "out")
+    refuse_protected_output(Path(args.out), None, "out")
     from griplab.osim.audit import audit_model
     from griplab.osim.model import load_model
 
     model = _model_file(args.model)
     out = Path(args.out).resolve()
-    if out == model:  # check before loading: never risk the source model file
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
+    refuse_protected_output(out, model, "out")  # check before loading: never risk the source model file
     lm = load_model(model, None)
     written = _write_json(out, audit_model(lm), protect=model)
     print(f"audit written: {written}")
@@ -493,7 +497,7 @@ def _check_output_target(out_root: Path, run_id: str) -> None:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    _refuse_reference_dir(Path(args.out), "out")  # before anything is read or written
+    refuse_protected_output(Path(args.out), None, "out")  # before anything is read or written
     out_root = Path(args.out).resolve()
     if os.path.lexists(out_root) and not out_root.is_dir():
         raise GripLabError(Reason.INVALID_INPUT, f"--out is not a directory: {out_root}", "out")

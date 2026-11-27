@@ -20,9 +20,8 @@ import numpy as np
 
 from griplab.core.backend import unknown_name_error, vec3_arg
 from griplab.core.case import Candidate
-from griplab.core.kinematics import verify_readback
 from griplab.core.states import GripLabError, Reason
-from griplab.osim.backend import ASSEMBLY_ACCURACY, LOCKED_TOL_RAD
+from griplab.osim.backend import ASSEMBLY_ACCURACY, apply_pose
 from griplab.osim.model import LoadedModel
 
 ACTUATOR_NAME = "griplab_actuator"
@@ -140,54 +139,6 @@ def _coordinates(model, state) -> tuple[dict[str, Any], frozenset[str]]:
     return coords, dependent
 
 
-def _set_pose(model, state, coords, dependent, pose_rad: Mapping[str, float]) -> None:
-    """Set every independent coordinate from `pose_rad` (none may be omitted), assemble, check."""
-    for name in pose_rad:
-        if name not in coords:
-            raise unknown_name_error(Reason.COORDINATE_NOT_FOUND, "coordinate", name, coords)
-    for name in pose_rad:
-        if name in dependent:
-            raise GripLabError(
-                Reason.DEPENDENT_COORDINATE,
-                f"{name!r} is a dependent (constrained) coordinate; it cannot be set",
-                field=name,
-            )
-    requested: dict[str, float] = {}
-    for name in coords:
-        if name in dependent:
-            continue
-        if name not in pose_rad:
-            raise GripLabError(Reason.MISSING_FIELD, f"pose is missing coordinate {name!r}", field=name)
-        try:
-            v = float(pose_rad[name])
-        except (TypeError, ValueError):
-            raise GripLabError(Reason.INVALID_INPUT, f"{name} must be a number", field=name) from None
-        if not math.isfinite(v):
-            raise GripLabError(Reason.NON_FINITE, f"{name} is not finite", field=name)
-        requested[name] = v
-    try:
-        for name, v in requested.items():
-            c = coords[name]
-            if c.getLocked(state):
-                held = float(c.getValue(state))
-                if not abs(v - held) <= LOCKED_TOL_RAD:
-                    raise GripLabError(
-                        Reason.UNSUPPORTED_SCOPE,
-                        f"{name} is locked at {held!r} rad; requested {v!r} rad",
-                        field=name,
-                    )
-                requested[name] = held
-            else:
-                c.setValue(state, v, False)
-        model.assemble(state)
-        actual = {n: float(coords[n].getValue(state)) for n in requested}
-    except GripLabError:
-        raise
-    except Exception as exc:
-        raise _wrap(exc, "pose could not be assembled", Reason.ASSEMBLY_MISMATCH) from exc
-    verify_readback(requested, actual)
-
-
 def _u_index_map(osim, state, coords, coordinates: Sequence[str]) -> dict[str, int]:
     """Coordinate -> generalized-speed index, by probing: zero U, set the coordinate's speed to 1,
     record the one index that became non-zero. Leaves U at zero."""
@@ -258,7 +209,7 @@ def _prepare(model, state, pose_rad, control, coordinates):
     idx = _control_index(model)
     coords, dependent = _coordinates(model, state)
     _check_output_coordinates(coords, dependent, coordinates)
-    _set_pose(model, state, coords, dependent, pose_rad)
+    apply_pose(model, state, pose_rad, dependent, check_range=False, coords=coords)
     umap = _u_index_map(osim, state, coords, coordinates)
     try:
         model.realizeVelocity(state)

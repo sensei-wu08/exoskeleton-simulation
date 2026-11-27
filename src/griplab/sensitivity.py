@@ -610,19 +610,6 @@ def _git_state() -> str:
     return f"{commit} ({'uncommitted changes in the working tree' if dirty else 'working tree clean'})"
 
 
-def _check_output(out: Path, model_file: Path | None) -> None:
-    """Never write over the model file or into the preserved ``reference/`` directory."""
-    from griplab.reference import DEFAULT_REFERENCE_PATH
-
-    reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
-    if out == reference_dir or reference_dir in out.parents:
-        raise GripLabError(
-            Reason.INVALID_INPUT, f"refusing to write inside the preserved reference directory: {out}", "out"
-        )
-    if model_file is not None and out == model_file:
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
-
-
 def _header(
     backend: str, backend_source: Source, single: Case, sweep: Case, model_lines: list[str], files: tuple
 ) -> list[str]:
@@ -675,6 +662,8 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
     if backend not in BACKENDS:
         raise GripLabError(Reason.INVALID_INPUT, f"backend must be one of {BACKENDS}, got {backend!r}", "backend")
     out = Path(out).resolve()
+    from griplab.cli import refuse_protected_output
+
     if backend == "analytic":
         from griplab.core.analytic import PlanarFinger
 
@@ -683,7 +672,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
             f"`{ANALYTIC_CASE}`",
             f"`{ANALYTIC_CASE}` plus a PIP_flex 0-90 deg `pose_range` built in code",
         )
-        _check_output(out, None)
+        refuse_protected_output(out, None, "out")
         factory: Callable[[], KinematicsBackend] = PlanarFinger
         backend_source = PlanarFinger.source
         model_lines = ["- Model: none (the analytic backend uses no model)"]
@@ -695,7 +684,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         single, sweep = load_case(REPO_ROOT / SINGLE_CASE), load_case(REPO_ROOT / SWEEP_CASE)
         files = (f"`{SINGLE_CASE}`", f"`{SWEEP_CASE}`")
         model_file = resolve_model_path(single, None if model is None else str(model))
-        _check_output(out, model_file)
+        refuse_protected_output(out, model_file, "out")
         lm = load_model(model_file, single.model.sha256, single.model.allow_hash_mismatch)
         factory = lambda: OpenSimBackend(lm)  # a fresh backend for every run
         backend_source = OpenSimBackend.source

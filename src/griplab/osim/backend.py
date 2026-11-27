@@ -23,6 +23,102 @@ ASSEMBLY_ACCURACY = 1e-12
 LOCKED_TOL_RAD = 1e-6
 
 
+def _wrap_pose_error(exc: Exception, what: str = "pose could not be assembled") -> GripLabError:
+    return GripLabError(Reason.ASSEMBLY_MISMATCH, f"{what}: {type(exc).__name__}: {exc}")
+
+
+def apply_pose(
+    model,
+    state,
+    pose_rad: Mapping[str, float],
+    dependent,
+    *,
+    check_range: bool,
+    coords: Mapping[str, object] | None = None,
+) -> dict[str, float]:
+    """Set every independent coordinate from `pose_rad`, assemble, and verify the readback.
+
+    The one pose-setting body shared by `OpenSimBackend.set_pose` and the force-component
+    cross-check (`component._set_pose`). Checks, in order: every name is a coordinate; none is
+    dependent; none of the independent coordinates is missing (an omitted coordinate is never
+    defaulted); each value is a finite number; with `check_range`, each value is inside its
+    coordinate's range (1e-6 rad slack); a locked coordinate is only given its held value. The
+    state is then set, assembled and read back (ASSEMBLY_MISMATCH if the pose is not held).
+
+    Returns the independent coordinates as read back, in model order. This function does not
+    restore the state on failure: the caller decides (the backend restores Q, the component
+    works on a throw-away copy). `coords` is the name -> Coordinate map; it is read from the
+    model when omitted.
+    """
+    if coords is None:
+        try:
+            cs = model.getCoordinateSet()
+            coords = {cs.get(i).getName(): cs.get(i) for i in range(cs.getSize())}
+        except Exception as exc:
+            raise _wrap_pose_error(exc, "cannot read the model's coordinates") from exc
+    for name in pose_rad:
+        if name not in coords:
+            raise unknown_name_error(Reason.COORDINATE_NOT_FOUND, "coordinate", name, coords)
+    for name in pose_rad:
+        if name in dependent:
+            raise GripLabError(
+                Reason.DEPENDENT_COORDINATE,
+                f"{name!r} is a dependent (constrained) coordinate; it cannot be set or "
+                "differentiated independently",
+                field=name,
+            )
+    requested: dict[str, float] = {}
+    for name in coords:
+        if name in dependent:
+            continue
+        if name not in pose_rad:
+            raise GripLabError(Reason.MISSING_FIELD, f"pose is missing coordinate {name!r}", field=name)
+        try:
+            v = float(pose_rad[name])
+        except (TypeError, ValueError):
+            raise GripLabError(Reason.INVALID_INPUT, f"{name} must be a number", field=name) from None
+        if not math.isfinite(v):
+            raise GripLabError(Reason.NON_FINITE, f"{name} is not finite", field=name)
+        requested[name] = v
+    if check_range:
+        for name, v in requested.items():
+            lo, hi = float(coords[name].getRangeMin()), float(coords[name].getRangeMax())
+            if not (lo - RANGE_SLACK_RAD <= v <= hi + RANGE_SLACK_RAD):
+                raise GripLabError(
+                    Reason.INVALID_INPUT,
+                    f"{name}={math.degrees(v):g}° outside [{math.degrees(lo):g}°, {math.degrees(hi):g}°]",
+                    field=name,
+                )
+    expected = dict(requested)  # what the readback must show
+    try:
+        for name, v in requested.items():
+            c = coords[name]
+            if c.getLocked(state):
+                held = float(c.getValue(state))
+                if not abs(v - held) <= LOCKED_TOL_RAD:
+                    raise GripLabError(
+                        Reason.UNSUPPORTED_SCOPE,
+                        f"{name} is locked at {held!r} rad; requested {v!r} rad",
+                        field=name,
+                    )
+                expected[name] = held
+    except GripLabError:
+        raise
+    except Exception as exc:
+        raise _wrap_pose_error(exc) from exc
+    try:
+        for name, v in requested.items():
+            c = coords[name]
+            if not c.getLocked(state):
+                c.setValue(state, v, False)
+        model.assemble(state)
+        actual = {name: float(coords[name].getValue(state)) for name in requested}
+    except Exception as exc:
+        raise _wrap_pose_error(exc) from exc
+    verify_readback(expected, actual)
+    return actual
+
+
 class OpenSimBackend:
     """Kinematics on a loaded OpenSim model. Results are labelled `computed`.
 
@@ -106,64 +202,13 @@ class OpenSimBackend:
 
     # -- pose ----------------------------------------------------------------
     def set_pose(self, values_rad: Mapping[str, float], *, check_range: bool = True) -> dict[str, float]:
-        for name in values_rad:
-            self._coordinate(name)
-        for name in values_rad:
-            self._reject_dependent(name)
-        for name in self._independent:
-            if name not in values_rad:
-                raise GripLabError(
-                    Reason.MISSING_FIELD, f"pose is missing coordinate {name!r}", field=name
-                )
-        requested: dict[str, float] = {}
-        for name in self._independent:
-            try:
-                v = float(values_rad[name])
-            except (TypeError, ValueError):
-                raise GripLabError(
-                    Reason.INVALID_INPUT, f"{name} must be a number", field=name
-                ) from None
-            if not math.isfinite(v):
-                raise GripLabError(Reason.NON_FINITE, f"{name} is not finite", field=name)
-            requested[name] = v
-        if check_range:
-            for name, v in requested.items():
-                lo, hi = self.coordinate_range(name)
-                if not (lo - RANGE_SLACK_RAD <= v <= hi + RANGE_SLACK_RAD):
-                    raise GripLabError(
-                        Reason.INVALID_INPUT,
-                        f"{name}={math.degrees(v):g}° outside [{math.degrees(lo):g}°, {math.degrees(hi):g}°]",
-                        field=name,
-                    )
-        expected = dict(requested)  # what the readback must show
-        state = self._state
-        try:
-            for name, v in requested.items():
-                c = self._coords[name]
-                if c.getLocked(state):
-                    held = float(c.getValue(state))
-                    if not abs(v - held) <= LOCKED_TOL_RAD:
-                        raise GripLabError(
-                            Reason.UNSUPPORTED_SCOPE,
-                            f"{name} is locked at {held!r} rad; requested {v!r} rad",
-                            field=name,
-                        )
-                    expected[name] = held
-        except GripLabError:
-            raise
-        except Exception as exc:
-            raise self._wrap(exc) from exc
-
         saved_q = self._save_q()
         try:
-            for name, v in requested.items():
-                c = self._coords[name]
-                if not c.getLocked(state):
-                    c.setValue(state, v, False)
-            self._model.assemble(state)
-            actual = self.current_pose()
-            verify_readback(expected, actual)
-            self._model.realizePosition(state)
+            actual = apply_pose(
+                self._model, self._state, values_rad, self._dependent,
+                check_range=check_range, coords=self._coords,
+            )
+            self._model.realizePosition(self._state)
         except Exception as exc:
             err = exc if isinstance(exc, GripLabError) else self._wrap(exc)
             self._restore_q_after(err, saved_q)
@@ -172,9 +217,7 @@ class OpenSimBackend:
             raise err from exc
         return actual
 
-    @staticmethod
-    def _wrap(exc: Exception, what: str = "pose could not be assembled") -> GripLabError:
-        return GripLabError(Reason.ASSEMBLY_MISMATCH, f"{what}: {type(exc).__name__}: {exc}")
+    _wrap = staticmethod(_wrap_pose_error)
 
     def _save_q(self):
         """An exact copy of the generalised coordinates (independent and dependent)."""
