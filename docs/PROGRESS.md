@@ -14,7 +14,7 @@ Michael said yes to the three open decisions from S8.
   - The regenerated report changed only in those notes and the git line; no number moved.
   - On the real first case the worst element is usually `DIP_flex`. The fingertip joint carries the smallest holding torque, so its relative allowance is the tightest.
   - The actuator's R-versus-dL/dq check is unchanged; it writes its own message.
-- **The numerical tolerances are approved as final.** This is recorded in the spec, AGENTS.md, the README case-file table and `docs/traceability.md`. G0.3, G7.2 and G11.5 are no longer "partly human".
+- **The numerical tolerances are approved as final.** This is recorded in the spec, AGENTS.md, the user guide's case-file table and `docs/traceability.md`. G0.3, G7.2 and G11.5 are no longer "partly human".
 - Tests: 1314 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1204 passed, 110 skipped. CI: see PR.
 - **Left for a person:**
   - the real attachment mapping (G0.2);

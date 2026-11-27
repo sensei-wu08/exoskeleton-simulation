@@ -20,6 +20,7 @@ Contents:
 - [Verification details](#verification-details): the evidence behind the README's status
 - [CI versus local versions](#ci-versus-local-versions): why CI is not the trusted gate
 - [Warnings you can ignore](#warnings-you-can-ignore): harmless OpenSim and round-off output
+- [Repository layout](#repository-layout): what each folder and module does
 
 ## Design rules
 
@@ -47,9 +48,11 @@ What griplab aims to do:
     griplab run <case.json> --out DIR [--model PATH] [--backend opensim|analytic]
 
 `python -m griplab.cli ...` works the same way. `--backend analytic` uses a small planar test finger
-instead of OpenSim; it is useful for checking a case file without the model (a case copied from
-`cases/` stops with exit 1, `coordinate_not_found`, because the test finger has only MCP2/PIP/DIP;
-only exit 2 means a bad field; see [Your own case](../README.md#your-own-case)).
+instead of OpenSim; it is useful for checking a case file without the model. Exit 2 means a field
+is wrong. A case copied from `cases/` also stops with exit 1, `coordinate_not_found`, naming a
+model coordinate the test finger lacks (it has only MCP2/PIP/DIP), such as `elbow_flexion`: that
+is expected. If the message says `did you mean …`, the coordinate name in your file is misspelt
+(see [Your own case](../README.md#your-own-case)).
 
 The two sweep cases, with the model path from `GRIPLAB_MODEL`:
 
@@ -259,6 +262,7 @@ decide the first output line (the head).
 
 | Rule | What happens |
 |---|---|
+| Reference mismatch (exit 6) | The head is two lines: `REFERENCE MISMATCH: …`, then `COMPLETED WITH REFERENCE MISMATCH: …`. The torques differ from the preserved first-case reference. |
 | Failed candidate mount | It does not change the exit code. The head reads `COMPLETED WITH CANDIDATE ERRORS: …`, and the error is in the CSV and the report. |
 | Post-processing failed (exit 7) | Poses and bundle are still written, but the best-candidate answer is missing. The head reads `COMPLETED WITH POST-PROCESSING ERRORS: …`, never `OK:` (see the note below). |
 | No feasible candidate | Exit 0 (infeasible is a valid answer), but the head reads `COMPLETED, NO FEASIBLE CANDIDATE: 20 pose(s) run, 1 infeasible, 0 unassessed [synthetic_fixture]`, never `OK:`. |
@@ -288,8 +292,9 @@ Regenerate it with:
 
     python scripts/sensitivity_report.py --backend opensim --model PATH --out docs/reports/sensitivity-<date>.md
 
-Main finding: near the leverage sign change (PIP about 70 deg) the peak force depends strongly on the
-pose step (228.8 N at 5 deg, 1442 N at 1.25 deg). A sampled peak there is a lower bound, not the
+Main finding (placeholder `pip-dorsal` mount, synthetic actuator, so the forces are synthetic):
+near the leverage sign change (PIP about 70 deg) the peak force depends strongly on the pose step
+(228.8 N at 5 deg, 1442 N at 1.25 deg). A sampled peak there is a lower bound, not the
 peak.
 
 ## Verification details
@@ -371,3 +376,26 @@ The suite has three layers:
   (about 0.0475 N·m) is a real load on a support.
 - **OpenSim start-up lines.** `[info] Loaded model ...` and `Found simbody-visualizer ...` are
   OpenSim's own start-up messages; they do not affect the results.
+
+## Repository layout
+
+    src/griplab/
+      core/        pure maths, no OpenSim: case parsing, units, demand, actuator geometry,
+                   force solver, feasibility checks, sweeps and summaries, comparison,
+                   analytic test finger
+      osim/        OpenSim layer: model loading, audit, kinematics backend, actuator cross-check
+      pipeline.py  runs a case pose by pose and candidate by candidate
+      results.py   run records
+      reference.py the check against the preserved first-case reference
+      report.py    builds report.json and the CSVs; writes the bundle atomically
+      sensitivity.py  coarse-versus-fine sampling comparison; the sensitivity report
+      cli.py       the griplab command
+    cases/         example case files
+    scripts/       sensitivity_report.py (writes docs/reports/sensitivity-<date>.md)
+    reference/     preserved first-case reference (read-only)
+    tests/         the test suite
+    docs/          this guide, progress, reproducibility notes, deployment scope, reproduction,
+                   physical-review, bench and traceability docs; reports/
+
+[`docs/opensim-actuator-notes.md`](opensim-actuator-notes.md) records how OpenSim's own
+`PointToPointActuator` was inspected (sign and scaling) for the actuator cross-check.

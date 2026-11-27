@@ -146,7 +146,7 @@ a case could set others.
       torque the actuator puts on it.
 - [ ] Coupled runs report the actuator torque on non-target coordinates as `support_torque_Nm`
       and do not judge it. On the placeholder three-mount case it is about 0.0475 N·m on
-      `MCP2_lateral` (README). Is a load of that size on that coordinate plausible?
+      `MCP2_lateral` (user guide, "Warnings you can ignore"). Is a load of that size on that coordinate plausible?
 - [ ] Is zero human contribution the right scenario to review, or should a human share be set?
 - [ ] Are the excluded effects acceptable for this task: hand weight, inertia, muscle force,
       passive force and the cup contact solver (`scope.exclusions`)? The model's masses and
