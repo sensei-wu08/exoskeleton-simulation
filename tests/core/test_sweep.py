@@ -8,7 +8,7 @@ import pytest
 
 from griplab.core.actuator import ActuatorGeometry
 from griplab.core.analytic import PlanarFinger
-from griplab.core.case import NamedPose, Tolerances, load_case, parse_case
+from griplab.core.case import NamedPose, load_case, parse_case
 from griplab.core.solver1d import ForceSolution
 from griplab.core.states import (
     Check, Feasibility, GripLabError, Outcome, Reason, Source,
@@ -23,7 +23,6 @@ from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_ana
 from fixtures.seeds import SYN
 
 REPO = Path(__file__).resolve().parent.parent.parent
-T = Tolerances()
 COORDS3 = ("MCP2_flex", "PIP_flex", "DIP_flex")
 
 BASE = NamedPose(
@@ -305,7 +304,7 @@ def test_aggregates_reconcile_with_records():  # G8.3
     Ls = [0.040, 0.055, 0.050, 0.045]
     results = [result(f"p{i}", f, L, residual=0.001 * (i + 1)) for i, (f, L) in enumerate(zip(fs, Ls))]
     times = {r.pose_id: None for r in results}
-    s = summarise_candidate("c", results, times, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, times, "independent_grid", SYN)
     assert s.stroke_m == pytest.approx(max(Ls) - min(Ls)) and s.max_pull_N == pytest.approx(max(-f for f in fs if f < 0))
     assert s.max_push_N == pytest.approx(1.0) and s.min_length_m == min(Ls) and s.max_length_m == max(Ls)
     assert s.n_poses == 4 and s.n_failed == 0
@@ -320,19 +319,19 @@ def test_aggregates_reconcile_with_records():  # G8.3
 
 def test_no_push_or_no_pull_is_none_not_zero():
     results = [result("a", 1.0, 0.04), result("b", 2.0, 0.05)]
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.max_pull_N is None and s.max_push_N == 2.0
 
 
 def test_worst_residual_is_the_largest_magnitude_signed():
     results = [result("a", 1.0, 0.04, residual=0.002), result("b", 2.0, 0.05, residual=-0.003)]
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.worst_residual_Nm == pytest.approx(-0.003) and s.worst_residual_pose == "b"
 
 
 def test_failed_pose_is_counted_and_excluded_from_the_aggregates_with_a_warning():
     results = [result("a", 1.0, 0.04), failed("b"), result("c", -1.0, 0.05)]
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.n_poses == 3 and s.n_failed == 1
     assert s.stroke_m == pytest.approx(0.01)
     warned = [(r, m) for r, m in s.warnings if r is Reason.MISSING_FIELD]
@@ -341,7 +340,7 @@ def test_failed_pose_is_counted_and_excluded_from_the_aggregates_with_a_warning(
 
 def test_summary_unassessed_if_any_pose_failed():
     results = [result("a", 1.0, 0.04), failed("b"), result("c", -1.0, 0.05)]
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.feasibility is Feasibility.UNASSESSED
     stroke = next(c for c in s.checks if c.name == "stroke")
     assert stroke.outcome is Outcome.UNASSESSED and stroke.reason is Reason.MISSING_FIELD
@@ -351,7 +350,7 @@ def test_summary_unassessed_if_any_pose_failed():
 
 def test_summary_infeasible_beats_unassessed():
     results = [result("a", 25.0, 0.04), failed("b")]
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.feasibility is Feasibility.INFEASIBLE
     force = next(c for c in s.checks if c.name == "force_limit")
     assert force.outcome is Outcome.FAIL and force.value == 25.0 and force.threshold == 20.0
@@ -360,20 +359,20 @@ def test_summary_infeasible_beats_unassessed():
 
 def test_summary_infeasible_from_a_per_pose_infeasible_even_when_checks_pass():
     r = result("a", 1.0, 0.04, feas=Feasibility.INFEASIBLE)
-    s = summarise_candidate("c", [r, result("b", 1.0, 0.05)], {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", [r, result("b", 1.0, 0.05)], {}, "independent_grid", SYN)
     assert s.feasibility is Feasibility.INFEASIBLE
 
 
 def test_summary_infeasible_from_stroke_fail():
     results = [result("a", 1.0, 0.020), result("b", 1.0, 0.0705)]  # stroke 0.0505 > 0.05
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     stroke = next(c for c in s.checks if c.name == "stroke")
     assert stroke.outcome is Outcome.FAIL and s.feasibility is Feasibility.INFEASIBLE
 
 
 def test_summary_unassessed_when_the_hardware_is_unknown():
     results = [result("a", 1.0, 0.04), result("b", 1.0, 0.05)]
-    s = summarise_candidate("c", results, {}, "independent_grid", None, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", None)
     stroke = next(c for c in s.checks if c.name == "stroke")
     assert stroke.outcome is Outcome.UNASSESSED and stroke.reason is Reason.MISSING_FIELD
     assert s.feasibility is Feasibility.UNASSESSED
@@ -383,24 +382,24 @@ def test_unsolved_pose_without_error_is_also_a_warning_and_unassessed():
     unknown = CandidateResult("c", "b", geometry(0.05), solution(None, None, None, Feasibility.UNASSESSED,
                               Reason.LOAD_UNKNOWN), [force_check(None)], Feasibility.UNASSESSED,
                               source=Source.SYNTHETIC_FIXTURE)
-    s = summarise_candidate("c", [result("a", 1.0, 0.04), unknown], {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", [result("a", 1.0, 0.04), unknown], {}, "independent_grid", SYN)
     assert s.n_failed == 0 and s.feasibility is Feasibility.UNASSESSED
     assert any(r is Reason.LOAD_UNKNOWN and "b" in m for r, m in s.warnings)
 
 
 def test_untimed_has_no_speed():  # G8.8
     results = [result("a", 1.0, 0.04), result("b", 1.0, 0.05)]
-    s = summarise_candidate("c", results, {"a": None, "b": None}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {"a": None, "b": None}, "independent_grid", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
-    s = summarise_candidate("c", results, {"a": None, "b": None}, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, {"a": None, "b": None}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
     # timed poses in a grid are still not a path: no speed
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "independent_grid", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
 
 
 def test_single_pose_speed_not_applicable():
-    s = summarise_candidate("c", [result("a", 1.0, 0.04)], {"a": 0.0}, "coordinated", SYN, T)
+    s = summarise_candidate("c", [result("a", 1.0, 0.04)], {"a": 0.0}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.SINGLE_POSE
     stroke = next(c for c in s.checks if c.name == "stroke")
     assert stroke.outcome is Outcome.NOT_APPLICABLE
@@ -410,26 +409,26 @@ def test_single_pose_speed_not_applicable():
 def test_coordinated_speed_is_max_abs_dl_over_dt():
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050), result("c", 1.0, 0.049)]
     times = {"a": 0.0, "b": 1.0, "c": 3.0}  # rates 0.010 and 0.0005
-    s = summarise_candidate("c", results, times, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, times, "coordinated", SYN)
     assert s.max_length_rate_m_per_s == pytest.approx(0.010) and s.speed_reason is None
 
 
 def test_speed_skips_non_positive_time_steps_and_never_divides_by_zero():
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050), result("c", 1.0, 0.052)]
-    s = summarise_candidate("c", results, {"a": 1.0, "b": 1.0, "c": 3.0}, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, {"a": 1.0, "b": 1.0, "c": 3.0}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s == pytest.approx(0.001)  # only the (b, c) pair has dt > 0
-    s = summarise_candidate("c", results, {"a": 1.0, "b": 1.0, "c": 1.0}, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, {"a": 1.0, "b": 1.0, "c": 1.0}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
-    s = summarise_candidate("c", results, {"a": 2.0, "b": 1.0, "c": 0.5}, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, {"a": 2.0, "b": 1.0, "c": 0.5}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
 
 
 def test_speed_ignores_poses_not_in_pose_times_and_unknown_when_a_timed_pose_failed():
     results = [result("x", 1.0, 0.100), result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s == pytest.approx(0.010)  # explicit untimed "x" is not on the path
     results = [result("a", 1.0, 0.040), failed("b"), result("c", 1.0, 0.050)]
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0, "c": 2.0}, "coordinated", SYN, T)
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0, "c": 2.0}, "coordinated", SYN)
     assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.MISSING_FIELD
 
 
@@ -442,7 +441,7 @@ def test_speed_over_the_rating_makes_the_summary_infeasible():  # CP4 I1
     from dataclasses import replace
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     hw = replace(SYN, speed_m_per_s=0.001)  # 1 mm/s against a 0.010 m/s path
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", hw, T)
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", hw)
     c = _speed_check(s)
     assert c.outcome is Outcome.FAIL and c.reason is Reason.SPEED_EXCEEDED
     assert c.value == pytest.approx(0.010) and c.threshold == 0.001
@@ -451,7 +450,7 @@ def test_speed_over_the_rating_makes_the_summary_infeasible():  # CP4 I1
 
 def test_timed_path_with_no_speed_rating_is_unassessed():  # CP4 I1
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", SYN, T)  # SYN: speed None
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", SYN)  # SYN: speed None
     c = _speed_check(s)
     assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.LIMIT_UNKNOWN
     assert s.feasibility is Feasibility.UNASSESSED and s.reasons == ()
@@ -459,7 +458,7 @@ def test_timed_path_with_no_speed_rating_is_unassessed():  # CP4 I1
 
 def test_speed_without_hardware_is_missing_field():
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", None, T)  # no hardware
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", None)  # no hardware
     c = _speed_check(s)
     assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.MISSING_FIELD
     assert c.message == "the case has no hardware profile"
@@ -471,7 +470,7 @@ def test_timed_path_under_the_speed_rating_passes():  # CP4 I1
     from dataclasses import replace
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     hw = replace(SYN, speed_m_per_s=0.5)
-    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", hw, T)
+    s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", hw)
     c = _speed_check(s)
     assert c.outcome is Outcome.PASS and c.threshold == 0.5 and s.feasibility is Feasibility.FEASIBLE
 
@@ -480,15 +479,15 @@ def test_untimed_speed_check_is_not_applicable_and_changes_no_result():  # CP4 I
     from dataclasses import replace
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     for hw in (SYN, replace(SYN, speed_m_per_s=0.001)):  # a rating is never read without a rate
-        s = summarise_candidate("c", results, {"a": None, "b": None}, "coordinated", hw, T)
+        s = summarise_candidate("c", results, {"a": None, "b": None}, "coordinated", hw)
         c = _speed_check(s)
         assert c.outcome is Outcome.NOT_APPLICABLE and c.reason is Reason.NOT_TIMED
         assert s.feasibility is Feasibility.FEASIBLE
-    one = summarise_candidate("c", [results[0]], {"a": 0.0}, "coordinated", SYN, T)
+    one = summarise_candidate("c", [results[0]], {"a": 0.0}, "coordinated", SYN)
     assert _speed_check(one).reason is Reason.SINGLE_POSE
     failed_mid = summarise_candidate(
         "c", [result("a", 1.0, 0.04), failed("b"), result("c", 1.0, 0.05)],
-        {"a": 0.0, "b": 1.0, "c": 2.0}, "coordinated", SYN, T)
+        {"a": 0.0, "b": 1.0, "c": 2.0}, "coordinated", SYN)
     assert _speed_check(failed_mid).outcome is Outcome.NOT_APPLICABLE
     assert _speed_check(failed_mid).reason is Reason.MISSING_FIELD
 
@@ -502,7 +501,7 @@ def test_direction_changes_follow_run_order_and_skip_none_and_unsolved():
         result("e", -2.0, 0.04),                          # same as c
         result("f", 3.0, 0.04),                           # change
     ]
-    s = summarise_candidate("c", results, {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.direction_changes == ("c", "f")
     (warn,) = [(r, m) for r, m in s.warnings if r is Reason.FORCE_DIRECTION_CHANGE]
     assert warn[1].startswith("c, f:")  # CP4 M1: the message says what the change is relative to
@@ -513,20 +512,20 @@ def test_direction_changes_follow_run_order_and_skip_none_and_unsolved():
 
 def test_direction_not_allowed_pose_still_counts_as_solved_for_changes():
     r2 = result("b", -1.0, 0.04, feas=Feasibility.INFEASIBLE, direction="pull")
-    s = summarise_candidate("c", [result("a", 1.0, 0.04), r2], {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", [result("a", 1.0, 0.04), r2], {}, "independent_grid", SYN)
     assert s.direction_changes == ("b",) and s.feasibility is Feasibility.INFEASIBLE
 
 
 def test_summary_source_is_the_weakest_per_pose_source():
     results = [result("a", 1.0, 0.04, source=Source.COMPUTED), result("b", 1.0, 0.05, source=Source.COMPUTED)]
-    assert summarise_candidate("c", results, {}, "independent_grid", None, T).source is Source.COMPUTED
+    assert summarise_candidate("c", results, {}, "independent_grid", None).source is Source.COMPUTED
     results.append(result("c", 1.0, 0.05, source=Source.SYNTHETIC_FIXTURE))
-    assert summarise_candidate("c", results, {}, "independent_grid", None, T).source is Source.SYNTHETIC_FIXTURE
-    assert summarise_candidate("c", [], {}, "independent_grid", None, T).source is None
+    assert summarise_candidate("c", results, {}, "independent_grid", None).source is Source.SYNTHETIC_FIXTURE
+    assert summarise_candidate("c", [], {}, "independent_grid", None).source is None
 
 
 def test_empty_results_are_unassessed_and_never_zero():
-    s = summarise_candidate("c", [], {}, "independent_grid", SYN, T)
+    s = summarise_candidate("c", [], {}, "independent_grid", SYN)
     assert s.n_poses == 0 and s.feasibility is Feasibility.UNASSESSED
     assert s.stroke_m is None and s.min_length_m is None and s.max_push_N is None
 
@@ -543,7 +542,7 @@ def test_direction_flip_reported():
     assert R["grid-0007"] > 0 > R["grid-0008"]  # the crossing is inside, not on a grid point
     results = [p.candidates[0] for p in run.poses]
     times = {p.id: p.time_s for p in case.poses}
-    s = summarise_candidate("flip", results, times, "independent_grid", None, case.tolerances)
+    s = summarise_candidate("flip", results, times, "independent_grid", None)
     assert s.direction_changes and any(r is Reason.FORCE_DIRECTION_CHANGE for r, _ in s.warnings)
     assert "no continuous-motion guarantee" in s.sampling_note
     assert not any(c.outcome is Outcome.FAIL for c in s.checks) and s.feasibility is not Feasibility.INFEASIBLE

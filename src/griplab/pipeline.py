@@ -474,6 +474,9 @@ def _coupled_candidate(
 ) -> CandidateResult:
     """One candidate of a coupled set at one pose: its geometry only.
 
+    ``demand`` is unused; it is kept so the function matches ``_evaluate_candidate``'s callback
+    signature.
+
     The solution and the verdict belong to the set (``PoseResult.coupled``), so the candidate
     has no solution, no checks and the feasibility NOT_APPLICABLE with the reason text
     ``COUPLED_CANDIDATE_NOTE`` (Ruling 1). A candidate's own error is kept, as in the
@@ -626,16 +629,13 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
     (synthetic hardware gives synthetic_fixture even for a computed mount). Its reason is the
     reasons behind the feasibility.
     """
-    declared = {c.id: c for c in run.case.candidates}
     hw = run.case.hardware
     rows: list[dict] = []
     for cr in pose.candidates:
         if cr.geometry is not None:
             mount = cr.geometry.source
-        elif cr.source is not None:  # a failed candidate: already the weaker of declared and backend
+        else:  # a failed candidate: already the weaker of declared and backend
             mount = cr.source
-        else:
-            mount = declared[cr.candidate_id].source
 
         def row(output, value, unit, status, reason, source=mount, cr=cr):
             return _row(run.case.case_id, input_hash, cr.candidate_id, pose.pose_id, output,

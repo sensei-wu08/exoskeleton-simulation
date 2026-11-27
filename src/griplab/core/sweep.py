@@ -45,7 +45,7 @@ from dataclasses import dataclass
 import numpy as np
 
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
-from griplab.core.case import Case, Hardware, NamedPose, Tolerances
+from griplab.core.case import Case, Hardware, NamedPose
 from griplab.core.parsing import check_unit, convert, fail, num, obj
 from griplab.core.feasibility import check_speed, check_stroke, without_hardware
 from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
@@ -444,15 +444,12 @@ def summarise_candidate(
     pose_times: Mapping[str, float | None],
     mode: str,
     hw: Hardware | None,
-    tol: Tolerances,
 ) -> CandidateSummary:
     """Reduce one candidate's per-pose ``results`` (in run order) to a ``CandidateSummary``.
 
     ``pose_times`` maps pose id to ``time_s`` for the poses that count towards speed. Speed is
     computed only when ``mode == "coordinated"`` and every pose named in ``pose_times`` has a
     time; one pose gives ``None``/SINGLE_POSE, anything else untimed ``None``/NOT_TIMED.
-    ``tol`` is unused today (every threshold is already in the per-pose checks) and kept so the
-    signature does not change when a summary-level tolerance arrives.
     """
     results = list(results)
     forces = [(r, f) for r in results if (f := _force(r)) is not None]
@@ -565,7 +562,7 @@ def summarise_run(run: RunResult) -> list[CandidateSummary]:
         p.id: p.time_s for p in case.poses if mode != "coordinated" or p.id not in explicit
     }
     return [
-        summarise_candidate(c.id, candidate_results(run, c), times, mode, case.hardware, case.tolerances)
+        summarise_candidate(c.id, candidate_results(run, c), times, mode, case.hardware)
         for c in case.candidates
     ]
 

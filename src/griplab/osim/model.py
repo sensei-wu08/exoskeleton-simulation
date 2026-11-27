@@ -8,11 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from griplab.core.hashing import normalise_sha256
 from griplab.core.states import GripLabError, Reason
 from griplab.osim.environment import (
     EXPECTED_OPENSIM_VERSION,
     hash_status,
-    normalise_sha256,
     sha256_of_file,
     version_matches,
 )
@@ -50,7 +50,6 @@ def load_model(
     path: Path,
     expected_sha256: str | None,
     allow_hash_mismatch: bool = False,
-    geometry_dirs: Sequence[Path] = (),
 ) -> LoadedModel:
     """Hash-check, version-check and load a model, turning every failure into a GripLabError."""
     path = Path(path)
@@ -106,8 +105,6 @@ def load_model(
         pass  # older/other builds without the API: loading still works
 
     try:
-        for d in geometry_dirs:
-            osim.ModelVisualizer.addDirToGeometrySearchPaths(str(Path(d).resolve()))
         model = osim.Model(str(path.resolve()))
         state = model.initSystem()
     except Exception as exc:
@@ -116,7 +113,7 @@ def load_model(
         ) from exc
 
     try:
-        warnings.extend(f"missing_geometry:{n}" for n in missing_geometry(path, geometry_dirs))
+        warnings.extend(f"missing_geometry:{n}" for n in missing_geometry(path, ()))
     except (ET.ParseError, OSError) as exc:
         warnings.append(f"geometry_unchecked:{type(exc).__name__}")
 

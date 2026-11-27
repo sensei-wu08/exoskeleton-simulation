@@ -567,7 +567,7 @@ def test_malformed_sha256_rejected(key, bad):
 
 @pytest.mark.parametrize("key", ["sha256", "reference_sha256"])
 def test_sha256_whitespace_policy_matches_environment_normaliser(key):
-    from griplab.osim.environment import normalise_sha256
+    from griplab.core.hashing import normalise_sha256
 
     padded = " \t" + _SHA.upper() + "\n "
     d = edited(first(), lambda d: d["model"].update({key: padded}))

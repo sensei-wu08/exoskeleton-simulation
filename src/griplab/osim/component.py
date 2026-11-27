@@ -214,13 +214,6 @@ def _u_index_map(osim, state, coords, coordinates: Sequence[str]) -> dict[str, i
     return out
 
 
-def _speed_index_map(model, state, coordinates: Sequence[str]) -> dict[str, int]:
-    """Coordinate -> generalized-speed index for `coordinates` (validated). Leaves U at zero."""
-    coords, dependent = _coordinates(model, state)
-    _check_output_coordinates(coords, dependent, coordinates)
-    return _u_index_map(_opensim(), state, coords, coordinates)
-
-
 def _check_output_coordinates(coords, dependent, coordinates: Sequence[str]) -> None:
     for name in coordinates:
         if name not in coords:

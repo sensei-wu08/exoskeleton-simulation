@@ -22,7 +22,7 @@ import numpy as np
 
 from griplab.core.feasibility import unmodelled_checks
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import pose_set_record, series_rows  # noqa: F401 (series_rows re-exported)
+from griplab.core.sweep import pose_set_record
 from griplab.reference import ReferenceRecord
 from griplab.results import RunResult
 

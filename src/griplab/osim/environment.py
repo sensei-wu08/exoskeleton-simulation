@@ -10,7 +10,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from griplab.core.hashing import normalise_sha256  # noqa: F401  (re-exported for existing imports)
+from griplab.core.hashing import normalise_sha256
 
 EXPECTED_OPENSIM_VERSION = "4.6"
 

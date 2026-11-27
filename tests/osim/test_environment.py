@@ -6,13 +6,13 @@ import sys
 
 import pytest
 
+from griplab.core.hashing import normalise_sha256
 from griplab.osim import environment as env
 from griplab.osim.environment import (
     EXPECTED_OPENSIM_VERSION,
     environment_identity,
     hash_status,
     is_zero_inertia,
-    normalise_sha256,
     sha256_of_file,
     version_matches,
 )
