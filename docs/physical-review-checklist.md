@@ -174,10 +174,11 @@ evaluated. A `feasible` verdict means "the modelled checks pass" and nothing mor
 | 5 | `skin_pressure` | Is the contact pressure under each bracket and strap acceptable for the wearer, at the force and area involved? | | | |
 | 6 | `comfort` | Is the device acceptable to wear and use at this pose, force and duration? | | | |
 
-Also note the separate list in `report.json` under `unmodelled_checks`: it holds the case's
-`scope.exclusions` (hand weight, inertia, muscle force, passive force, cup contact solver), each
-`unassessed` with reason `not_modelled`. Those are modelling exclusions for the demand; they are
-covered by item 4 above. On a motion sweep the `motion_wide` check is also `unassessed` for coupled
+`report.json` lists the same six checks under `unmodelled_checks` in every report, including one
+with no candidates, each `unassessed` with reason `not_modelled`. The case's `scope.exclusions`
+(hand weight, inertia, muscle force, passive force, cup contact solver) are listed separately under
+`scope_exclusions`, also `unassessed` with reason `not_modelled`. Those are modelling exclusions for
+the demand; they are covered by item 4 above. On a motion sweep the `motion_wide` check is also `unassessed` for coupled
 runs, because stroke and speed across poses are not checked there.
 
 ## Findings and open limitations

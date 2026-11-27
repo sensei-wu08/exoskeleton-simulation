@@ -637,6 +637,7 @@ def _inject_reference_check(monkeypatch, check):
         for pose in run.poses:
             if pose.error is None:
                 pose.reference_check = check
+        run.reference_uncompared = None  # a real run with a check never has this set
         return run
 
     monkeypatch.setattr(cli, "run_pipeline", patched)
@@ -832,6 +833,26 @@ def test_declared_reference_on_the_analytic_backend_says_why_it_was_not_compared
     reason = "reference declared but not compared: backend source is synthetic_fixture, not computed"
     assert reason in report_of(out)["logs"]
     assert f"note: {reason}" in capsys.readouterr().out.splitlines()
+
+
+def test_declared_reference_not_compared_is_on_the_head_line(tmp_path, capsys):
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 0
+    head = capsys.readouterr().out.splitlines()[0]
+    assert head.startswith("OK:") and "reference declared but not compared" in head
+
+
+def test_no_reference_note_on_the_head_line_when_none_is_declared(tmp_path, capsys):
+    case = write_case(tmp_path)
+    assert run_analytic(case, tmp_path / "out") == 0
+    assert "reference declared" not in capsys.readouterr().out.splitlines()[0]
+
+
+def test_synthetic_mount_case_has_its_own_id():
+    ids = {p: json.loads(p.read_text(encoding="utf-8"))["case_id"]
+           for p in (REPO / "cases" / "first_case_load_only.json", PIP_SYNTHETIC)}
+    assert len(set(ids.values())) == 2
+    assert ids[PIP_SYNTHETIC] == "wrist-pip-synthetic-001"
 
 
 @pytest.fixture

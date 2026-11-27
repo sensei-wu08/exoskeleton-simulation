@@ -175,7 +175,7 @@ def run_pipeline(
         preflight(case, backend)
         for pose in case.poses:
             run.poses.append(_run_pose(case, backend, pose, reference))
-        _log_uncompared_reference(case, backend, run, reference)
+        run.reference_uncompared = _log_uncompared_reference(case, backend, run, reference)
         _log_candidate_errors(run)
         if run.poses and run.n_failed_poses == len(run.poses):
             run.execution = Execution.FAILED
@@ -257,10 +257,15 @@ def _log_poses_not_run(case: Case, run: RunResult) -> None:
 
 def _log_uncompared_reference(
     case: Case, backend: KinematicsBackend, run: RunResult, reference: ReferenceRecord | None
-) -> None:
-    """Say why a declared reference produced no check on any pose."""
+) -> str | None:
+    """Say why a declared reference produced no check on any pose, and return that reason.
+
+    Returns None when no reference is declared or some pose has a check. The return value is the
+    single source of truth for "declared but not compared": the CLI head line reads it from
+    ``RunResult.reference_uncompared`` instead of re-deriving the condition.
+    """
     if case.model.reference_sha256 is None or any(p.reference_check is not None for p in run.poses):
-        return
+        return None
     if backend.source is not Source.COMPUTED:
         why = f"backend source is {backend.source.value}, not computed"
     elif reference is not None and any(
@@ -270,6 +275,7 @@ def _log_uncompared_reference(
     else:
         why = "no pose matches the reference case exactly"
     run.logs.append(f"reference declared but not compared: {why}")
+    return why
 
 
 def _run_pose(case, backend, pose, reference: ReferenceRecord | None) -> PoseResult:

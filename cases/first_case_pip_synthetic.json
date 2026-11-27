@@ -1,6 +1,6 @@
 {
   "schema": "griplab-case/0.1",
-  "case_id": "wrist-pip-static-001",
+  "case_id": "wrist-pip-synthetic-001",
   "model": {"path": null, "sha256": "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa",
             "allow_hash_mismatch": false,
             "reference_sha256": "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"},

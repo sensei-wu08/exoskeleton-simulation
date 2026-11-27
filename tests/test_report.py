@@ -43,7 +43,7 @@ REQUIRED_KEYS = {
     "schema", "run_id", "started_utc", "finished_utc", "execution", "source", "hardware_source",
     "input_snapshot", "input_sha256", "load", "units", "coordinate_order", "model",
     "code_environment", "poses", "summaries", "comparison", "reference_comparison",
-    "physical_validation", "unmodelled_checks", "logs", "partial", "n_failed_poses",
+    "physical_validation", "unmodelled_checks", "scope_exclusions", "logs", "partial", "n_failed_poses",
     "post_processing",
 }
 
@@ -249,6 +249,7 @@ def test_load_states_frame_explicitly(rep):
         "point_local_m": [0.01, 0.0, 0.0],
         "force_frame": "ground",
         "force_input_N": [0.0, -1.0, 0.0],
+        "source": load_case(FIXTURE).load.source,
     }
 
 
@@ -274,11 +275,27 @@ def test_units_fixed(rep):
     }
 
 
-def test_unmodelled_checks_one_per_exclusion(rep):
-    excl = load_case(FIXTURE).scope.exclusions
-    assert [c["name"] for c in rep["unmodelled_checks"]] == list(excl)
+def test_load_only_report_lists_unmodelled_checks():
+    """The report's unmodelled list is the physical-review checks, even with no candidates."""
+    from griplab.core.feasibility import unmodelled_checks
+
+    from dataclasses import replace
+
+    case = replace(load_case(FIXTURE), candidates=())
+    run = make_run()
+    run.case = case
+    rep = report_for(run)
+    assert {c["name"] for c in rep["unmodelled_checks"]} == {c.name for c in unmodelled_checks()}
     assert all(c == {"name": c["name"], "outcome": "unassessed", "reason": "not_modelled"}
                for c in rep["unmodelled_checks"])
+    assert [c["name"] for c in rep["scope_exclusions"]] == list(case.scope.exclusions)
+    assert all(c == {"name": c["name"], "outcome": "unassessed", "reason": "not_modelled"}
+               for c in rep["scope_exclusions"])
+
+
+def test_report_load_block_carries_its_source(rep):
+    case = load_case(FIXTURE)
+    assert case.load.source and rep["load"]["source"] == case.load.source
 
 
 def test_reference_comparison_none_without_reference_check(rep):

@@ -226,6 +226,12 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
   single-pose run uses each candidate's own result, a multi-pose run its summary, and a coupled run
   lists every actuator only when the set is feasible at every pose. It is `null`, with
   `feasible_candidates_reason`, only when the summaries were not made;
+- `unmodelled_checks`: the six physical-review checks (`collision`, `clearance`, `buckling`,
+  `bracket_strap_loads`, `skin_pressure`, `comfort`), each `unassessed` with reason `not_modelled`.
+  They are listed in every report, also one with no candidates, and in each candidate's checks;
+- `scope_exclusions`: the case's `scope.exclusions` (effects the demand leaves out, such as hand
+  weight), each `unassessed` with reason `not_modelled`;
+- `load`: the load as given, including its `source` note;
 - the logs.
 
 **`per_pose.csv`**: one row per output: holding torques, required force, residual, actuator length,
@@ -273,6 +279,7 @@ decide the first output line (the head).
 | Unknown outputs | A non-zero count follows the other counts (`, 6 output(s) unknown`). |
 | No candidates | A load-only run keeps `OK:`. |
 | Meaning of `OK:` | At least one candidate is feasible, or there were none. The head and `feasible_candidates` come from the same function, so they cannot disagree. `report.json` lists the feasible ones under `feasible_candidates`. |
+| Reference declared but not compared | The case sets `model.reference_sha256`, but no pose produced a reference check (analytic backend, no pose that matches the reference case, or the matching pose failed). ` (reference declared but not compared)` is added to the end of the head, and a `note:` line gives the reason. The exit code does not change. |
 | Order of heads | `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate errors, post-processing errors, no feasible candidate, `OK`. |
 | Post-processing under a higher head | When a higher head takes the first line, a post-processing failure still prints on its own `POST-PROCESSING ERRORS: …` line right after it. The comparison line already shows that no candidate was ranked. |
 

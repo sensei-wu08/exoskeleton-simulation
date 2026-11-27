@@ -471,6 +471,9 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         if mismatched and head.startswith(completed_head):
             head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len(completed_head):]
             break
+    if run.reference_uncompared is not None:
+        # A declared reference that no pose was checked against must not read as a clean pass.
+        head += " (reference declared but not compared)"
     lines = [head]
     if post_failed and not head.startswith(_HEAD_POST_PROCESSING_ERRORS):
         # A higher-precedence head took the first line: the failure still gets its own line.

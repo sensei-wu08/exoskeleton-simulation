@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from griplab.core.feasibility import unmodelled_checks
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import pose_set_record, series_rows  # noqa: F401 (series_rows re-exported)
 from griplab.reference import ReferenceRecord
@@ -227,6 +228,7 @@ def build_report(
             "point_local_m": load.point_local_m,
             "force_frame": load.force_frame,
             "force_input_N": load.force_N,
+            "source": load.source,
         },
         "units": dict(UNITS),
         "coordinate_order": list(case.scope.demand_coordinates),
@@ -248,7 +250,12 @@ def build_report(
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},
         "physical_validation": "unassessed",
+        # The physical-review checks (collision, clearance, ...), listed in every report, also
+        # one with no candidates. ``scope_exclusions`` is the case's modelling exclusions.
         "unmodelled_checks": [
+            {"name": c.name, "outcome": c.outcome, "reason": c.reason} for c in unmodelled_checks()
+        ],
+        "scope_exclusions": [
             {"name": item, "outcome": Outcome.UNASSESSED, "reason": Reason.NOT_MODELLED}
             for item in case.scope.exclusions
         ],
