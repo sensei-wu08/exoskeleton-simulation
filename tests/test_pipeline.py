@@ -1,5 +1,6 @@
 """Load-only pipeline (G10.1, G10.2): preflight, per-pose isolation, execution states, rows."""
 import copy
+import dataclasses
 import json
 import subprocess
 import sys
@@ -646,6 +647,20 @@ def test_candidate_error_row_is_failed_with_reason():
     assert r["output"] == "candidate" and r["value"] is None
     assert r["status"] == "failed" and r["reason"] == "coincident_endpoints"
     assert r["source"] == "synthetic_fixture"
+
+
+def test_candidate_rows_refuse_a_candidate_with_neither_geometry_nor_source():
+    # Every producer sets ``source``; a hand-built result without geometry or source must raise
+    # a clear error, not write a row with a None mount.
+    from griplab.results import CandidateResult
+
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    pose = run.poses[0]
+    bad = CandidateResult("planar-1", pose.pose_id, error=Reason.COINCIDENT_ENDPOINTS)
+    assert bad.geometry is None and bad.source is None
+    run.poses = [dataclasses.replace(pose, candidates=[bad])]
+    with pytest.raises(AssertionError, match=r"planar-1.*no geometry and no source"):
+        rows_for(run)
 
 
 def test_report_candidates_have_geometry_solution_checks_and_sources():

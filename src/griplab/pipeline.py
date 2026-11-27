@@ -636,6 +636,11 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
             mount = cr.geometry.source
         else:  # no geometry (the candidate failed): cr.source is already the weaker of declared and backend
             mount = cr.source
+            if mount is None:  # every producer sets it; a row must never carry an unlabelled mount
+                raise AssertionError(
+                    f"candidate {cr.candidate_id!r} at pose {pose.pose_id!r} has no geometry and no "
+                    "source: cannot label its per_pose.csv rows"
+                )
 
         def row(output, value, unit, status, reason, source=mount, cr=cr):
             return _row(run.case.case_id, input_hash, cr.candidate_id, pose.pose_id, output,
