@@ -244,7 +244,6 @@ Project rules for contributors and AI agents are in [`AGENTS.md`](AGENTS.md).
 
 ## Credits
 
-<!-- Michael: confirm credits -->
 Rebuilt by Michael as a one-person repository, building on his own earlier work: the environment
 setup and model smoke test (task-sheet items G1.1/G1.2) and the preserved first-case reference
 (`reference/first-case/`). The OpenSim `Wrist_Model` file is not part of this repository.
