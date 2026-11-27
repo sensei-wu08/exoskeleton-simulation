@@ -15,6 +15,7 @@ from griplab.osim.component import (
     ACTUATOR_NAME,
     P2P_PUSH_SIGN,
     _control_index,
+    _prepare,
     actuator_record_force,
     build_actuated_model,
     component_generalized_forces,
@@ -198,11 +199,13 @@ def test_model_without_actuator_is_rejected(lm, pose):
 DEPENDENT = "rotaxis_auxprfem_r3"  # a constrained coordinate on this model (see test_backend.py)
 
 
-def test_audit_indices(actuated):
-    # The audit's numbers: control 25 of 26, u-indices 11/12/13.
+def test_audit_indices(actuated, pose):
+    # The audit's numbers: control 25 of 26, u-indices 11/12/13 (the map _prepare builds).
     m, s = actuated
     assert m.getNumControls() == 26
     assert _control_index(m) == 25
+    _, umap, _ = _prepare(m, s, pose, 0.0, COORDS3)
+    assert umap == {"MCP2_flex": 11, "PIP_flex": 12, "DIP_flex": 13}
 
 
 def test_dependent_coordinate_rejected(actuated, pose):

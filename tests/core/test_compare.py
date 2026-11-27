@@ -112,8 +112,9 @@ def test_ineligible_reasons_are_the_recorded_reasons_without_duplicates():
     assert c.ineligible["two"] == (Reason.FORCE_LIMIT_EXCEEDED, Reason.ZERO_LEVERAGE)  # in order
 
 
-def test_recorded_reasons_win_over_checks_and_warnings():
-    # an errored pose's error is a warning here, but it is not why the candidate is infeasible
+def test_ineligible_reasons_come_only_from_the_summarys_own_reasons():
+    # failing checks and warnings on the summary are not consulted: an errored pose's error is a
+    # warning here, but it is not why the candidate is infeasible
     fail = Check("force_limit", Outcome.FAIL, 25.0, 20.0, "N", Reason.FORCE_LIMIT_EXCEEDED)
     s = infeasible("c", reasons=(Reason.DIRECTION_NOT_ALLOWED,), checks=(fail,),
                    warnings=((Reason.MISSING_FIELD, "grid-0002: no solved force"),))
