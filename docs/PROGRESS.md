@@ -1,5 +1,17 @@
 # griplab progress
 
+## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)
+Logged at Michael's request. Not a known bug, and not fixed.
+- **Where.** `src/griplab/core/sweep.py`, four fallbacks that only an internal inconsistency in griplab's own run records can reach:
+  - the tail of `_unsolved_reason`;
+  - `candidate_results` "no result";
+  - a coupled series row with no solution;
+  - a coupled series row whose explicit pose lacks a varied coordinate.
+- **What happens.** The run still completes and writes its bundle. The affected cell is null with reason `missing_field`; the unsolved coupled set with no diagnostics uses `not_modelled`.
+- **Why it could mislead.** `missing_field` reads like a field missing from the user's case file. At these sites the cause would be a griplab bug, not the input. One exception: the coupled explicit-pose site can also be reached by a valid case, and there `missing_field` is accurate.
+- **Why it was left.** No test and no real run reaches the three internal-only sites (1332 tests, `--require-opensim`). They were briefly `AssertionError`, but `series_rows` runs outside the post-processing guard, so an assertion there would exit 1 and write no bundle. Labelled nulls were kept instead (codebase-review Task 2).
+- **If it is ever seen.** Add a dedicated reason such as `internal_inconsistency` to `Reason`, use it at these sites, and document it as "report this as a griplab bug; the input is fine".
+
 ## 2026-11-26 - Michael's three decisions applied (branch `feat/decisions-exit7-stepcoord-tolerances`, one PR)
 Michael said yes to the three open decisions from S8.
 - **Exit code 7.** A completed run whose per-candidate summaries or candidate comparison were not made now exits 7, not 0.
