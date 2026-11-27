@@ -235,6 +235,7 @@ def test_report_records_run_id_and_utc_timestamps(tmp_path, monkeypatch):
     assert rep["started_utc"] <= rep["finished_utc"]
     assert rep["model"] == {"backend": "analytic", "sha256": None}
     assert rep["reference_comparison"] is None
+    assert rep["reference_uncompared"] is None  # no reference declared
 
 
 def test_summary_is_answer_first_with_values_units_status_and_path(tmp_path, capsys):
@@ -857,7 +858,9 @@ def test_declared_reference_not_compared_on_the_real_model_is_on_the_head_line(
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "OK: 1 pose(s) computed (reference declared but not compared)"
     assert "note: reference declared but not compared: no pose matches the reference case exactly" in out
-    assert report_of(tmp_path / "o")["reference_comparison"] is None
+    rep = report_of(tmp_path / "o")
+    assert rep["reference_comparison"] is None
+    assert rep["reference_uncompared"] == "no pose matches the reference case exactly"
 
 
 def test_no_reference_note_on_the_head_line_when_none_is_declared(tmp_path, capsys):

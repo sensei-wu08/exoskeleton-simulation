@@ -226,6 +226,12 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
   single-pose run uses each candidate's own result, a multi-pose run its summary, and a coupled run
   lists every actuator only when the set is feasible at every pose. It is `null`, with
   `feasible_candidates_reason`, only when the summaries were not made;
+- `reference_comparison`: the preserved-reference check and record, or `null` when no pose was
+  compared to the reference;
+- `reference_uncompared`: why a declared reference (`model.reference_sha256`) was not compared on any
+  pose, for example "no pose matches the reference case exactly". It is `null` when no reference was
+  declared or when it was compared, so a `null` `reference_comparison` with a `null`
+  `reference_uncompared` means no reference was declared;
 - `unmodelled_checks`: the six physical-review checks (`collision`, `clearance`, `buckling`,
   `bracket_strap_loads`, `skin_pressure`, `comfort`), each `unassessed` with reason `not_modelled`.
   They are listed in every report, also one with no candidates, and in each single-joint
@@ -235,6 +241,10 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
   weight), each `unassessed` with reason `not_modelled`;
 - `load`: the load as given, including its `source` note;
 - the logs.
+
+The report's `schema` is `griplab-report/0.2`. Version 0.2 changed `unmodelled_checks` (version 0.1
+held the case's scope exclusions there; they are now in `scope_exclusions`) and added
+`reference_uncompared`. A script written for 0.1 bundles should check `schema`.
 
 **`per_pose.csv`**: one row per output: holding torques, required force, residual, actuator length,
 leverage per coordinate. Each row has a status, reason and source. A coupled run adds

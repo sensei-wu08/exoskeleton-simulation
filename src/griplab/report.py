@@ -26,7 +26,9 @@ from griplab.core.sweep import pose_set_record
 from griplab.reference import ReferenceRecord
 from griplab.results import RunResult
 
-REPORT_SCHEMA = "griplab-report/0.1"
+# 0.2: ``unmodelled_checks`` now lists the six physical-review checks (0.1 held the scope
+# exclusions, which moved to ``scope_exclusions``); ``reference_uncompared`` was added.
+REPORT_SCHEMA = "griplab-report/0.2"
 
 UNITS = {"angle": "rad", "length": "m", "force": "N", "torque": "N·m", "transmission": "m/rad"}
 
@@ -249,6 +251,9 @@ def build_report(
         "reference_comparison": None
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},
+        # Why a declared reference was not compared (null: none declared, or it was compared).
+        # ``reference_comparison`` is null in both cases; this is the reason beside that null.
+        "reference_uncompared": run.reference_uncompared,
         "physical_validation": "unassessed",
         # The physical-review checks (collision, clearance, ...), listed in every report, also
         # one with no candidates. ``scope_exclusions`` is the case's modelling exclusions.

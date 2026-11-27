@@ -42,7 +42,7 @@ COORDS = ("MCP2_flex", "PIP_flex", "DIP_flex")
 REQUIRED_KEYS = {
     "schema", "run_id", "started_utc", "finished_utc", "execution", "source", "hardware_source",
     "input_snapshot", "input_sha256", "load", "units", "coordinate_order", "model",
-    "code_environment", "poses", "summaries", "comparison", "reference_comparison",
+    "code_environment", "poses", "summaries", "comparison", "reference_comparison", "reference_uncompared",
     "physical_validation", "unmodelled_checks", "scope_exclusions", "logs", "partial", "n_failed_poses",
     "post_processing",
 }
@@ -202,7 +202,7 @@ def test_runresult_partial_derived_from_poses():
 def test_build_report_from_runresult(rep):
     assert REQUIRED_KEYS <= set(rep)
     assert "coupled" not in rep
-    assert rep["schema"] == REPORT_SCHEMA == "griplab-report/0.1"
+    assert rep["schema"] == REPORT_SCHEMA == "griplab-report/0.2"
     assert rep["run_id"] == "r1"
     assert rep["execution"] == "completed"
     assert rep["source"] == "synthetic_fixture"
@@ -303,6 +303,26 @@ def test_report_load_block_carries_its_source(rep):
 
 def test_reference_comparison_none_without_reference_check(rep):
     assert rep["reference_comparison"] is None
+
+
+def test_reference_uncompared_is_null_without_a_declared_reference(rep):
+    # the key is always present; null means "no reference declared" (or one that was compared)
+    assert "reference_uncompared" in rep and rep["reference_uncompared"] is None
+
+
+def test_reference_uncompared_is_null_when_the_reference_was_compared():
+    r = report_for(make_run(with_ref=True), reference=_record())
+    assert r["reference_comparison"] is not None and r["reference_uncompared"] is None
+
+
+def test_reference_uncompared_carries_the_reason_beside_the_null_comparison():
+    run = make_run()
+    run.reference_uncompared = "no pose matches the reference case exactly"
+    r = report_for(run)
+    assert r["reference_comparison"] is None
+    assert r["reference_uncompared"] == "no pose matches the reference case exactly"
+    # and it survives the bundle round trip as plain JSON
+    assert json.loads(json.dumps(to_jsonable(r)))["reference_uncompared"] == run.reference_uncompared
 
 
 def test_reference_comparison_with_check_and_record():
