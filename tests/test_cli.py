@@ -471,7 +471,8 @@ def test_cli_module_does_not_import_opensim_for_analytic_runs(tmp_path):
     code = (
         "import sys; from griplab import cli; "
         f"rc = cli.main(['run', r'{FIXTURE}', '--out', r'{tmp_path}', '--backend', 'analytic']); "
-        "bad = [m for m in sys.modules if m == 'opensim' or m.startswith('griplab.osim')]; "
+        "ok = {'griplab.osim', 'griplab.osim.environment'}; "  # pure; shared environment_identity
+        "bad = [m for m in sys.modules if m == 'opensim' or (m.startswith('griplab.osim') and m not in ok)]; "
         "print(rc, bad)"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO)

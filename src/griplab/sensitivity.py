@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import subprocess
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -600,21 +599,15 @@ def _physical_section(case: Case, factory, base: _Probe) -> list[str]:
 
 def _git_state() -> str:
     """The HEAD commit of the repo, and whether the working tree has uncommitted changes."""
-    def git(*args: str) -> str | None:
-        try:
-            done = subprocess.run(
-                ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return done.stdout.strip() if done.returncode == 0 else None
+    from griplab.osim.environment import environment_identity  # pure: it never imports opensim
 
-    commit, status = git("rev-parse", "HEAD"), git("status", "--porcelain")
-    if not commit:
+    ident = environment_identity(with_opensim=False)
+    commit, dirty = ident["git_commit"], ident["git_dirty"]
+    if commit is None:
         return "unavailable (git could not be run here)"
-    if status is None:
+    if dirty is None:
         return f"{commit} (working-tree state unknown)"
-    return f"{commit} ({'uncommitted changes in the working tree' if status else 'working tree clean'})"
+    return f"{commit} ({'uncommitted changes in the working tree' if dirty else 'working tree clean'})"
 
 
 def _check_output(out: Path, model_file: Path | None) -> None:

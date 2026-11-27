@@ -81,8 +81,12 @@ def _git(*args: str) -> str | None:
     return done.stdout
 
 
-def environment_identity() -> dict:
-    """Versions and git state of this run. A value is None when unavailable; never raises."""
+def environment_identity(with_opensim: bool = True) -> dict:
+    """Versions and git state of this run. A value is None when unavailable; never raises.
+
+    ``with_opensim=False`` skips the OpenSim import (``opensim`` is then None), for a run that
+    does not use OpenSim: ``run --backend analytic`` must never import it.
+    """
     try:
         from griplab import __version__ as griplab_version
     except Exception:
@@ -97,7 +101,7 @@ def environment_identity() -> dict:
     return {
         "python": sys.version.split()[0],
         "platform": plat,
-        "opensim": _opensim_version(),
+        "opensim": _opensim_version() if with_opensim else None,
         "numpy": _module_version("numpy"),
         "scipy": _module_version("scipy"),
         "griplab": griplab_version,

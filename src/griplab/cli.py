@@ -18,8 +18,10 @@ feasible: the head comes from the same function as report.json's ``feasible_cand
 means at least one candidate is feasible, or the case has no candidates. A non-zero count of unknown
 outputs follows the counts (``, n output(s) unknown``).
 
-``griplab.osim`` is imported lazily, only in the branches that need OpenSim, so
-``run --backend analytic`` never imports it.
+``opensim`` and the OpenSim-touching modules (``griplab.osim.backend``, ``model``, ``audit``,
+``component``) are imported lazily, only in the branches that need OpenSim, so
+``run --backend analytic`` never imports them. It does import ``griplab.osim.environment``, which has
+no top-level ``opensim`` import, for the one shared ``environment_identity``.
 """
 
 from __future__ import annotations
@@ -27,14 +29,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
-import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from griplab import REPO_ROOT, __version__
 from griplab import reference as _reference
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
@@ -162,40 +161,6 @@ def _refuse_reference_dir(path: Path, field: str) -> None:
             f"refusing to write inside the preserved reference directory: {target}",
             field,
         )
-
-
-def _git(*args: str) -> str | None:
-    try:
-        done = subprocess.run(
-            ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
-        )
-    except Exception:
-        return None
-    return done.stdout if done.returncode == 0 else None
-
-
-def _module_version(name: str) -> str | None:
-    try:
-        return str(__import__(name).__version__)
-    except Exception:
-        return None
-
-
-def _analytic_environment() -> dict:
-    """Environment identity for a run that does not use OpenSim (so opensim is not imported)."""
-    commit = _git("rev-parse", "HEAD")
-    status = _git("status", "--porcelain")
-    commit = commit.strip() if commit and commit.strip() else None
-    return {
-        "python": sys.version.split()[0],
-        "platform": platform.platform(),
-        "opensim": None,
-        "numpy": _module_version("numpy"),
-        "scipy": _module_version("scipy"),
-        "griplab": __version__,
-        "git_commit": commit,
-        "git_dirty": None if commit is None or status is None else bool(status.strip()),
-    }
 
 
 # ------------------------------------------------------------------ smoke and audit
@@ -537,14 +502,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
     run_id = make_run_id()
     _check_output_target(out_root, run_id)
     ignored_model = args.backend == "analytic" and bool(args.model or case.model.path)
+    from griplab.osim.environment import environment_identity  # pure: it never imports opensim
 
     if args.backend == "analytic":
         backend = PlanarFinger()
         model_identity = {"backend": "analytic", "sha256": None}
-        environment = _analytic_environment()
+        environment = environment_identity(with_opensim=False)
     else:
         from griplab.osim.backend import OpenSimBackend
-        from griplab.osim.environment import environment_identity
         from griplab.osim.model import load_model
 
         model_path = resolve_model_path(case, args.model)
