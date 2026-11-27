@@ -21,7 +21,8 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import load_case, parse_case
 from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
 from griplab.pipeline import per_pose_rows, run_pipeline
-from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256, series_rows, to_jsonable
+from griplab.core.sweep import series_rows
+from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256, to_jsonable
 
 REPO = Path(__file__).resolve().parent.parent
 POSE = {"MCP2_flex": 0, "PIP_flex": 30, "DIP_flex": 20}

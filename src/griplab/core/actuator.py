@@ -210,8 +210,6 @@ def actuator_geometry(
             message=(
                 f"transmission R and dL/dq differ by {check.value:g} m/rad "
                 f"(allowed {check.threshold:g})"
-                if check.value is not None
-                else "non-finite transmission or dL/dq"
             ),
         )
 

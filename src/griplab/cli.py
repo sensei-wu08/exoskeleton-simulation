@@ -40,7 +40,7 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import CandidateSummary, weakest_source
+from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
 from griplab.pipeline import (
     COUPLED_ROW_PREFIX,
     DASH,
@@ -56,7 +56,6 @@ from griplab.report import (
     coupled_pose_feasibilities,
     feasible_candidates,
     input_sha256,
-    series_rows,
     to_jsonable,
     write_bundle,
 )

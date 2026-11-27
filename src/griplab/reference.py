@@ -143,16 +143,6 @@ def reference_applies(case: Case, pose: NamedPose, ref: ReferenceRecord, backend
     )
 
 
-def reference_not_applicable_check() -> Check:
-    """The check to record for a pose or backend the reference does not cover; never a failure."""
-    return Check(
-        name=REFERENCE_CHECK_NAME,
-        outcome=Outcome.NOT_APPLICABLE,
-        reason=Reason.UNSUPPORTED_SCOPE,
-        message="the preserved reference covers only the first-case pose and load on a computed backend",
-    )
-
-
 def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 1e-9) -> Check:
     """Compare holding torques to the reference: value is the max abs difference (N·m).
 

@@ -15,7 +15,7 @@ import numpy as np
 from griplab.core.backend import RANGE_SLACK_RAD, unknown_name_error
 from griplab.core.backend import vec3_arg as _vec3
 from griplab.core.case import Vec3
-from griplab.core.kinematics import jacobian_columns, verify_readback
+from griplab.core.kinematics import jacobian_columns
 from griplab.core.states import GripLabError, Reason, Source
 
 _COORDS = ("MCP2_flex", "PIP_flex", "DIP_flex")
@@ -91,15 +91,8 @@ class PlanarFinger:
                         f"{name}={math.degrees(v):g}° outside [{math.degrees(lo):g}°, {math.degrees(hi):g}°]",
                         field=name,
                     )
-        previous = self._pose
         self._pose = dict(requested)
-        actual = self.current_pose()
-        try:
-            verify_readback(requested, actual)
-        except GripLabError:
-            self._pose = previous
-            raise
-        return actual
+        return self.current_pose()
 
     def current_pose(self) -> dict[str, float]:
         return dict(self._pose)

@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from griplab.core.feasibility import UNMODELLED
-from griplab.core.states import Feasibility, GripLabError, Outcome, Reason
+from griplab.core.states import Feasibility, GripLabError, Reason
 from griplab.core.sweep import MODES, CandidateSummary, solved_direction, weakest_source
 from griplab.results import RunResult
 
@@ -58,26 +58,16 @@ def peak_force_N(summary: CandidateSummary) -> float | None:
 
 
 def _ineligible_reasons(s: CandidateSummary) -> tuple[Reason, ...]:
-    """Why an infeasible candidate is out: the summary's own ``reasons`` when it has any, else
-    (a hand-made summary) its failing checks and the causes of any unsolved pose (a
-    direction-change warning is not a cause). A real run always
-    records one; a summary that records none is refused rather than given an invented reason."""
-    if s.reasons:  # the summary's own record is the authority; nothing else is added to it
-        return tuple(dict.fromkeys(s.reasons))
-    seen: dict[Reason, None] = {}
-    for c in s.checks:
-        if c.outcome is Outcome.FAIL and c.reason is not None:
-            seen.setdefault(c.reason)
-    for reason, _ in s.warnings:
-        if reason is not Reason.FORCE_DIRECTION_CHANGE:
-            seen.setdefault(reason)
-    if not seen:
+    """Why an infeasible candidate is out: the summary's own ``reasons``, de-duplicated. A real
+    run always records one; a summary that records none is refused rather than given an invented
+    reason."""
+    if not s.reasons:
         raise GripLabError(
             Reason.INVALID_INPUT,
             f"candidate {s.candidate_id!r} is infeasible but its summary records no reason",
             "summaries",
         )
-    return tuple(seen)
+    return tuple(dict.fromkeys(s.reasons))
 
 
 def _rationale(objective: str, summaries: Sequence[CandidateSummary]) -> str:

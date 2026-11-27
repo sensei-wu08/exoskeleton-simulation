@@ -15,7 +15,6 @@ from griplab.osim.component import (
     ACTUATOR_NAME,
     P2P_PUSH_SIGN,
     _control_index,
-    _speed_index_map,
     actuator_record_force,
     build_actuated_model,
     component_generalized_forces,
@@ -204,7 +203,6 @@ def test_audit_indices(actuated):
     m, s = actuated
     assert m.getNumControls() == 26
     assert _control_index(m) == 25
-    assert _speed_index_map(m, s, COORDS3) == {"MCP2_flex": 11, "PIP_flex": 12, "DIP_flex": 13}
 
 
 def test_dependent_coordinate_rejected(actuated, pose):

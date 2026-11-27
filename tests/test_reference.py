@@ -14,7 +14,6 @@ from griplab.reference import (
     compare_to_reference,
     load_reference,
     reference_applies,
-    reference_not_applicable_check,
 )
 
 REF_DIR = REPO_ROOT / "reference" / "first-case"
@@ -93,10 +92,6 @@ def test_other_pose_not_applicable(first_case):
     r = load_reference()
     other = _pose_with(first_case, PIP_flex=50.0)
     assert reference_applies(first_case, other, r, Source.COMPUTED) is False
-    chk = reference_not_applicable_check()
-    assert chk.name == "reference_regression" and chk.outcome is Outcome.NOT_APPLICABLE
-    assert chk.value is None
-    assert chk.reason is Reason.UNSUPPORTED_SCOPE
 
 
 def test_analytic_backend_never_compared(first_case):
