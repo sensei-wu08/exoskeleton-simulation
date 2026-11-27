@@ -277,13 +277,16 @@ def test_units_fixed(rep):
 
 def test_load_only_report_lists_unmodelled_checks():
     """The report's unmodelled list is the physical-review checks, even with no candidates."""
-    from griplab.core.feasibility import unmodelled_checks
-
     from dataclasses import replace
 
+    from griplab.core.feasibility import unmodelled_checks
+
     case = replace(load_case(FIXTURE), candidates=())
-    run = make_run()
+    pose = make_run().poses[0]
+    pose.candidates = []  # a load-only run: no candidate results on any pose
+    run = make_run(poses=[pose])
     run.case = case
+    assert not run.case.candidates and not any(p.candidates for p in run.poses)
     rep = report_for(run)
     assert {c["name"] for c in rep["unmodelled_checks"]} == {c.name for c in unmodelled_checks()}
     assert all(c == {"name": c["name"], "outcome": "unassessed", "reason": "not_modelled"}

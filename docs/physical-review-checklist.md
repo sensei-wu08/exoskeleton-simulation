@@ -178,8 +178,8 @@ evaluated. A `feasible` verdict means "the modelled checks pass" and nothing mor
 with no candidates, each `unassessed` with reason `not_modelled`. The case's `scope.exclusions`
 (hand weight, inertia, muscle force, passive force, cup contact solver) are listed separately under
 `scope_exclusions`, also `unassessed` with reason `not_modelled`. Those are modelling exclusions for
-the demand; they are covered by item 4 above. On a motion sweep the `motion_wide` check is also `unassessed` for coupled
-runs, because stroke and speed across poses are not checked there.
+the demand; they are covered by item 4 above. On a motion sweep the `motion_wide` check is also
+`unassessed` for coupled runs, because stroke and speed across poses are not checked there.
 
 ## Findings and open limitations
 

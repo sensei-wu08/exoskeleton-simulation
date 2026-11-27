@@ -842,6 +842,24 @@ def test_declared_reference_not_compared_is_on_the_head_line(tmp_path, capsys):
     assert head.startswith("OK:") and "reference declared but not compared" in head
 
 
+@pytest.mark.opensim
+def test_declared_reference_not_compared_on_the_real_model_is_on_the_head_line(
+    tmp_path, model_path, capsys
+):
+    # Computed backend, reference declared, but the pose is not the reference pose (PIP_flex 46,
+    # not 45 deg): no pose gets a reference check, so the head flags it. Exit code stays 0.
+    raw = json.loads((REPO / "cases" / "first_case_load_only.json").read_text(encoding="utf-8"))
+    assert raw["model"]["reference_sha256"] and raw["poses"][0]["values"]["PIP_flex"] == 45
+    raw["poses"][0]["values"]["PIP_flex"] = 46
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps(raw), encoding="utf-8")
+    assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "OK: 1 pose(s) computed (reference declared but not compared)"
+    assert "note: reference declared but not compared: no pose matches the reference case exactly" in out
+    assert report_of(tmp_path / "o")["reference_comparison"] is None
+
+
 def test_no_reference_note_on_the_head_line_when_none_is_declared(tmp_path, capsys):
     case = write_case(tmp_path)
     assert run_analytic(case, tmp_path / "out") == 0
