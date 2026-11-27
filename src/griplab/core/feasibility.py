@@ -19,6 +19,7 @@ import math
 from collections.abc import Sequence
 
 from griplab.core.case import Hardware
+from griplab.core.parsing import as_float
 from griplab.core.solver1d import ForceSolution
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 
@@ -46,7 +47,7 @@ def _finite(x: float, name: str) -> float:
     x = float(x)
     if not math.isfinite(x):
         raise GripLabError(Reason.NON_FINITE, f"{name} must be finite, got {x!r}", name)
-    return x + 0.0  # -0.0 becomes 0.0
+    return as_float(x)  # -0.0 becomes 0.0
 
 
 def rating(hw: Hardware | None, attr: str) -> float | None:

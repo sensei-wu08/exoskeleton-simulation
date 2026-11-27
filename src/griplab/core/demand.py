@@ -12,6 +12,7 @@ import numpy as np
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import PointLoad, Scope, Tolerances
 from griplab.core.kinematics import holding_torques, step_check
+from griplab.core.parsing import as_float, as_vec3
 from griplab.core.states import Check, GripLabError, Outcome, Reason
 
 
@@ -28,15 +29,6 @@ class Demand:
     step_check: Check
     reason: Reason | None
     assumptions: dict
-
-
-def _f(x) -> float:
-    """Plain float; adding 0.0 turns -0.0 into 0.0 so exact zeros print and compare as 0.0."""
-    return float(x) + 0.0
-
-
-def _vec3(v) -> tuple[float, float, float]:
-    return (_f(v[0]), _f(v[1]), _f(v[2]))
 
 
 def validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
@@ -146,7 +138,7 @@ def compute_demand(
             f"({detail}): {check.message}",
         )
 
-    holding = tuple(_f(t) for t in tau_fine)
+    holding = tuple(as_float(t) for t in tau_fine)
     by_coord = dict(zip(coords, holding))
     assistance: list[float | None] = []
     for c in targets:
@@ -154,7 +146,7 @@ def compute_demand(
         if human is None:
             assistance.append(None)
         else:
-            assistance.append(_f(scope.assist_fraction * (by_coord[c] - human)))
+            assistance.append(as_float(scope.assist_fraction * (by_coord[c] - human)))
     unresolved = any(a is None for a in assistance)
 
     return Demand(
@@ -163,9 +155,9 @@ def compute_demand(
         holding_Nm=holding,
         target_coordinates=targets,
         assistance_Nm=tuple(assistance),
-        contact_point_ground_m=_vec3(point),
-        force_ground_N=_vec3(force),
-        jacobian_m_per_rad=tuple(_vec3(row) for row in J_fine),
+        contact_point_ground_m=as_vec3(point),
+        force_ground_N=as_vec3(force),
+        jacobian_m_per_rad=tuple(as_vec3(row) for row in J_fine),
         step_check=check,
         reason=Reason.ASSISTANCE_UNRESOLVED if unresolved else None,
         assumptions=assumptions,

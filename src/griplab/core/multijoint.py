@@ -42,6 +42,7 @@ from griplab.core.feasibility import (
     unmodelled_checks,
     without_hardware,
 )
+from griplab.core.parsing import as_float
 from griplab.core.sweep import SAMPLING_NOTE
 from griplab.core.states import (
     Check,
@@ -99,11 +100,6 @@ class CoupledSolution:
 # ------------------------------------------------------------------ inputs
 
 
-def _f(x) -> float:
-    """Plain float; adding 0.0 turns -0.0 into 0.0."""
-    return float(x) + 0.0
-
-
 def transmission_matrix(
     geometries: Sequence[ActuatorGeometry], coordinates: Sequence[str]
 ) -> np.ndarray:
@@ -138,9 +134,9 @@ def force_bounds(candidate: Candidate, hw: Hardware | None) -> tuple[float, floa
     if direction == "push":
         return (0.0, push)
     if direction == "pull":
-        return (_f(-pull), 0.0)
+        return (as_float(-pull), 0.0)
     if direction == "both":
-        return (_f(-pull), push)
+        return (as_float(-pull), push)
     raise GripLabError(
         Reason.INVALID_INPUT,
         f"candidate {candidate.id!r}: allowed_direction must be push, pull or both, "
@@ -304,7 +300,7 @@ def unassessed_solution(
         pose_id=pose_id,
         coordinate_order=tuple(coordinate_order),
         actuator_ids=tuple(actuator_ids),
-        matrix_m_per_rad=() if matrix is None else tuple(tuple(_f(x) for x in r) for r in matrix),
+        matrix_m_per_rad=() if matrix is None else tuple(tuple(as_float(x) for x in r) for r in matrix),
         rank=rank,
         status=STATUS_UNASSESSED,
         forces_N=(None,) * cols,
@@ -373,12 +369,12 @@ def solve_coupled(
         pose_id=pose_id,
         coordinate_order=tuple(coordinate_order),
         actuator_ids=tuple(actuator_ids),
-        matrix_m_per_rad=tuple(tuple(_f(x) for x in row) for row in R),
+        matrix_m_per_rad=tuple(tuple(as_float(x) for x in row) for row in R),
         rank=rank,
         status=status,
-        forces_N=tuple(_f(x) for x in forces),
-        produced_Nm=tuple(_f(x) for x in produced),
-        residual_Nm=tuple(_f(x) for x in residual),
+        forces_N=tuple(as_float(x) for x in forces),
+        produced_Nm=tuple(as_float(x) for x in produced),
+        residual_Nm=tuple(as_float(x) for x in residual),
         support_torque_Nm={},
         unassigned_demand_Nm={},
         objective=objective,
@@ -524,7 +520,7 @@ def evaluate_coupled(
         support = {c: None for c in nontarget_coords}
     else:
         torque = Rn @ np.array(sol.forces_N, dtype=np.float64)
-        support = {c: _f(t) for c, t in zip(nontarget_coords, torque, strict=True)}
+        support = {c: as_float(t) for c, t in zip(nontarget_coords, torque, strict=True)}
     return replace(
         sol,
         checks=tuple(checks),
@@ -554,7 +550,7 @@ def unassigned_demand(demand: Demand, scope: Scope) -> dict[str, float | None]:
         if holding is None or human is None:
             out[coord] = None
         else:
-            out[coord] = _f((1.0 - scope.assist_fraction) * (holding[coord] - human))
+            out[coord] = as_float((1.0 - scope.assist_fraction) * (holding[coord] - human))
     return out
 
 

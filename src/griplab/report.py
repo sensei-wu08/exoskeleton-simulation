@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from griplab.core.feasibility import unmodelled_checks
+from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import pose_set_record
 from griplab.reference import ReferenceRecord
@@ -45,7 +46,7 @@ _BUNDLE_FILES = ("report.json", "per_pose.csv", "series.csv")
 def _float(x: float) -> float:
     if not math.isfinite(x):
         raise ValueError(f"non-finite number {x!r} cannot be written to the output")
-    return x + 0.0  # -0.0 -> 0.0
+    return as_float(x)  # -0.0 -> 0.0
 
 
 def to_jsonable(obj: Any) -> Any:
