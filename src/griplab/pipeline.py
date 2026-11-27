@@ -37,6 +37,7 @@ from griplab.core.feasibility import (
     without_hardware,
 )
 from griplab.core.hashing import normalise_sha256
+from griplab.core import multijoint
 from griplab.core.multijoint import (
     CoupledSolution,
     coupled_direction_changes,
@@ -59,7 +60,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
-from griplab.core.sweep import summarise_run, weakest_source
+from griplab.core.sweep import STATUS_OK, summarise_run, weakest_source
 from griplab.reference import (
     REFERENCE_CHECK_NAME,
     ReferenceRecord,
@@ -71,7 +72,6 @@ from griplab.reference import (
 from griplab.results import CandidateResult, PoseResult, RunResult
 
 TORQUE_UNIT = "N·m"
-STATUS_OK = "ok"
 STATUS_UNASSESSED = "unassessed"
 STATUS_FAILED = "failed"
 
@@ -554,7 +554,7 @@ def _solve_pose_coupled(
     bounds = [force_bounds(c, hw) for c in case.candidates]
     sol = solve_coupled(pose.id, R, demand.assistance_Nm, bounds, targets, ids, tol)
     if (
-        sol.status == "unassessed"
+        sol.status == multijoint.STATUS_UNASSESSED
         and sol.diagnostics[:1] == (Reason.ASSISTANCE_UNRESOLVED,)
         and demand.reason not in (None, Reason.ASSISTANCE_UNRESOLVED)
     ):
@@ -588,7 +588,8 @@ def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
         # A target row nobody reaches stays visible even when the result is exact (its demand
         # may simply be zero); the other diagnostics only explain a result that is not exact.
         if r is Reason.ZERO_LEVERAGE or (
-            sol.status != "exact" and (sol.status == "unassessed" or r is Reason.APPROXIMATE_ONLY)
+            sol.status != multijoint.STATUS_EXACT
+            and (sol.status == multijoint.STATUS_UNASSESSED or r is Reason.APPROXIMATE_ONLY)
         ):
             reasons.setdefault(r)
     return tuple(reasons)

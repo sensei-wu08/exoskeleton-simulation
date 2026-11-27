@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from griplab import reference as _reference
+from griplab.core import multijoint
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
@@ -287,7 +288,7 @@ def _coupled_line(pose_id: str, s) -> str:
     feasibility = f"feasibility {s.feasibility.value}"
     if reasons:
         feasibility += f" [{', '.join(r.value for r in reasons)}]"
-    if s.status == "unassessed":
+    if s.status == multijoint.STATUS_UNASSESSED:
         why = ", ".join(r.value for r in s.diagnostics)
         note = f": {s.message}" if s.message else ""
         return f"coupled {pose_id}: unassessed ({why}), forces unknown{note}; {feasibility} [{source}]"
@@ -296,7 +297,7 @@ def _coupled_line(pose_id: str, s) -> str:
     )
     residuals = [abs(r) for r in s.residual_Nm]
     parts = [f"coupled {pose_id}: {s.status} ({s.objective}) forces {forces}"]
-    if s.status == "approximate":
+    if s.status == multijoint.STATUS_APPROXIMATE:
         every = ", ".join(
             f"{c} {_format_value(r)} N·m" for c, r in zip(s.coordinate_order, s.residual_Nm, strict=True)
         )

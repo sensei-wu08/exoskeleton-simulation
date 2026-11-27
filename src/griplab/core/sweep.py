@@ -666,6 +666,8 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
     length is unknown the status names the reason (the pose's or candidate's error, else the first
     diagnostic of the solution). ``source`` is the coupled solution's own.
     """
+    from griplab.core.multijoint import STATUS_APPROXIMATE  # multijoint imports this module
+
     case = run.case
     times = {p.id: p.time_s for p in case.poses}
     poses = {p.id: p for p in case.poses}
@@ -697,7 +699,7 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
             elif any(v is None for v in coords.values()):
                 # an explicit pose that ran but lacks a coordinate the range varies (as in series_rows)
                 status = Reason.MISSING_FIELD.value
-            elif sol.status == "approximate":
+            elif sol.status == STATUS_APPROXIMATE:
                 # the force is the bounded fit, not what the joints need: never the exact-row status
                 status = COUPLED_SERIES_APPROXIMATE
             else:

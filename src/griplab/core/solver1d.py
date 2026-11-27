@@ -14,12 +14,9 @@ import math
 import numbers
 from dataclasses import dataclass
 
-from griplab.core.case import Tolerances
+from griplab.core.case import _DIRECTIONS, Tolerances
 from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Reason
-
-# The values the case parser accepts for a candidate's `allowed_direction`.
-_DIRECTIONS = ("push", "pull", "both")
 
 
 @dataclass(frozen=True)
