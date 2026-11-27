@@ -15,7 +15,7 @@ It is not a validated simulation, a motor selection or a safety result.
 Its results are not approval for powered testing on a person.
 
 A real run on the model, with a placeholder mount and a synthetic test actuator
-([explained below](#a-worked-example)):
+([explained below](#a-worked-example)); `ref` at the start of each line is the pose's name:
 
     $ griplab run cases/first_case_pip_synthetic.json --out results
     OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]
@@ -70,8 +70,9 @@ which direction, and can the chosen actuator supply it across the poses you care
 ## Quick start
 
 You need Windows, conda, and your own copy of the OpenSim model file `wrist.osim` (it is not in
-this repository; you give its path in `GRIPLAB_MODEL`). `env/griplab-win-64.lock.txt` is the exact
-resulting environment (Python 3.12, OpenSim 4.6).
+this repository; you give its path in `GRIPLAB_MODEL`). The first command builds the environment
+from the base lockfile `env/exo-opensim-win-64.lock.txt` and the second adds pytest and SciPy;
+`env/griplab-win-64.lock.txt` records the exact environment that results (Python 3.12, OpenSim 4.6).
 
     conda create -y -n griplab --file env/exo-opensim-win-64.lock.txt
     conda install -y -n griplab --freeze-installed -c opensim-org -c conda-forge pytest scipy
@@ -103,18 +104,17 @@ real model, holding torques only. The model path comes from `--model`, else the 
     ref  reference_regression: 0 N·m [pass]
     bundle: results/<run_id>
 
-`reference_regression: 0 [pass]` means the torques match the preserved first-case reference
-exactly. OpenSim's `Couldn't find file '*.vtp'` lines do not affect results
-([why](docs/user-guide.md#warnings-you-can-ignore)). `python -m griplab.cli ...` works the same.
-`griplab smoke <model.osim> [--expected-sha256 HEX] [--json-out FILE]` loads and initialises the
-model and prints its identity and counts; `griplab audit <model.osim> --out FILE` writes a
-machine-readable audit of its bodies, joints, coordinates and forces.
+`reference_regression: 0 [pass]` means the torques match the first-case reference exactly: the
+torques saved from the project's original first run, kept unchanged in `reference/first-case/`.
+OpenSim's `Couldn't find file '*.vtp'` lines do not affect results
+([why](docs/user-guide.md#warnings-you-can-ignore)). `python -m griplab.cli ...` works the same;
+`griplab smoke` and `griplab audit` check the model file ([commands](docs/user-guide.md#commands)).
 
 ## A worked example
 
 `cases/first_case_pip_synthetic.json` (the run at the top) asks: at the first-case pose, with 1 N
 pulling down on the fingertip (at a provisional contact point), what must a placeholder actuator
-across the PIP joint supply? Its main sections, trimmed:
+across the PIP joint supply? Its main sections (`...` marks fields left out here):
 
     "poses": [{"id": "ref", "unit": "deg", "values": {"MCP2_flex": 30, "PIP_flex": 45, ...}}],
     "load": {"body": "Iphalanx3", "force": [0.0, -1.0, 0.0], "force_frame": "ground", ...},
@@ -127,10 +127,10 @@ across the PIP joint supply? Its main sections, trimmed:
 | `model` | Expected SHA-256 of the model file, plus the hash of the original reference model. |
 | `poses` | One or more poses, each giving every independent joint angle, in `deg` or `rad`. |
 | `load` | Body, contact point and force, in `ground` (fixed in the world) or a body frame. |
-| `scope` | Joints to report, the assisted joint, the torque the person supplies (human contribution), the share of the rest the actuator takes (assist fraction), the solver, exclusions. |
+| `scope` | Which joints to report and which joint the actuator assists, and how the work is shared between the person and the actuator ([details](docs/user-guide.md#case-file)). |
 | `candidates` | Mounts: points A and B (body, local point), allowed direction (`push`, `pull`, `both`), source. |
 | `hardware` | Ratings (force, length, stroke, speed) with units and a source; unknown ones are `null`. |
-| `tolerances` | Optional overrides of the numerical defaults (approved as final on 2026-11-26). |
+| `tolerances` | Optional. Changes the numerical tolerances; the defaults suit normal use. |
 | `pose_range` | Optional (not used here). Expands one pose into a sweep of poses. |
 
 What `14.9092 N (push) — feasible — synthetic mount, synthetic hardware` means:
@@ -149,8 +149,8 @@ The first line (the head) gives the outcome:
 - `COMPLETED WITH CANDIDATE ERRORS:`: at least one mount could not be computed (still exit 0).
 - `COMPLETED WITH POST-PROCESSING ERRORS:`: the summaries or comparison were not made (exit 7).
 - `PARTIAL:`: some poses failed. `FAILED:`: the run did not complete.
-- `REFERENCE MISMATCH:`, followed on the next line by `COMPLETED WITH REFERENCE MISMATCH:`: the
-  torques differ from the preserved reference.
+- `REFERENCE MISMATCH:` and, on the next line, `COMPLETED WITH REFERENCE MISMATCH:`: one outcome,
+  shown on two lines so the warning comes first. The torques differ from the first-case reference.
 
 | Code | Meaning |
 |---|---|
@@ -163,8 +163,10 @@ The first line (the head) gives the outcome:
 | 6 | Completed, but the preserved-reference check failed |
 | 7 | Completed, but the per-candidate summaries or the candidate comparison could not be made |
 
-If more than one applies, the order is 1, then 6, then 5, then 7, then 0. A failed candidate mount
-does not change the exit code. Each run writes a new folder `<out>/<run_id>/`, never overwriting:
+If more than one code applies, the run exits with the first of them in this order: 1, 6, 5, 7, 0.
+A mount that could not be computed does not change the exit code; the head line says so instead.
+
+Each run writes a new folder `<out>/<run_id>/`, never overwriting:
 - `report.json`: the full record: inputs, model identity, every pose, check and verdict.
 - `per_pose.csv`: one row per output (torque, force, residual, length, leverage), with status.
 - `series.csv`: a plot-ready table, one row per candidate and pose.
@@ -191,9 +193,10 @@ More: [the result bundle](docs/user-guide.md#result-bundle),
 
 ## What it does not do
 
-- **Static only.** No dynamics or power (the model's masses and inertias are zero). Poses carry a
-  time only on a timed path; the only speed result is the largest actuator length rate between
-  sampled poses, checked against the speed rating.
+- **Static only.** Each pose is treated as held still: no dynamics or power (the model's masses
+  and inertias are zero, so it could not give them). The one speed result is on a timed path (a
+  sweep where you give the motion a duration): the fastest actuator length change between
+  neighbouring poses, checked against the speed rating ([speed](docs/user-guide.md#speed)).
 - **External load only.** No hand weight, muscle or passive forces, or contact solving.
 - **Not checked:** collision, clearance, buckling, bracket loads, skin pressure, comfort
   (`unassessed` in every result).
@@ -202,6 +205,9 @@ More: [the result bundle](docs/user-guide.md#result-bundle),
 - **Local tool.** One person, one computer, no server ([scope](docs/deployment-scope.md)).
 
 ## Project status
+
+The build ran in stages (M0–M3, then V for verification); each ended with an independent review,
+marked by a git tag.
 
 | Stage | What it covers | Review checkpoint (git tag) |
 |---|---|---|
@@ -220,15 +226,16 @@ local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1314 passed, 0 skipped, 0 failed
 - **First mount (synthetic):** placeholder `pip-dorsal` needs +14.909 N push; feasible.
 - **Sweep (synthetic, PIP 0–90° in 5° steps):** push turns to pull at PIP 70°; peaks 98.8 N push
   and 228.8 N pull, stroke 6.18 mm, so infeasible for the 20 N placeholder.
-- **Sampling caveat:** near 70° the leverage is near zero and the peak depends on the step (1442 N
-  at 1.25°); a sampled peak there is a lower bound ([sensitivity](docs/user-guide.md#sensitivity-report),
+- **Sampling caveat:** near 70° the actuator has almost no leverage, so the force it needs shoots
+  up, and the peak you see depends on how finely you sample (1442 N with 1.25° steps). A sampled
+  peak there understates the true one ([sensitivity](docs/user-guide.md#sensitivity-report),
   [full report](docs/reports/sensitivity-2026-11-26.md)).
 - **Load frame matters:** with the force fixed in the fingertip frame, the PIP torque the actuator
   must supply is constant (0.0544628 N·m); fixed in the world it varies 0.0318–0.0550 N·m.
 
 ## What's next
 
-- **Needs a person:** the real attachment points (task-sheet item G0.2) and actuator ratings; the
+- **Needs a person:** the real attachment points (item G0.2 on the project task sheet) and actuator ratings; the
   second-computer check ([reproduce](docs/reproduce.md)); the physical review
   ([checklist](docs/physical-review-checklist.md)); the bench check
   ([protocol](docs/bench-protocol.md)).
@@ -243,8 +250,9 @@ Item by item: [traceability](docs/traceability.md); session notes: [progress](do
 
 `python -m pytest -q` skips the OpenSim tests without opensim or the model; `--require-opensim`
 makes those skips failures. Three layers: maths on an analytic planar finger, real OpenSim runs, and
-honesty rules (labels, nulls, no clamping). CI has no OpenSim and newer numpy/scipy, so the local
-`--require-opensim` run is the trusted gate
+honesty rules (labels, nulls, no clamping). CI has no OpenSim, so its model tests skip, and it
+uses newer numpy/scipy than the lockfile; the local `--require-opensim` run is the one that checks
+the real model
 ([CI versus local versions](docs/reproducibility-notes.md#ci-versus-local-versions)).
 
 ## Repository layout
@@ -264,6 +272,7 @@ Project rules for contributors and AI agents are in [`AGENTS.md`](AGENTS.md).
 ## Credits
 
 <!-- Michael: confirm credits -->
-Rebuilt by Michael as a one-person repository, building on his own earlier work: the G1.1/G1.2
-environment and smoke test and the preserved first-case reference (`reference/first-case/`).
+Rebuilt by Michael as a one-person repository, building on his own earlier work: the environment
+setup and model smoke test (task-sheet items G1.1/G1.2) and the preserved first-case reference
+(`reference/first-case/`).
 The OpenSim `Wrist_Model` file is not part of this repository.
