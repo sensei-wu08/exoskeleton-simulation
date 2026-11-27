@@ -44,10 +44,10 @@ scipy 1.18.1, pytest and OpenSim 4.6 (`opensim-4.6-py312np24`). Do not substitut
 OpenSim 4.6 needs numpy 2.4.
 
 Note: building directly from this lockfile has not been exercised on a fresh environment in this
-repo. The README "Setup" builds from `env/exo-opensim-win-64.lock.txt` and then installs extra
+repo. The README "Quick start" builds from `env/exo-opensim-win-64.lock.txt` and then installs extra
 packages; `griplab-win-64.lock.txt` is the record of the environment that results. So your first
 run is also the test of this path. If `conda create` fails, record it as a discrepancy (step "Record
-the outcome") and fall back to the README "Setup" commands.
+the outcome") and fall back to the README "Quick start" commands.
 
 ### 2. Install griplab
 
