@@ -9,6 +9,7 @@ from griplab.core.feasibility import (
     check_length_range,
     check_residual,
     check_speed,
+    without_hardware,
     check_stroke,
     overall_feasibility,
     unmodelled_checks,
@@ -651,3 +652,38 @@ def test_speed_without_a_rate_needs_the_reason_it_is_missing():
         check_speed(None, SYN, speed_reason=None)
     assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "speed_reason"
     assert check_speed(0.1, SYN, speed_reason=None).reason is Reason.LIMIT_UNKNOWN  # a rate needs none
+
+
+# ---- without_hardware: "no hardware profile" is MISSING_FIELD, an unknown rating LIMIT_UNKNOWN ----
+
+
+def test_stroke_unknown_length_without_a_reason_is_rejected_but_known_lengths_need_none():
+    assert check_stroke([0.03, 0.05], SYN, unknown_reason=None).outcome is Outcome.PASS
+    with pytest.raises(GripLabError) as ei:
+        check_stroke([0.03, None], SYN, unknown_reason=None)
+    assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "unknown_reason"
+
+
+def test_without_hardware_rewrites_only_an_unknown_limit_when_there_is_no_profile():
+    unknown = check_speed(0.477, None, speed_reason=Reason.NOT_TIMED)
+    assert unknown.reason is Reason.LIMIT_UNKNOWN
+    c = without_hardware(unknown, None)
+    assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.MISSING_FIELD
+    assert c.message == "the case has no hardware profile"
+    assert (c.name, c.value, c.threshold, c.unit) == (unknown.name, 0.477, None, "m/s")
+
+
+def test_without_hardware_leaves_a_profile_with_a_null_rating_alone():
+    unknown = check_speed(0.477, SYN, speed_reason=Reason.NOT_TIMED)  # SYN has no speed rating
+    assert without_hardware(unknown, SYN) is unknown
+    assert unknown.reason is Reason.LIMIT_UNKNOWN
+
+
+def test_without_hardware_leaves_every_other_result_alone():
+    for c in (
+        Check("x", Outcome.PASS),
+        check_speed(None, None, speed_reason=Reason.NOT_TIMED),  # NOT_APPLICABLE, decided first
+        check_force_limit(None, None, unknown_reason=Reason.LOAD_UNKNOWN),  # unknown force
+        check_force_limit(0.0, None, unknown_reason=Reason.LOAD_UNKNOWN),  # a real zero passes
+    ):
+        assert without_hardware(c, None) is c

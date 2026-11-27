@@ -141,7 +141,7 @@ def compute_demand(
             else "non-finite torque"
         )
         raise GripLabError(
-            Reason.STEP_CHECK_FAILED,
+            check.reason or Reason.STEP_CHECK_FAILED,  # NON_FINITE stays NON_FINITE
             f"holding torque not stable between derivative steps {tol.steps_rad!r} rad "
             f"({detail}): {check.message}",
         )

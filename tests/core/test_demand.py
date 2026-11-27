@@ -228,6 +228,26 @@ def test_step_check_failure_raises(finger_at_zero, load, scope):
     assert f"{chk.threshold!r}" in e.value.message
 
 
+class _NanJacobian:
+    """Delegates to a real backend, but its Jacobian is NaN."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def point_jacobian(self, body, local, coordinates, step):
+        return np.full_like(self._inner.point_jacobian(body, local, coordinates, step), np.nan)
+
+
+def test_non_finite_holding_torque_is_reported_as_non_finite(finger_at_zero, load, scope):
+    with pytest.raises(GripLabError) as e:
+        compute_demand(_NanJacobian(finger_at_zero), load, scope, Tolerances())
+    assert e.value.reason is Reason.NON_FINITE
+    assert "non-finite torque" in e.value.message
+
+
 def test_step_check_failure_with_tight_tolerance(load, scope):
     # Real finite differences differ slightly between steps; an impossibly tight tolerance fails.
     tight = Tolerances(step_abs_Nm=1e-300, step_rel=1e-300)

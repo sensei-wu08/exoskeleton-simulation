@@ -455,8 +455,16 @@ def test_timed_path_with_no_speed_rating_is_unassessed():  # CP4 I1
     c = _speed_check(s)
     assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.LIMIT_UNKNOWN
     assert s.feasibility is Feasibility.UNASSESSED and s.reasons == ()
+
+
+def test_speed_without_hardware_is_missing_field():
+    results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", None, T)  # no hardware
-    assert _speed_check(s).reason is Reason.LIMIT_UNKNOWN and s.feasibility is Feasibility.UNASSESSED
+    c = _speed_check(s)
+    assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.MISSING_FIELD
+    assert c.message == "the case has no hardware profile"
+    assert c.value == pytest.approx(0.010)  # the rate is still reported
+    assert s.feasibility is Feasibility.UNASSESSED
 
 
 def test_timed_path_under_the_speed_rating_passes():  # CP4 I1
@@ -841,3 +849,10 @@ def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm):
     assert min(ground) == pytest.approx(0.0318, abs=1e-3) and max(ground) == pytest.approx(0.0550, abs=1e-3)
     # the body-frame load never matches the ground-frame reference
     assert all(p.reference_check is None for p in body_run.poses)
+
+
+def test_a_result_with_no_error_and_no_solution_reason_is_an_invariant_break_not_missing_field():
+    from griplab.core.sweep import _unsolved_reason
+    assert _unsolved_reason(failed("a", Reason.LOAD_UNKNOWN)) is Reason.LOAD_UNKNOWN
+    with pytest.raises(AssertionError):
+        _unsolved_reason(result("a", 1.0, 0.04))  # solved: no reason exists to give

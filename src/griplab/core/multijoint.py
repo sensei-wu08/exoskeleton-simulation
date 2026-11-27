@@ -40,6 +40,7 @@ from griplab.core.feasibility import (
     check_residual,
     overall_feasibility,
     unmodelled_checks,
+    without_hardware,
 )
 from griplab.core.sweep import SAMPLING_NOTE
 from griplab.core.states import (
@@ -437,14 +438,6 @@ def _fitted_direction_check(cand: Candidate, force: float) -> Check:
                  f"fitted force is {kind} within its bounds (bounded fit, not the required force)")
 
 
-def _without_hardware(check: Check) -> Check:
-    """No hardware profile at all is MISSING_FIELD, not just an unknown rating (as in the
-    single-joint path)."""
-    if check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN:
-        return replace(check, reason=Reason.MISSING_FIELD, message="the case has no hardware profile")
-    return check
-
-
 def _combine(status: str, checks: Sequence[Check]) -> Feasibility:
     """The checks' feasibility, except that an approximate result is always INFEASIBLE."""
     if status == STATUS_APPROXIMATE:
@@ -508,8 +501,7 @@ def evaluate_coupled(
             check_length_range(geometry.length_m, hw, unknown_reason=unknown_reason),
             name=f"length_range:{cand.id}",
         )
-        if hw is None:
-            force_check, length_check = _without_hardware(force_check), _without_hardware(length_check)
+        force_check, length_check = without_hardware(force_check, hw), without_hardware(length_check, hw)
         if held is not None:
             direction_check, force_check = held
         elif approximate and force is not None:

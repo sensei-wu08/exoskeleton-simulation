@@ -161,8 +161,14 @@ def test_compare_runs_zero_peak_change_is_zero_and_unsolved_is_none():
 def test_summarise_candidate_counts_solved_poses():
     from griplab.core.case import Tolerances
     from griplab.core.sweep import summarise_candidate
-    zero_run = [CandidateResult("c", f"p{i}", None, ForceSolution("PIP_flex", 0.0, 0.01, 0.0, "none", 0.0, 0.0,
-                                Feasibility.FEASIBLE, None, "s"), [], Feasibility.FEASIBLE) for i in range(2)]
+    from griplab.core.actuator import ActuatorGeometry
+    coords = ("MCP2_flex", "PIP_flex", "DIP_flex")
+    geom = ActuatorGeometry("c", coords, (0.0, 0.0, 0.0), (0.04, 0.0, 0.0), 0.04, (1.0, 0.0, 0.0),
+                            (0.0, 0.01, 0.0), (0.0, 0.0, 0.0), Check("cross_check", Outcome.PASS), (),
+                            Source.SYNTHETIC_FIXTURE)
+    zero_run = [CandidateResult("c", f"p{i}", geom, ForceSolution("PIP_flex", 0.0, 0.01, 0.0, "none", 0.0, 0.0,
+                                Feasibility.FEASIBLE, None, "s"), [Check("force_limit", Outcome.PASS, 0.0, None, "N")],
+                                Feasibility.FEASIBLE) for i in range(2)]
     unsolved = [CandidateResult("c", "p9", error=Reason.MISSING_FIELD, message="x")]
     s = summarise_candidate("c", zero_run, {}, "independent_grid", None, Tolerances())
     assert s.n_solved == 2 and s.max_push_N is None and s.max_pull_N is None and peak_force_N(s) == 0.0

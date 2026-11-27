@@ -47,7 +47,7 @@ import numpy as np
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
 from griplab.core.case import Case, Hardware, NamedPose, Tolerances
 from griplab.core.parsing import check_unit, convert, fail, num, obj
-from griplab.core.feasibility import check_speed, check_stroke
+from griplab.core.feasibility import check_speed, check_stroke, without_hardware
 from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
 from griplab.results import CandidateResult, RunResult
@@ -308,7 +308,9 @@ def _unsolved_reason(r: CandidateResult) -> Reason:
         return r.error
     if r.solution is not None and r.solution.reason is not None:
         return r.solution.reason
-    return Reason.MISSING_FIELD
+    # A result with no error carries a solution, and an unsolved solution carries its reason; the
+    # pipeline gives every pose a candidate result of that shape. No run reaches this line.
+    raise AssertionError("a result with no error has no solution reason: unsolved yet unexplained")
 
 
 def solved_direction(r: CandidateResult) -> str | None:
@@ -380,6 +382,8 @@ def _worst_force_check(results: Sequence[CandidateResult]) -> Check:
     name, unit = "force_limit", "N"
     if not named:
         reason = _unsolved_reason(unchecked[0]) if unchecked else Reason.MISSING_FIELD
+        # No results at all: the poses are what is missing. (A parsed case has at least one pose,
+        # so only a direct call with an empty list gets here.)
         why = "no poses" if not unchecked else "no pose has a force-limit check"
         return Check(name, Outcome.UNASSESSED, None, None, unit, reason, why)
     r, worst = max(named, key=lambda rc: (_OUTCOME_RANK[rc[1].outcome], _utilisation(rc[1])))
@@ -396,11 +400,8 @@ def _worst_force_check(results: Sequence[CandidateResult]) -> Check:
 def _stroke_check(results: Sequence[CandidateResult], hw: Hardware | None) -> Check:
     lengths = [_length(r) for r in results]
     unknown = next((r for r in results if _length(r) is None), None)
-    reason = _unsolved_reason(unknown) if unknown is not None else Reason.MISSING_FIELD
-    check = check_stroke(lengths, hw, unknown_reason=reason)
-    if hw is None and check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN:
-        check = dataclasses.replace(check, reason=Reason.MISSING_FIELD, message="the case has no hardware profile")
-    return check
+    reason = _unsolved_reason(unknown) if unknown is not None else None  # no unknown length: no reason needed
+    return without_hardware(check_stroke(lengths, hw, unknown_reason=reason), hw)
 
 
 def _summary_feasibility(results: Sequence[CandidateResult], checks: Sequence[Check]) -> Feasibility:
@@ -487,7 +488,8 @@ def summarise_candidate(
     checks = (
         _stroke_check(results, hw),
         _worst_force_check(results),
-        check_speed(rate, hw, speed_reason=speed_reason),  # speed_reason is None only with a rate
+        # speed_reason is None only with a rate
+        without_hardware(check_speed(rate, hw, speed_reason=speed_reason), hw),
     )
     feasibility = _summary_feasibility(results, checks)
     return CandidateSummary(
@@ -547,7 +549,9 @@ def candidate_results(run: RunResult, candidate) -> list[CandidateResult]:
             out.append(_placeholder(candidate, run.source, pose_id, pose.error, pose.message or ""))
         else:
             found = next((c for c in pose.candidates if c.candidate_id == candidate.id), None)
-            out.append(found or _placeholder(candidate, run.source, pose_id, Reason.MISSING_FIELD, "no result"))
+            if found is None:  # a pose that ran evaluates every candidate; none is ever left out
+                raise AssertionError(f"pose {pose_id!r} ran but has no result for candidate {candidate.id!r}")
+            out.append(found)
     return out
 
 
@@ -682,16 +686,20 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 status = pose.error.value
             elif cr is not None and cr.error is not None:
                 status = cr.error.value
-            elif sol is None:
-                status = Reason.MISSING_FIELD.value
+            elif sol is None:  # a coupled run solves every pose that has candidates, and a row needs one
+                raise AssertionError(f"coupled run has no solution at pose {pose_id!r}")
             elif any(c.error is not None for c in pose.candidates):
                 # a healthy actuator of a set that was not solved: the failing actuator is named
                 # in its own row and in the report, not repeated here
                 status = COUPLED_SET_NOT_SOLVED
             elif force is None or length is None:
-                status = (sol.diagnostics[0] if sol.diagnostics else Reason.MISSING_FIELD).value
+                # an unsolved set always carries its diagnostics; a candidate with no error has a geometry
+                if not sol.diagnostics:
+                    raise AssertionError(f"coupled solution at pose {pose_id!r} is unsolved with no diagnostics")
+                status = sol.diagnostics[0].value
             elif any(v is None for v in coords.values()):
-                status = Reason.MISSING_FIELD.value
+                # a pose that ran has every coordinate the range varies (the backend requires them)
+                raise AssertionError(f"pose {pose_id!r} ran without a coordinate the range varies")
             elif sol.status == "approximate":
                 # the force is the bounded fit, not what the joints need: never the exact-row status
                 status = COUPLED_SERIES_APPROXIMATE

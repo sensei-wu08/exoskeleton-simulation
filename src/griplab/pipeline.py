@@ -34,6 +34,7 @@ from griplab.core.feasibility import (
     check_residual,
     overall_feasibility,
     unmodelled_checks,
+    without_hardware,
 )
 from griplab.core.hashing import normalise_sha256
 from griplab.core.multijoint import (
@@ -356,16 +357,6 @@ def candidate_verdict(
     return f"{feasibility.value}{shown} {DASH} {mount_label(mount)}, {hardware_label(hw)}"
 
 
-def _without_hardware(check: Check) -> Check:
-    """An unknown limit because the case has no hardware at all is MISSING_FIELD, not just
-    LIMIT_UNKNOWN. A real result (a zero force passes, an unknown force) is left alone."""
-    if check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN:
-        return dataclasses.replace(
-            check, reason=Reason.MISSING_FIELD, message="the case has no hardware profile"
-        )
-    return check
-
-
 def _candidate_error(cr: CandidateResult, reason: Reason, message: str) -> CandidateResult:
     cr.error, cr.message = reason, message
     return cr
@@ -456,8 +447,7 @@ def _evaluate_candidate(
             ),
             geometry.cross_check,
         ]
-        if hw is None:
-            checks = [_without_hardware(c) if c.name in _HARDWARE_CHECKS else c for c in checks]
+        checks = [without_hardware(c, hw) if c.name in _HARDWARE_CHECKS else c for c in checks]
         cr.checks = [*checks, *unmodelled_checks()]
         cr.feasibility = overall_feasibility(cr.checks)[0]
     except GripLabError as exc:
