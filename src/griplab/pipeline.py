@@ -634,7 +634,7 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
     for cr in pose.candidates:
         if cr.geometry is not None:
             mount = cr.geometry.source
-        else:  # a failed candidate: already the weaker of declared and backend
+        else:  # no geometry (the candidate failed): cr.source is already the weaker of declared and backend
             mount = cr.source
 
         def row(output, value, unit, status, reason, source=mount, cr=cr):

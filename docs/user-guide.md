@@ -228,7 +228,9 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
   `feasible_candidates_reason`, only when the summaries were not made;
 - `unmodelled_checks`: the six physical-review checks (`collision`, `clearance`, `buckling`,
   `bracket_strap_loads`, `skin_pressure`, `comfort`), each `unassessed` with reason `not_modelled`.
-  They are listed in every report, also one with no candidates, and in each candidate's checks;
+  They are listed in every report, also one with no candidates, and in each single-joint
+  candidate's checks. In a coupled run each candidate's `checks` is empty and the six sit in the
+  set's checks, `poses[].coupled.checks`;
 - `scope_exclusions`: the case's `scope.exclusions` (effects the demand leaves out, such as hand
   weight), each `unassessed` with reason `not_modelled`;
 - `load`: the load as given, including its `source` note;

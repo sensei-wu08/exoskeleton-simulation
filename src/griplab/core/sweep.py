@@ -645,7 +645,7 @@ def series_rows(run: RunResult) -> list[dict]:
                     "length_m": _cell_number(length),
                     "residual_Nm": _cell_number(residual),
                     "status": status,
-                    "source": (cr.source or cand.source).value,
+                    "source": cr.source.value,
                 }
             )
     return rows
@@ -704,7 +704,7 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 status = COUPLED_SERIES_STATUS
             if sol is not None and sol.source is not None:
                 source = sol.source
-            elif cr is not None and cr.source is not None:
+            elif cr is not None:  # every CandidateResult producer sets source
                 source = cr.source
             else:  # a failed or unreached pose: no claim beyond the backend's
                 source = weakest_source((cand.source, run.source))
