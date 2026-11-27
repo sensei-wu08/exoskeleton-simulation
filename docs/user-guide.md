@@ -338,6 +338,9 @@ synthetic actuator is synthetic.
   (`tau_PIP`) is constant across the 19 grid poses (0.0544628 N·m, to about 3e-11), while with the
   force fixed in the world it varies from 0.0318 to 0.0550 N·m. The two frames are different
   physical loads, not two estimates of the same one.
+  The body-frame case sets `model.reference_sha256` to `null`: a load in a body frame never matches the
+  ground-frame preserved reference, so declaring one would only add "(reference declared but not compared)"
+  to every run.
 
 Verification and handover documents, with their task-sheet items:
 - [`docs/reports/sensitivity-2026-11-26.md`](reports/sensitivity-2026-11-26.md): see

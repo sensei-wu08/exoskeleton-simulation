@@ -805,6 +805,15 @@ def test_sweep_cases_expand_to_twenty_poses():
         assert case.poses[-1].source_values["MCP2_flex"] == 30.0  # copied from the base
 
 
+def test_body_frame_sweep_declares_no_reference():
+    # Its load is in a body frame, so it can never match the ground-frame reference. Declaring
+    # model.reference_sha256 would only put "(reference declared but not compared)" on every run.
+    body = load_case(REPO / "cases" / "first_case_pip_sweep_bodyload.json")
+    assert body.load.force_frame != "ground" and body.model.reference_sha256 is None
+    ground = load_case(REPO / "cases" / "first_case_pip_sweep.json")
+    assert ground.load.force_frame == "ground" and ground.model.reference_sha256 is not None
+
+
 @pytest.mark.opensim
 def test_real_model_pip_dorsal_flips_between_60_and_90(tmp_path, model_path, fresh_backend):
     case = load_case(REPO / "cases" / "first_case_pip_sweep.json")
@@ -848,6 +857,7 @@ def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm):
     assert min(ground) == pytest.approx(0.0318, abs=1e-3) and max(ground) == pytest.approx(0.0550, abs=1e-3)
     # the body-frame load never matches the ground-frame reference
     assert all(p.reference_check is None for p in body_run.poses)
+    assert body_run.reference_uncompared is None  # no reference declared, so nothing to flag
 
 
 # ---- series.csv rows for results that lack what they should carry: labelled, never an exception ----
