@@ -42,8 +42,8 @@ COORDS = ("MCP2_flex", "PIP_flex", "DIP_flex")
 REQUIRED_KEYS = {
     "schema", "run_id", "started_utc", "finished_utc", "execution", "source", "hardware_source",
     "input_snapshot", "input_sha256", "load", "units", "coordinate_order", "model",
-    "code_environment", "poses", "summaries", "comparison", "reference_comparison",
-    "physical_validation", "unmodelled_checks", "logs", "partial", "n_failed_poses",
+    "code_environment", "poses", "summaries", "comparison", "reference_comparison", "reference_uncompared",
+    "physical_validation", "unmodelled_checks", "scope_exclusions", "logs", "partial", "n_failed_poses",
     "post_processing",
 }
 
@@ -202,7 +202,7 @@ def test_runresult_partial_derived_from_poses():
 def test_build_report_from_runresult(rep):
     assert REQUIRED_KEYS <= set(rep)
     assert "coupled" not in rep
-    assert rep["schema"] == REPORT_SCHEMA == "griplab-report/0.1"
+    assert rep["schema"] == REPORT_SCHEMA == "griplab-report/0.2"
     assert rep["run_id"] == "r1"
     assert rep["execution"] == "completed"
     assert rep["source"] == "synthetic_fixture"
@@ -224,7 +224,7 @@ def test_build_report_copies_partial_and_failed_count():
 
 
 def test_report_is_strict_json_serialisable(rep):
-    json.dumps(rep, allow_nan=False)
+    assert json.loads(json.dumps(rep, allow_nan=False)) == rep
 
 
 def test_snapshot_and_hash(rep):
@@ -249,6 +249,7 @@ def test_load_states_frame_explicitly(rep):
         "point_local_m": [0.01, 0.0, 0.0],
         "force_frame": "ground",
         "force_input_N": [0.0, -1.0, 0.0],
+        "source": load_case(FIXTURE).load.source,
     }
 
 
@@ -274,15 +275,54 @@ def test_units_fixed(rep):
     }
 
 
-def test_unmodelled_checks_one_per_exclusion(rep):
-    excl = load_case(FIXTURE).scope.exclusions
-    assert [c["name"] for c in rep["unmodelled_checks"]] == list(excl)
+def test_load_only_report_lists_unmodelled_checks():
+    """The report's unmodelled list is the physical-review checks, even with no candidates."""
+    from dataclasses import replace
+
+    from griplab.core.feasibility import unmodelled_checks
+
+    case = replace(load_case(FIXTURE), candidates=())
+    pose = make_run().poses[0]
+    pose.candidates = []  # a load-only run: no candidate results on any pose
+    run = make_run(poses=[pose])
+    run.case = case
+    assert not run.case.candidates and not any(p.candidates for p in run.poses)
+    rep = report_for(run)
+    assert {c["name"] for c in rep["unmodelled_checks"]} == {c.name for c in unmodelled_checks()}
     assert all(c == {"name": c["name"], "outcome": "unassessed", "reason": "not_modelled"}
                for c in rep["unmodelled_checks"])
+    assert [c["name"] for c in rep["scope_exclusions"]] == list(case.scope.exclusions)
+    assert all(c == {"name": c["name"], "outcome": "unassessed", "reason": "not_modelled"}
+               for c in rep["scope_exclusions"])
+
+
+def test_report_load_block_carries_its_source(rep):
+    case = load_case(FIXTURE)
+    assert case.load.source and rep["load"]["source"] == case.load.source
 
 
 def test_reference_comparison_none_without_reference_check(rep):
     assert rep["reference_comparison"] is None
+
+
+def test_reference_uncompared_is_null_without_a_declared_reference(rep):
+    # the key is always present; null means "no reference declared" (or one that was compared)
+    assert "reference_uncompared" in rep and rep["reference_uncompared"] is None
+
+
+def test_reference_uncompared_is_null_when_the_reference_was_compared():
+    r = report_for(make_run(with_ref=True), reference=_record())
+    assert r["reference_comparison"] is not None and r["reference_uncompared"] is None
+
+
+def test_reference_uncompared_carries_the_reason_beside_the_null_comparison():
+    run = make_run()
+    run.reference_uncompared = "no pose matches the reference case exactly"
+    r = report_for(run)
+    assert r["reference_comparison"] is None
+    assert r["reference_uncompared"] == "no pose matches the reference case exactly"
+    # and it survives the bundle round trip as plain JSON
+    assert json.loads(json.dumps(to_jsonable(r)))["reference_uncompared"] == run.reference_uncompared
 
 
 def test_reference_comparison_with_check_and_record():
@@ -461,7 +501,7 @@ def test_manifest_carries_partial(tmp_path):
     assert m["partial"] is True and m["n_failed_poses"] == 1
 
 
-def test_existing_run_dir_untouched(tmp_path, rep):  # Review Focus 4
+def test_existing_run_dir_untouched(tmp_path, rep):
     p = write_bundle(rep, tmp_path, [], [])
     before = (p / "report.json").read_bytes()
     with pytest.raises(GripLabError) as e:

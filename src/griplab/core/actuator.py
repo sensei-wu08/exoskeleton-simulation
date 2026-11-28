@@ -16,6 +16,7 @@ import numpy as np
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import Candidate, Tolerances, Vec3
 from griplab.core.kinematics import step_check
+from griplab.core.parsing import as_float, as_vec3
 from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
 
 
@@ -76,15 +77,6 @@ class ActuatorGeometry:
     cross_check: Check
     warnings: tuple[tuple[Reason, str], ...]
     source: Source
-
-
-def _f(x) -> float:
-    """Plain float; adding 0.0 turns -0.0 into 0.0."""
-    return float(x) + 0.0
-
-
-def _vec3(v) -> Vec3:
-    return (_f(v[0]), _f(v[1]), _f(v[2]))
 
 
 def _check_body(backend: KinematicsBackend, name: str) -> None:
@@ -189,8 +181,8 @@ def actuator_geometry(
             f"non-finite transmission or dL/dq for candidate {candidate.id!r} at {pose_id}",
         )
 
-    # By plan decision this reuses the step-check tolerances (tol.step_abs_Nm, an N·m absolute
-    # tolerance, and tol.step_rel, dimensionless) as the tolerance for R versus dL/dq in m/rad.
+    # R versus dL/dq (m/rad) reuses the step-check tolerances: tol.step_abs_Nm (an N·m absolute
+    # tolerance) and tol.step_rel (dimensionless).
     check = step_check(r, dl_dq, tol.step_abs_Nm, tol.step_rel)
     if check.outcome is Outcome.PASS:
         check = replace(
@@ -210,8 +202,6 @@ def actuator_geometry(
             message=(
                 f"transmission R and dL/dq differ by {check.value:g} m/rad "
                 f"(allowed {check.threshold:g})"
-                if check.value is not None
-                else "non-finite transmission or dL/dq"
             ),
         )
 
@@ -239,12 +229,12 @@ def actuator_geometry(
     return ActuatorGeometry(
         candidate_id=candidate.id,
         coordinate_order=tuple(coordinates),
-        p_a_ground_m=_vec3(p_a),
-        p_b_ground_m=_vec3(p_b),
-        length_m=_f(length),
-        unit_e=_vec3(e),
-        transmission_m_per_rad=tuple(_f(x) for x in r),
-        dl_dq_m_per_rad=tuple(_f(x) for x in dl_dq),
+        p_a_ground_m=as_vec3(p_a),
+        p_b_ground_m=as_vec3(p_b),
+        length_m=as_float(length),
+        unit_e=as_vec3(e),
+        transmission_m_per_rad=tuple(as_float(x) for x in r),
+        dl_dq_m_per_rad=tuple(as_float(x) for x in dl_dq),
         cross_check=check,
         warnings=tuple(warnings),
         source=source,

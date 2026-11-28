@@ -1,12 +1,11 @@
 """Shared test seeds. The analytic planar candidate is read from analytic_case.json; the
 synthetic hardware and the real-model dorsal mounts are defined here (see below).
 
-The real-model dorsal seeds (PIP_DORSAL, DIP_DORSAL, MCP_DORSAL and the `seed_candidate`
-alias) are built here from the plan's Global Constraints numbers (metres, dorsal = local -x
-on this model, probed 25 Nov, all synthetic_fixture placeholders) because their case files do
-not exist yet. PIP_DORSAL now also lives, unchanged, in cases/first_case_pip_synthetic.json
-(test_seeds.py checks the two agree exactly). MCP_DORSAL, PIP_DORSAL and DIP_DORSAL also live,
-unchanged, in cases/first_case_coupled_synthetic.json (test_coupled_pipeline.py checks that).
+The real-model dorsal seeds (PIP_DORSAL, DIP_DORSAL, MCP_DORSAL) are defined here in metres
+(dorsal = local -x on this model, probed 25 Nov; all synthetic_fixture placeholders).
+PIP_DORSAL is also in cases/first_case_pip_synthetic.json
+(test_seeds.py checks the two agree exactly). MCP_DORSAL, PIP_DORSAL and DIP_DORSAL are also in
+cases/first_case_coupled_synthetic.json (test_coupled_pipeline.py checks that).
 """
 from pathlib import Path
 
@@ -53,5 +52,3 @@ DIP_DORSAL = _seed(
 MCP_DORSAL = _seed(
     "mcp-dorsal", "metacarpal2", (-0.014, -0.050, 0.045), "Iphalanx1", (-0.010, -0.015, 0.008)
 )
-
-seed_candidate = PIP_DORSAL

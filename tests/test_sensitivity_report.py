@@ -1,4 +1,4 @@
-"""The sensitivity report (Task 20, G11): numerical and physical-assumption sections."""
+"""The sensitivity report (G11): numerical and physical-assumption sections."""
 import dataclasses
 import re
 import subprocess
@@ -92,7 +92,7 @@ def test_physical_section_covers_every_assumption(analytic_text):
     for axis in "xyz":
         for sign in "+-":
             assert f"contact point {sign}1 mm along local {axis}" in phys
-    assert "Required actuator force" in phys and "PIP_flex holding torque" in phys
+    assert "required actuator force" in phys and "PIP_flex holding torque" in phys
 
 
 def test_every_row_has_input_output_change_and_relative_change(analytic_text):
@@ -173,6 +173,37 @@ def test_range_text_says_so_when_the_case_has_no_pose_range():
     case = parse_case(sensitivity._analytic_raw())
     assert case.pose_range is None
     assert sensitivity._range_text(case) == "no pose_range"
+
+
+def test_range_text_handles_a_coordinated_range():
+    raw = sensitivity._analytic_sweep_raw()
+    raw["pose_range"] = {
+        "base": "ref",
+        "mode": "coordinated",
+        "samples": 7,
+        "vary": {"PIP_flex": {"start": 0, "stop": 90, "unit": "deg"}},
+    }
+    text = sensitivity._range_text(parse_case(raw))
+    assert text == "PIP_flex 0 to 90 deg, 7 samples"
+    raw["pose_range"]["vary"]["DIP_flex"] = {"start": 10, "stop": 45, "unit": "deg"}
+    text = sensitivity._range_text(parse_case(raw))
+    assert text == "PIP_flex 0 to 90 deg; DIP_flex 10 to 45 deg, 7 samples"
+    assert "step" not in text
+
+
+def test_refinement_text_follows_the_sweep_mode():
+    raw = sensitivity._analytic_sweep_raw()
+    grid = sensitivity._refinement_text(parse_case(raw))
+    assert grid == "the step divided by 2 and by 4"
+    raw["pose_range"] = {
+        "base": "ref",
+        "mode": "coordinated",
+        "samples": 7,
+        "vary": {"PIP_flex": {"start": 0, "stop": 90, "unit": "deg"}},
+    }
+    text = sensitivity._refinement_text(parse_case(raw))
+    assert text == "the sample spacing divided by 2 and by 4 (samples (7 − 1)·factor + 1)"
+    assert "step" not in text
 
 
 def test_judged_against_text_follows_the_case_sources():
@@ -258,9 +289,24 @@ def test_sensitivity_report_on_the_real_model(tmp_path, model_path):
     assert "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa" in text
     assert "0.0541966" in text  # the first-case PIP holding torque at the default step
     # pip-dorsal pushes about 14.9 N at the default: the base row, not some other 14.9x row
-    assert re.search(r"^\| default \(base\) \| Required actuator force \(N\) \| 14\.9\d* \|", text, re.M)
+    assert re.search(r"^\| default \(base\) \| required actuator force \(N\) \| 14\.9\d* \|", text, re.M)
     assert "nan" not in text.lower() and NON_FINITE_WORD.search(text.lower()) is None
     assert "synthetic_fixture" in text
+
+
+@pytest.mark.opensim
+def test_report_does_not_print_an_absolute_model_path(tmp_path, model_path):
+    out = tmp_path / "s.md"
+    run_report(backend="opensim", out=out, model=model_path)
+    text = read(out)
+    assert ":\\" not in text and "/Users/" not in text
+    assert str(Path(model_path).parent) not in text
+    assert f"- Model file: `{Path(model_path).name}`" in text
+    assert "Model path:" not in text
+
+
+def test_analytic_report_does_not_print_an_absolute_path(analytic_text):
+    assert ":\\" not in analytic_text and "/Users/" not in analytic_text
 
 
 # ------------------------------------------------------------------ CP5 wording fixes

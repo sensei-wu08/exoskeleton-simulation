@@ -40,7 +40,9 @@ from griplab.core.feasibility import (
     check_residual,
     overall_feasibility,
     unmodelled_checks,
+    without_hardware,
 )
+from griplab.core.parsing import as_float
 from griplab.core.sweep import SAMPLING_NOTE
 from griplab.core.states import (
     Check,
@@ -49,11 +51,11 @@ from griplab.core.states import (
     Outcome,
     Reason,
     Source,
+    STATUS_APPROXIMATE,
+    STATUS_EXACT,
+    STATUS_UNASSESSED,
 )
 
-STATUS_EXACT = "exact"
-STATUS_APPROXIMATE = "approximate"
-STATUS_UNASSESSED = "unassessed"
 
 OBJECTIVE_L1 = "min_total_force_L1"
 OBJECTIVE_LSQ = "bounded_least_squares"
@@ -98,11 +100,6 @@ class CoupledSolution:
 # ------------------------------------------------------------------ inputs
 
 
-def _f(x) -> float:
-    """Plain float; adding 0.0 turns -0.0 into 0.0."""
-    return float(x) + 0.0
-
-
 def transmission_matrix(
     geometries: Sequence[ActuatorGeometry], coordinates: Sequence[str]
 ) -> np.ndarray:
@@ -137,9 +134,9 @@ def force_bounds(candidate: Candidate, hw: Hardware | None) -> tuple[float, floa
     if direction == "push":
         return (0.0, push)
     if direction == "pull":
-        return (_f(-pull), 0.0)
+        return (as_float(-pull), 0.0)
     if direction == "both":
-        return (_f(-pull), push)
+        return (as_float(-pull), push)
     raise GripLabError(
         Reason.INVALID_INPUT,
         f"candidate {candidate.id!r}: allowed_direction must be push, pull or both, "
@@ -255,10 +252,10 @@ def _solve_forces(
     def exact(vec: np.ndarray) -> bool:  # always judged with the true matrix
         return bool(np.max(np.abs(tau - R @ vec)) <= tol.residual_Nm)
 
-    # A row whose every |entry| is below near_zero_R has no leverage (Ruling 9): the solvers must
-    # not use it, or unbounded forces could "meet" it with absurdly large forces through a
-    # sub-threshold entry. They see it as a zero row (met only if its tau is 0); the residual
-    # and the produced torque still come from the true matrix.
+    # A row whose every |entry| is below near_zero_R has no leverage, here as everywhere else.
+    # The solvers must not use it, or unbounded forces could "meet" it with absurdly large
+    # forces through a sub-threshold entry. They see it as a zero row (met only if its tau is
+    # 0); the residual and the produced torque still come from the true matrix.
     dead = np.all(np.abs(R) < near_zero, axis=1)
     R_used = np.where(dead[:, None], 0.0, R)
     tau_eff = tau - R_used[:, fixed] @ f[fixed]
@@ -303,7 +300,7 @@ def unassessed_solution(
         pose_id=pose_id,
         coordinate_order=tuple(coordinate_order),
         actuator_ids=tuple(actuator_ids),
-        matrix_m_per_rad=() if matrix is None else tuple(tuple(_f(x) for x in r) for r in matrix),
+        matrix_m_per_rad=() if matrix is None else tuple(tuple(as_float(x) for x in r) for r in matrix),
         rank=rank,
         status=STATUS_UNASSESSED,
         forces_N=(None,) * cols,
@@ -359,7 +356,7 @@ def solve_coupled(
             )
         tau = np.array([float(t) for t in tau_assist], dtype=np.float64)
         forces, status, objective = _solve_forces(R, tau, bounds, tol)
-    except Exception as exc:  # never an uncaught solver exception (Ruling 9)
+    except Exception as exc:  # a solver failure becomes an unassessed result with reason solver_failed
         return unassessed_solution(
             pose_id, coordinate_order, actuator_ids, (Reason.SOLVER_FAILED, *diagnostics),
             f"the solver failed: {type(exc).__name__}: {exc}", matrix=R, rank=rank,
@@ -372,12 +369,12 @@ def solve_coupled(
         pose_id=pose_id,
         coordinate_order=tuple(coordinate_order),
         actuator_ids=tuple(actuator_ids),
-        matrix_m_per_rad=tuple(tuple(_f(x) for x in row) for row in R),
+        matrix_m_per_rad=tuple(tuple(as_float(x) for x in row) for row in R),
         rank=rank,
         status=status,
-        forces_N=tuple(_f(x) for x in forces),
-        produced_Nm=tuple(_f(x) for x in produced),
-        residual_Nm=tuple(_f(x) for x in residual),
+        forces_N=tuple(as_float(x) for x in forces),
+        produced_Nm=tuple(as_float(x) for x in produced),
+        residual_Nm=tuple(as_float(x) for x in residual),
         support_torque_Nm={},
         unassigned_demand_Nm={},
         objective=objective,
@@ -416,7 +413,7 @@ HELD_AT_BOUND = "held at its bound by the bounded fit; the required force is not
 
 def _held_checks(cand: Candidate, force: float, bounds: tuple[float, float]) -> list[Check] | None:
     """Direction and force-limit checks for an actuator of an *approximate* result that sits on a
-    bound: the fit stopped there, so the force the joints actually need is not known (Ruling 15).
+    bound: the fit stopped there, so the force the joints actually need is not known.
     Both are UNASSESSED / APPROXIMATE_ONLY: a pass would be false and a fail a guess. None when
     the actuator is not on a bound (its fitted force is then an interior value)."""
     if not any(math.isfinite(b) and abs(force - b) <= _AT_BOUND_N for b in bounds):
@@ -430,19 +427,11 @@ def _held_checks(cand: Candidate, force: float, bounds: tuple[float, float]) -> 
 
 def _fitted_direction_check(cand: Candidate, force: float) -> Check:
     """Direction check of an interior actuator in an approximate result: the bounds keep its sign
-    in the allowed direction, but the force is a fit, never a requirement (Ruling 15)."""
+    in the allowed direction, but the force is a fit, never a requirement."""
     name, unit = f"direction:{cand.id}", "N"
     kind = "zero" if force == 0.0 else ("push" if force > 0 else "pull")
     return Check(name, Outcome.PASS, force, None, unit, None,
                  f"fitted force is {kind} within its bounds (bounded fit, not the required force)")
-
-
-def _without_hardware(check: Check) -> Check:
-    """No hardware profile at all is MISSING_FIELD, not just an unknown rating (as in the
-    single-joint path)."""
-    if check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN:
-        return replace(check, reason=Reason.MISSING_FIELD, message="the case has no hardware profile")
-    return check
 
 
 def _combine(status: str, checks: Sequence[Check]) -> Feasibility:
@@ -498,7 +487,7 @@ def evaluate_coupled(
         )
         if approximate and held is None and force is not None and force_check.outcome is Outcome.PASS:
             # an interior actuator of a bounded fit: its force is a fit, never a requirement, and
-            # a zero fit must not read "no force required" (Ruling 15)
+            # a zero fit must not read "no force required"
             force_check = replace(
                 force_check,
                 message=f"fitted force {force:g} N is within its rating "
@@ -508,8 +497,7 @@ def evaluate_coupled(
             check_length_range(geometry.length_m, hw, unknown_reason=unknown_reason),
             name=f"length_range:{cand.id}",
         )
-        if hw is None:
-            force_check, length_check = _without_hardware(force_check), _without_hardware(length_check)
+        force_check, length_check = without_hardware(force_check, hw), without_hardware(length_check, hw)
         if held is not None:
             direction_check, force_check = held
         elif approximate and force is not None:
@@ -532,7 +520,7 @@ def evaluate_coupled(
         support = {c: None for c in nontarget_coords}
     else:
         torque = Rn @ np.array(sol.forces_N, dtype=np.float64)
-        support = {c: _f(t) for c, t in zip(nontarget_coords, torque, strict=True)}
+        support = {c: as_float(t) for c, t in zip(nontarget_coords, torque, strict=True)}
     return replace(
         sol,
         checks=tuple(checks),
@@ -562,7 +550,7 @@ def unassigned_demand(demand: Demand, scope: Scope) -> dict[str, float | None]:
         if holding is None or human is None:
             out[coord] = None
         else:
-            out[coord] = _f((1.0 - scope.assist_fraction) * (holding[coord] - human))
+            out[coord] = as_float((1.0 - scope.assist_fraction) * (holding[coord] - human))
     return out
 
 
@@ -614,7 +602,7 @@ def coupled_direction_changes(
     starts nor ends a change, as in the single-joint summary. A change is reported against the
     previous exactly solved pose in which that actuator had a non-zero force. The reason is
     FORCE_DIRECTION_CHANGE and the message carries the sampling note: nothing between two poses
-    is known (G8, Review Focus 5). A warning, never a failure.
+    is known (G8). A warning, never a failure.
     """
     changes: list[CoupledDirectionChange] = []
     last: dict[str, tuple[str, str]] = {}  # actuator -> (pose id, direction)

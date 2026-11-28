@@ -20,6 +20,8 @@ Read before working:
 3. `docs/superpowers/plans/2026-11-25-execution-schedule.md`: how the work splits into sessions (S0–S8), and the start and stop rules for each session.
 4. `docs/PROGRESS.md` (created in Task 1): where the last session stopped and what comes next. Read it first when resuming.
 
+Items 1–3 are local-only: `docs/superpowers/` is git-ignored and absent from a fresh clone. The tracked rules in this file are complete without them.
+
 **Status (2026-11-26):** Plan Tasks 1–20 are done (checkpoints `cp-1` to `cp-5`; M0–M3 plus the verification pack). What remains needs a person: the real attachment mapping (G0.2), the second-machine run (`docs/reproduce.md`), the physical review (`docs/physical-review-checklist.md`) and the bench check (`docs/bench-protocol.md`). `docs/PROGRESS.md` is the live record.
 
 `CLAUDE.md` and `AGENTS.md` already exist and satisfy plan Task 1 Step 3. Do not recreate or overwrite `CLAUDE.md`. Add new rules to `AGENTS.md`.
@@ -45,7 +47,7 @@ Keep each stage in its own module. Do not merge stages.
 
 - `src/griplab/core/`: pure NumPy/SciPy maths. It must never import `opensim`. `core/parsing.py` holds the field parsers shared by `case.py` and `sweep.py`.
 - `src/griplab/osim/`: everything that touches OpenSim.
-- `src/griplab/pipeline.py`, `report.py`, `cli.py`, `sensitivity.py`: orchestration, result bundles, the command line, the coarse-versus-fine sampling check and the sensitivity report (`run_report`).
+- `src/griplab/pipeline.py`, `results.py`, `reference.py`, `report.py`, `cli.py`, `sensitivity.py`: orchestration, the run-record dataclasses (`results.py`), the check against the preserved first-case reference (`reference.py`), result bundles, the command line, the coarse-versus-fine sampling check and the sensitivity report (`run_report`).
 - `scripts/sensitivity_report.py`: thin command-line wrapper around `sensitivity.run_report`; it writes `docs/reports/sensitivity-<date>.md`.
 - `reference/first-case/`: preserved original evidence. **Immutable.**
 - `cases/`: input case files (`griplab-case/0.1`).
@@ -54,7 +56,7 @@ Keep each stage in its own module. Do not merge stages.
 
 ## Commands
 
-Tests use paths relative to the repo root, and sessions may start in the parent folder. Shell state does not persist between tool calls, so start every command with all four of these lines (the first three, plus `PYTHONPATH`):
+Tests use paths relative to the repo root, and sessions may start in the parent folder. Shell state does not persist between tool calls, so start every command with all four of these lines:
 
 ```
 cd "C:/Users/michael/Michael Doc/All Coding/Claude code/Prosthetics_research/griplab"
@@ -104,7 +106,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
    - Results from the analytic backend and from placeholder mounts stay `synthetic_fixture`.
    - The placeholder hardware profile `synthetic-actuator-v0` has `hardware_source: synthetic_test_only`.
    - Never present any of these as `computed`.
-   - Placeholder attachment points (`mcp-dorsal`, `pip-dorsal` and `dip-dorsal`, listed in the plan's Global Constraints) stay labelled as placeholders until real mounting data (G0.2) exists.
+   - Placeholder attachment points (`mcp-dorsal`, `pip-dorsal` and `dip-dorsal`) stay labelled as placeholders until real mounting data (G0.2) exists.
 3. **Never clamp and succeed.**
    - Single joint: a force over a limit, or in the wrong direction, is reported at its required value as `infeasible`.
    - Coupled (G9): a bounded least-squares fallback is labelled `approximate` and `infeasible`, with every residual shown. It is never `exact` or `feasible`.
@@ -119,7 +121,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
 - Before claiming done, run with `--require-opensim` and report the real pass, skip and fail counts. Any skipped OpenSim test means "not verified on the real model".
 - Report any check that was not run as not run.
 - Compare finite-difference/solver values in tests with ≥1e-9 tolerance; exact checks only for exact arithmetic (see `docs/reproducibility-notes.md`, "CI versus local versions").
-- Stop at each review checkpoint (CP1–CP5 in the plan).
+- Stop at each review checkpoint (tags `cp-1`…`cp-5`).
   - Dispatch a fresh reviewer on the most capable model. Give it only the spec, the plan and `git diff <previous cp tag>..HEAD`. Never give it your own reports.
   - Continue once every finding is fixed or Michael waives it.
   - Rerun the tests with `--require-opensim`, then run `git tag cp-<n>`.

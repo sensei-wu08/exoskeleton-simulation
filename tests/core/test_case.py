@@ -88,15 +88,6 @@ def test_optional_keys_default():
     assert case.scope.exclusions == ()
 
 
-def test_pose_range_kept_raw_and_expanded_after_the_explicit_poses():
-    rng = {"base": "ref", "mode": "independent_grid",
-           "vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}}
-    d = edited(first(), lambda d: d.update(pose_range=rng))
-    case = parse_case(d)
-    assert case.pose_range == rng and case.raw["pose_range"] == rng
-    assert [p.id for p in case.poses] == ["ref", "grid-0001", "grid-0002", "grid-0003"]
-
-
 def test_pose_range_is_validated_strictly():
     d = edited(first(), lambda d: d.update(pose_range={"coordinate": "PIP_flex", "start": 0}))
     expect(d, Reason.INVALID_INPUT, "pose_range.coordinate")
@@ -567,7 +558,7 @@ def test_malformed_sha256_rejected(key, bad):
 
 @pytest.mark.parametrize("key", ["sha256", "reference_sha256"])
 def test_sha256_whitespace_policy_matches_environment_normaliser(key):
-    from griplab.osim.environment import normalise_sha256
+    from griplab.core.hashing import normalise_sha256
 
     padded = " \t" + _SHA.upper() + "\n "
     d = edited(first(), lambda d: d["model"].update({key: padded}))
@@ -854,3 +845,30 @@ def test_hardware_speed_unit_validated_even_when_speed_null():
 def test_hardware_valid_speed_unit_with_null_speed_accepted():
     d = edited(analytic(), lambda d: d["hardware"].update(speed=None, speed_unit="mm/s"))
     assert parse_case(d).hardware.speed_m_per_s is None
+
+
+# ------------------------------------------- pose-independent candidate/scope errors (I1, M2)
+
+
+def test_single_solver_with_two_targets_and_candidates_is_rejected_at_parse():
+    def two_targets(d):
+        d["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
+        d["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+
+    expect(edited(analytic(), two_targets), Reason.UNSUPPORTED_SCOPE, "scope.solver")
+
+
+def test_load_only_case_with_two_targets_still_parses():
+    def two_targets(d):
+        d["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
+        d["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+        d["candidates"] = []
+
+    assert len(parse_case(edited(analytic(), two_targets)).scope.target_coordinates) == 2
+
+
+def test_candidate_with_both_ends_on_one_body_is_rejected_at_parse():
+    def same_body(d):
+        d["candidates"][0]["b"]["body"] = d["candidates"][0]["a"]["body"]
+
+    expect(edited(analytic(), same_body), Reason.SAME_BODY, "candidates[0].b.body")

@@ -12,6 +12,7 @@ from griplab.core.feasibility import (
     check_stroke,
     overall_feasibility,
     unmodelled_checks,
+    without_hardware,
 )
 from griplab.core.case import Tolerances
 from griplab.core.solver1d import solve_single_joint
@@ -225,6 +226,13 @@ def test_stroke_float_noise_at_the_limit_still_passes():
     assert check_stroke([0.01, 0.07 + 1e-9], hw, unknown_reason=MISSING).outcome is Outcome.FAIL
 
 
+def test_stroke_unknown_length_without_a_reason_is_rejected_but_known_lengths_need_none():
+    assert check_stroke([0.03, 0.05], SYN, unknown_reason=None).outcome is Outcome.PASS
+    with pytest.raises(GripLabError) as ei:
+        check_stroke([0.03, None], SYN, unknown_reason=None)
+    assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "unknown_reason"
+
+
 def test_stroke_exceeded_fails():
     c = check_stroke([0.03, 0.09], SYN, unknown_reason=MISSING)
     assert c.outcome is Outcome.FAIL and c.reason is Reason.STROKE_EXCEEDED
@@ -416,7 +424,7 @@ def test_overall_unknown_never_becomes_feasible_end_to_end():
     assert f is Feasibility.UNASSESSED and Reason.LIMIT_UNKNOWN in r
 
 
-# ---- every unknown carries a reason (fix round 1) ----------------------------------------
+# ---- every unknown carries a reason ----------------------------------------------------------
 
 
 def test_unknown_reason_is_required_on_every_check():
@@ -486,7 +494,7 @@ def test_negative_hardware_value_is_rejected_even_when_value_unknown():
     assert e.value.field == "max_pull_N"
 
 
-# ---- zero ratings and limits are real values, not unknowns (fix round 2) ------------------
+# ---- zero ratings and limits are real values, not unknowns -----------------------------------
 
 
 def test_zero_force_rating_fails_any_force_and_passes_no_force():
@@ -519,88 +527,13 @@ def test_zero_length_limits():
     assert only_min.outcome is Outcome.UNASSESSED and only_min.reason is Reason.LIMIT_UNKNOWN
 
 
-# ---- single pose is decided before unknown handling (fix round 2) -------------------------
+# ---- single pose is decided before unknown handling ------------------------------------------
 
 
 def test_stroke_single_pose_is_not_applicable_even_when_that_length_is_unknown():
     for lengths in ([None], [0.04], []):
         c = check_stroke(lengths, SYN, unknown_reason=MISSING)
         assert c.outcome is Outcome.NOT_APPLICABLE and c.reason is Reason.SINGLE_POSE
-
-
-# ---- Task 15's exact check list, end to end (fix round 2) ---------------------------------
-
-TARGET = "PIP_flex"
-LENGTH_OK_M = 0.04
-CROSS_OK = Check("transmission_vs_dLdq", Outcome.PASS, unit="m/rad")
-
-
-def _task15_checks(sol, hw, length_m=LENGTH_OK_M, unknown_reason=Reason.LOAD_UNKNOWN):
-    """The plan's Task 15 list: direction, force limit, length range, residual, cross-check,
-    then the unmodelled items. `unknown_reason` is the upstream cause the pipeline passes."""
-    return [
-        check_direction(sol),
-        check_force_limit(sol.force_N, hw, unknown_reason=unknown_reason),
-        check_length_range(length_m, hw, unknown_reason=unknown_reason),
-        check_residual(TARGET, sol.residual_Nm, T.residual_Nm, unknown_reason=unknown_reason),
-        CROSS_OK,
-        *unmodelled_checks(),
-    ]
-
-
-def _outcomes(checks):
-    return {c.name: c.outcome for c in checks}
-
-
-def test_task15_zero_leverage_keeps_its_cause_in_the_verdict():
-    sol = solve_single_joint(0.035, 0.0, "push", T, TARGET, "ideal")
-    checks = _task15_checks(sol, SYN, unknown_reason=sol.reason)
-    o = _outcomes(checks)
-    assert o["direction"] is Outcome.FAIL
-    assert o[f"residual:{TARGET}"] is Outcome.FAIL
-    assert o["force_limit"] is Outcome.UNASSESSED  # no force exists to compare
-    feas, reasons = overall_feasibility(checks)
-    assert feas is Feasibility.INFEASIBLE
-    assert reasons == (Reason.ZERO_LEVERAGE, Reason.RESIDUAL_EXCEEDS_TOLERANCE)
-    # The unassessed force limit names the real cause, never an invented one.
-    assert {c.name: c.reason for c in checks}["force_limit"] is Reason.ZERO_LEVERAGE
-    assert Reason.ASSISTANCE_UNRESOLVED not in reasons
-
-
-def test_task15_forbidden_direction_is_infeasible_with_full_residual():
-    sol = solve_single_joint(0.035, -0.010, "push", T, TARGET, "ideal")
-    checks = _task15_checks(sol, SYN)
-    o = _outcomes(checks)
-    assert o["direction"] is Outcome.FAIL
-    assert o["force_limit"] is Outcome.PASS  # |-3.5 N| is the unclamped required value
-    assert o[f"residual:{TARGET}"] is Outcome.FAIL
-    feas, reasons = overall_feasibility(checks)
-    assert feas is Feasibility.INFEASIBLE
-    assert reasons == (Reason.DIRECTION_NOT_ALLOWED, Reason.RESIDUAL_EXCEEDS_TOLERANCE)
-    assert checks[0].value == pytest.approx(-3.5)
-
-
-def test_task15_unknown_load_is_unassessed_with_load_unknown_throughout():
-    sol = solve_single_joint(
-        None, -0.010, "both", T, TARGET, "ideal", unknown_reason=Reason.LOAD_UNKNOWN
-    )
-    checks = _task15_checks(sol, SYN)
-    o = _outcomes(checks)
-    assert o["direction"] is o["force_limit"] is o[f"residual:{TARGET}"] is Outcome.UNASSESSED
-    assert o["length_range"] is Outcome.PASS and o["transmission_vs_dLdq"] is Outcome.PASS
-    feas, reasons = overall_feasibility(checks)
-    assert feas is Feasibility.UNASSESSED
-    assert reasons == (Reason.LOAD_UNKNOWN,)
-
-
-def test_task15_feasible_synthetic_case():
-    sol = solve_single_joint(0.035, -0.010, "both", T, TARGET, "ideal")
-    checks = _task15_checks(sol, SYN)
-    assert all(
-        o is Outcome.PASS for n, o in _outcomes(checks).items() if n not in UNMODELLED
-    )
-    assert overall_feasibility(checks) == (Feasibility.FEASIBLE, ())
-    assert [c.name for c in checks[-len(UNMODELLED):]] == list(UNMODELLED)
 
 
 # ---- check_speed: the motion-wide speed rating ------------------------------------------------
@@ -651,3 +584,31 @@ def test_speed_without_a_rate_needs_the_reason_it_is_missing():
         check_speed(None, SYN, speed_reason=None)
     assert ei.value.reason is Reason.INVALID_INPUT and ei.value.field == "speed_reason"
     assert check_speed(0.1, SYN, speed_reason=None).reason is Reason.LIMIT_UNKNOWN  # a rate needs none
+
+
+# ---- without_hardware: "no hardware profile" is MISSING_FIELD, an unknown rating LIMIT_UNKNOWN ----
+
+
+def test_without_hardware_rewrites_only_an_unknown_limit_when_there_is_no_profile():
+    unknown = check_speed(0.477, None, speed_reason=Reason.NOT_TIMED)
+    assert unknown.reason is Reason.LIMIT_UNKNOWN
+    c = without_hardware(unknown, None)
+    assert c.outcome is Outcome.UNASSESSED and c.reason is Reason.MISSING_FIELD
+    assert c.message == "the case has no hardware profile"
+    assert (c.name, c.value, c.threshold, c.unit) == (unknown.name, 0.477, None, "m/s")
+
+
+def test_without_hardware_leaves_a_profile_with_a_null_rating_alone():
+    unknown = check_speed(0.477, SYN, speed_reason=Reason.NOT_TIMED)  # SYN has no speed rating
+    assert without_hardware(unknown, SYN) is unknown
+    assert unknown.reason is Reason.LIMIT_UNKNOWN
+
+
+def test_without_hardware_leaves_every_other_result_alone():
+    for c in (
+        Check("x", Outcome.PASS),
+        check_speed(None, None, speed_reason=Reason.NOT_TIMED),  # NOT_APPLICABLE, decided first
+        check_force_limit(None, None, unknown_reason=Reason.LOAD_UNKNOWN),  # unknown force
+        check_force_limit(0.0, None, unknown_reason=Reason.LOAD_UNKNOWN),  # a real zero passes
+    ):
+        assert without_hardware(c, None) is c

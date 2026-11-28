@@ -10,7 +10,7 @@ from griplab.osim.model import load_model
 COORD_KEYS = {"name", "motion_type", "locked", "dependent"}
 
 
-# --- the brief's test (verbatim) ----------------------------------------------------------------
+# --- the audit of the wrist model ----------------------------------------------------------------
 @pytest.mark.opensim
 def test_audit_wrist_model(model_path):
     a = audit_model(load_model(model_path, None))

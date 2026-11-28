@@ -6,7 +6,7 @@ case twice, the second time with ``refine_pose_range(pose_range, factor)``, and 
 finer run saw that the coarser one missed. A finer grid is still a set of discrete samples: no
 change here does not prove that nothing lies between the poses.
 
-``run_report`` (Task 20, G11) writes the whole sensitivity report: a numerical section (derivative
+``run_report`` writes the whole sensitivity report: a numerical section (derivative
 step, pose-sampling refinement, residual and near-zero-R thresholds) and a physical-assumption
 section (attachment points, load magnitude and direction, contact point). Every number in it comes
 from a pipeline run made while the report is written. A run that fails is shown as text with its
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import subprocess
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -31,6 +30,7 @@ from griplab.core.compare import compare_runs, peak_force_N, refine_pose_range
 from griplab.core.states import GripLabError, Reason, Source
 from griplab.core.sweep import SAMPLING_NOTE
 from griplab.pipeline import feasibility_source, hardware_label, mount_label, run_pipeline
+from griplab.reference import refuse_protected_output
 from griplab.results import RunResult
 
 
@@ -85,7 +85,7 @@ def sampling_sensitivity(
     )
 
 
-# ====================================================================== the report (Task 20)
+# ====================================================================== the report
 
 # A reported quantity: a number, or text saying why there is none ("unknown (...)", "failed (...)").
 Q = float | str
@@ -111,7 +111,7 @@ TABLE_RULE = "| --- | --- | --- | --- | --- | --- |"
 _OUTPUT_NAMES = {
     "holding": lambda coord: f"{coord} holding torque (N·m)",
     "R": lambda coord: f"actuator transmission R at {coord} (m/rad)",
-    "force": lambda coord: "Required actuator force (N)",
+    "force": lambda coord: "required actuator force (N)",
 }
 
 
@@ -327,10 +327,23 @@ def _range_text(case: Case) -> str:
     """The pose range of ``case`` in words, e.g. ``PIP_flex 0 to 90 deg, step 5 deg``."""
     if case.pose_range is None:
         return "no pose_range"
+    vary = case.pose_range["vary"]
+    if case.pose_range.get("mode") == "coordinated":  # every coordinate moves together; no step
+        spans = "; ".join(f"{name} {v['start']:g} to {v['stop']:g} {v['unit']}" for name, v in vary.items())
+        return f"{spans}, {case.pose_range['samples']} samples"
     return "; ".join(
         f"{name} {v['start']:g} to {v['stop']:g} {v['unit']}, step {v['step']:g} {v['unit']}"
-        for name, v in case.pose_range["vary"].items()
+        for name, v in vary.items()
     )
+
+
+def _refinement_text(case: Case) -> str:
+    """How ``sampling_sensitivity`` refines the sweep of ``case``, in words: a grid divides each
+    step, a coordinated path refines its samples as ``(samples - 1) * factor + 1``."""
+    factors = " and by ".join(map(str, REFINEMENT_FACTORS))
+    if case.pose_range is not None and case.pose_range.get("mode") == "coordinated":
+        return f"the sample spacing divided by {factors} (samples ({case.pose_range['samples']} − 1)·factor + 1)"
+    return f"the step divided by {factors}"
 
 
 def _judged_against(case: Case) -> str:
@@ -404,7 +417,8 @@ def _refinement_section(case: Case, factory) -> list[str]:
         "### Pose-sampling refinement",
         "",
         f"Case `{case.case_id}`: the sweep as written ({_range_text(case)}) against the "
-        "same sweep with the step divided by 2 and by 4, through `sampling_sensitivity`. Peak force is "
+        f"same sweep with {_refinement_text(case)}, "
+        "through `sampling_sensitivity`. Peak force is "
         "the maximum |force| over every pose of the run; stroke is the length range max(L) − min(L). "
         f"The value is the finer run's, the change is "
         f"against the coarse run. Note: {note}.",
@@ -600,34 +614,15 @@ def _physical_section(case: Case, factory, base: _Probe) -> list[str]:
 
 def _git_state() -> str:
     """The HEAD commit of the repo, and whether the working tree has uncommitted changes."""
-    def git(*args: str) -> str | None:
-        try:
-            done = subprocess.run(
-                ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        return done.stdout.strip() if done.returncode == 0 else None
+    from griplab.osim.environment import environment_identity  # pure: it never imports opensim
 
-    commit, status = git("rev-parse", "HEAD"), git("status", "--porcelain")
-    if not commit:
+    ident = environment_identity(with_opensim=False)
+    commit, dirty = ident["git_commit"], ident["git_dirty"]
+    if commit is None:
         return "unavailable (git could not be run here)"
-    if status is None:
+    if dirty is None:
         return f"{commit} (working-tree state unknown)"
-    return f"{commit} ({'uncommitted changes in the working tree' if status else 'working tree clean'})"
-
-
-def _check_output(out: Path, model_file: Path | None) -> None:
-    """Never write over the model file or into the preserved ``reference/`` directory."""
-    from griplab.reference import DEFAULT_REFERENCE_PATH
-
-    reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
-    if out == reference_dir or reference_dir in out.parents:
-        raise GripLabError(
-            Reason.INVALID_INPUT, f"refusing to write inside the preserved reference directory: {out}", "out"
-        )
-    if model_file is not None and out == model_file:
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
+    return f"{commit} ({'uncommitted changes in the working tree' if dirty else 'working tree clean'})"
 
 
 def _header(
@@ -690,7 +685,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
             f"`{ANALYTIC_CASE}`",
             f"`{ANALYTIC_CASE}` plus a PIP_flex 0-90 deg `pose_range` built in code",
         )
-        _check_output(out, None)
+        refuse_protected_output(out, None, "out")
         factory: Callable[[], KinematicsBackend] = PlanarFinger
         backend_source = PlanarFinger.source
         model_lines = ["- Model: none (the analytic backend uses no model)"]
@@ -702,12 +697,12 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         single, sweep = load_case(REPO_ROOT / SINGLE_CASE), load_case(REPO_ROOT / SWEEP_CASE)
         files = (f"`{SINGLE_CASE}`", f"`{SWEEP_CASE}`")
         model_file = resolve_model_path(single, None if model is None else str(model))
-        _check_output(out, model_file)
+        refuse_protected_output(out, model_file, "out")
         lm = load_model(model_file, single.model.sha256, single.model.allow_hash_mismatch)
         factory = lambda: OpenSimBackend(lm)  # a fresh backend for every run
         backend_source = OpenSimBackend.source
         model_lines = [
-            f"- Model path: `{lm.path.resolve()}`",
+            f"- Model file: `{lm.path.name}`",
             f"- Model SHA-256: `{lm.sha256}` (hash check against the case's pinned hash: {lm.hash_status})",
             f"- OpenSim version: {lm.opensim_version}",
         ]

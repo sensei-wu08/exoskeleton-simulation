@@ -1,6 +1,6 @@
-"""Run-result dataclasses shared by the pipeline (Task 11) and the report (Task 10).
+"""Run-result dataclasses shared by the pipeline and the report.
 
-Pure Python; no opensim. Types from later tasks are string annotations only.
+Pure Python; no opensim.
 """
 
 from __future__ import annotations
@@ -65,6 +65,9 @@ class RunResult:
     # A coupled sweep's per-actuator force direction changes (``CoupledDirectionChange``, reason
     # FORCE_DIRECTION_CHANGE): warnings with pose ids and the sampling note, never failures.
     coupled_warnings: list = field(default_factory=list)
+    # Why a declared reference (``model.reference_sha256``) produced no check on any pose, or
+    # None when none was declared or a pose was checked. The CLI head line flags it.
+    reference_uncompared: str | None = None
 
     @property
     def n_failed_poses(self) -> int:

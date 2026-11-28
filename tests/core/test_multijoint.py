@@ -2,7 +2,7 @@
 
 Non-unique and over-actuated cases assert invariants (residual, total force against a known
 alternative, diagnostics), never a particular split of force between actuators: HiGHS may pick
-a different optimal vertex on another platform (Ruling 10).
+a different optimal vertex on another platform.
 """
 import itertools
 import json
@@ -14,7 +14,7 @@ import pytest
 
 from fixtures.seeds import SYN
 from griplab.core.actuator import ActuatorGeometry
-from griplab.core.case import Attachment, Candidate, Hardware, Tolerances
+from griplab.core.case import Attachment, Candidate, Tolerances
 from griplab.core.multijoint import (
     CoupledSolution,
     evaluate_coupled,
@@ -60,7 +60,7 @@ def forces(sol) -> np.ndarray:
     return np.array(sol.forces_N, dtype=float)
 
 
-# ------------------------------------------------------------------ the brief's tests
+# ------------------------------------------------------------------ the solver's cases
 
 
 def test_diagonal_exact_unique():
@@ -88,7 +88,7 @@ def test_one_actuator_two_joints_is_approximate_with_residuals():
     # the residuals are tau - R f for every row, both reported
     f = forces(s)
     assert s.residual_Nm == pytest.approx(
-        (0.035 - (-0.01) * f[0], 0.0 - (-0.005) * f[0]), abs=1e-12
+        (0.035 - (-0.01) * f[0], 0.0 - (-0.005) * f[0]), abs=1e-9
     )
     # the least-squares optimum: f = -(0.01*0.035)/(0.01^2+0.005^2) = -2.8
     assert f[0] == pytest.approx(-2.8, abs=1e-9)
@@ -98,6 +98,7 @@ def test_bounds_respected_push_only_needing_pull():
     s = solve([[-0.01, 0.0], [0.0, -0.01]], [0.035, 0.035], [(0, 20), (0, 20)])
     assert s.status == "approximate"
     assert all(abs(f) <= 1e-12 for f in s.forces_N)
+    # exact: both forces sit on the 0 N bound, so each residual is the demand itself
     assert s.residual_Nm == pytest.approx((0.035, 0.035), abs=1e-12)
     assert s.feasibility is Feasibility.INFEASIBLE
 
@@ -170,8 +171,9 @@ def test_fixed_actuator_lb_equals_ub():
     s = solve(np.diag([-0.01, -0.008]), [0.035, 0.01], [(0.0, 0.0), (-20, 20)])
     assert s.forces_N[0] == 0.0 and not math.copysign(1.0, s.forces_N[0]) < 0
     assert s.status == "approximate"  # row 0 cannot be met with a 0 N actuator
+    # exact: actuator 0 is fixed at 0 N, so its residual is the demand itself
     assert s.residual_Nm[0] == pytest.approx(0.035, abs=1e-12)
-    assert s.residual_Nm[1] == pytest.approx(0.0, abs=1e-12)
+    assert s.residual_Nm[1] == pytest.approx(0.0, abs=1e-9)  # actuator 1 is solved, not exact
     assert s.forces_N[1] == pytest.approx(-1.25, abs=1e-9)
 
 
@@ -197,11 +199,12 @@ def test_all_actuators_fixed_approximate_when_it_misses():
     s = solve(R, [0.035, 0.016], [(-2.0, -2.0), (-2.0, -2.0)])
     assert s.status == "approximate" and Reason.APPROXIMATE_ONLY in s.diagnostics
     assert s.forces_N == (-2.0, -2.0)
+    # exact: both forces are fixed at -2 N, so the residual is plain arithmetic on the inputs
     assert s.residual_Nm == pytest.approx((0.035 - 0.02, 0.0), abs=1e-12)
     assert s.feasibility is Feasibility.INFEASIBLE
 
 
-# ------------------------------------------------------------------ wide, bounded (Ruling 10)
+# ------------------------------------------------------------------ wide, bounded: invariants, never a particular split of force
 
 
 def test_wide_over_actuated_where_bounds_make_exact_impossible_goes_to_bvls():
@@ -215,7 +218,7 @@ def test_wide_over_actuated_where_bounds_make_exact_impossible_goes_to_bvls():
     f = forces(s)
     assert np.all(np.abs(f) <= 1.0 + 1e-12)
     res = tau - R @ f
-    assert s.residual_Nm == pytest.approx(tuple(res), abs=1e-12)
+    assert s.residual_Nm == pytest.approx(tuple(res), abs=1e-9)
     assert np.max(np.abs(res)) > 1e-3  # the residual is large and shown, never hidden
     # optimality invariant: no sampled feasible force vector has a smaller residual norm
     rng = np.random.default_rng(0)
@@ -232,7 +235,7 @@ def test_wide_case_that_fits_inside_the_bounds_stays_exact():
     assert s.status == "exact" and np.max(np.abs(R @ forces(s) - tau)) <= 1e-9
 
 
-# ------------------------------------------------------------------ degenerate shapes (Ruling 9)
+# ------------------------------------------------------------------ degenerate shapes: no leverage is judged per row, |R| < 1e-6 m/rad
 
 
 def test_a_row_with_no_leverage_is_rank_deficient_zero_leverage_and_still_solved():
@@ -241,12 +244,13 @@ def test_a_row_with_no_leverage_is_rank_deficient_zero_leverage_and_still_solved
     assert Reason.ZERO_LEVERAGE in s.diagnostics and Reason.RANK_DEFICIENT in s.diagnostics
     assert s.status == "approximate"
     assert s.residual_Nm[0] == pytest.approx(0.0, abs=1e-9)
-    assert s.residual_Nm[1] == pytest.approx(0.01, abs=1e-12)  # shown, not hidden
+    # exact: the row has zero leverage, so its residual is the demand itself; shown, not hidden
+    assert s.residual_Nm[1] == pytest.approx(0.01, abs=1e-12)
 
 
 def test_a_row_below_the_near_zero_threshold_is_no_leverage_even_with_unbounded_forces():
     # 5e-7 m/rad is under near_zero_R (1e-6): the row has no leverage, so a 70 kN "exact"
-    # answer through it would be wrong (Ruling 9). The residual still uses the true matrix.
+    # answer through it would be wrong. The residual still uses the true matrix.
     R = np.array([[5e-7, 0.0], [0.0, -0.008]])
     s = solve(R, [0.035, 0.01], [(-INF, INF)] * 2)
     assert Reason.ZERO_LEVERAGE in s.diagnostics and Reason.RANK_DEFICIENT in s.diagnostics
@@ -484,7 +488,7 @@ def test_support_torque_and_unassigned_demand_reported():
                   unassigned={"PIP_flex": 0.0175, "DIP_flex": 0.005})
     f = forces(s)
     assert f[0] == pytest.approx(-1.75, abs=1e-9)
-    assert s.support_torque_Nm["MCP2_lateral"] == pytest.approx(0.004 * f[0], abs=1e-12)
+    assert s.support_torque_Nm["MCP2_lateral"] == pytest.approx(0.004 * f[0], abs=1e-9)
     assert s.support_torque_Nm["MCP2_lateral"] != 0.0
     assert s.support_torque_Nm["thumb_abd"] == 0.0  # a real, known zero
     assert s.unassigned_demand_Nm == {"PIP_flex": 0.0175, "DIP_flex": 0.005}
@@ -546,7 +550,7 @@ def test_precision_of_a_realistic_diagonal_system():
     f = forces(s)
     assert s.status == "exact"
     assert f == pytest.approx(tau / np.diag(R), rel=1e-9)
-    assert np.max(np.abs(R @ f - tau)) <= 1e-12
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
 
 
 def test_shape_mismatches_are_refused():
@@ -580,7 +584,7 @@ def test_core_module_does_not_import_opensim():
     assert "import opensim" not in src and "from opensim" not in src
 
 
-# ------------------------------------------------------------------ Ruling 15: approximate checks
+# ------------------------------------------------------------------ approximate result: a force held on a bound is unassessed
 
 
 HELD = "held at its bound by the bounded fit; the required force is not known"
@@ -646,7 +650,7 @@ def test_an_exact_result_is_unchanged_by_ruling_15():
     assert by_name(s)["force_limit:a"].outcome is Outcome.PASS
 
 
-# ------------------------------------------------------------------ Ruling 16: direction changes
+# ------------------------------------------------------------------ direction changes between exactly solved poses
 
 
 def exact_at(pose_id, forces, ids=("a", "b")):

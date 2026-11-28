@@ -99,3 +99,10 @@ class GripLabError(Exception):
     def __reduce__(self):
         # Exception.args is (message,), so the default unpickle would call GripLabError(message).
         return (self.__class__, (self.reason, self.message, self.field))
+
+
+# Status of a coupled (multi-actuator) solution. Defined here, below both core/multijoint.py
+# (which re-exports them) and core/sweep.py (which multijoint imports), so neither needs the other.
+STATUS_EXACT = "exact"
+STATUS_APPROXIMATE = "approximate"
+STATUS_UNASSESSED = "unassessed"

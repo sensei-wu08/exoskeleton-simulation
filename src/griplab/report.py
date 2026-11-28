@@ -20,12 +20,16 @@ from typing import Any
 
 import numpy as np
 
+from griplab.core.feasibility import unmodelled_checks
+from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import pose_set_record, series_rows  # noqa: F401 (series_rows re-exported)
+from griplab.core.sweep import STATUS_OK, pose_set_record
 from griplab.reference import ReferenceRecord
 from griplab.results import RunResult
 
-REPORT_SCHEMA = "griplab-report/0.1"
+# 0.2: ``unmodelled_checks`` now lists the six physical-review checks (0.1 held the scope
+# exclusions, which moved to ``scope_exclusions``); ``reference_uncompared`` was added.
+REPORT_SCHEMA = "griplab-report/0.2"
 
 UNITS = {"angle": "rad", "length": "m", "force": "N", "torque": "N·m", "transmission": "m/rad"}
 
@@ -42,7 +46,7 @@ _BUNDLE_FILES = ("report.json", "per_pose.csv", "series.csv")
 def _float(x: float) -> float:
     if not math.isfinite(x):
         raise ValueError(f"non-finite number {x!r} cannot be written to the output")
-    return x + 0.0  # -0.0 -> 0.0
+    return as_float(x)  # -0.0 -> 0.0
 
 
 def to_jsonable(obj: Any) -> Any:
@@ -227,6 +231,7 @@ def build_report(
             "point_local_m": load.point_local_m,
             "force_frame": load.force_frame,
             "force_input_N": load.force_N,
+            "source": load.source,
         },
         "units": dict(UNITS),
         "coordinate_order": list(case.scope.demand_coordinates),
@@ -247,8 +252,16 @@ def build_report(
         "reference_comparison": None
         if ref_check is None
         else {"source": Source.REFERENCE, "record": reference, "check": ref_check},
+        # Why a declared reference was not compared (null: none declared, or it was compared).
+        # ``reference_comparison`` is null in both cases; this is the reason beside that null.
+        "reference_uncompared": run.reference_uncompared,
         "physical_validation": "unassessed",
+        # The physical-review checks (collision, clearance, ...), listed in every report, also
+        # one with no candidates. ``scope_exclusions`` is the case's modelling exclusions.
         "unmodelled_checks": [
+            {"name": c.name, "outcome": c.outcome, "reason": c.reason} for c in unmodelled_checks()
+        ],
+        "scope_exclusions": [
             {"name": item, "outcome": Outcome.UNASSESSED, "reason": Reason.NOT_MODELLED}
             for item in case.scope.exclusions
         ],
@@ -291,7 +304,7 @@ def _check_series_rows(rows: list[dict]) -> None:
             k in r and (r[k] is None or r[k] == "") for k in ("force_N", "length_m", "residual_Nm")
         )
         status = _cell(r.get("status"))
-        if unknown and status in ("", "ok"):
+        if unknown and status in ("", STATUS_OK):
             raise ValueError(
                 f"series row {i}: an empty numeric cell needs a status that names the reason "
                 f"(unknown is never written without a reason)"

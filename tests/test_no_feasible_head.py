@@ -16,7 +16,8 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 from griplab.pipeline import per_pose_rows, run_pipeline
-from fixtures.planar import planar_sweep_raw, raw_analytic
+from fixtures.helpers import run_cli_analytic
+from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_analytic
 
 NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
 # Generous ratings: every pose and the whole motion are feasible.
@@ -32,12 +33,8 @@ def _hw(**changes):
 
 
 def _run(tmp_path, raw, name, capsys):
-    case = tmp_path / f"{name}.json"
-    case.write_text(json.dumps(raw))
-    out = tmp_path / f"out-{name}"
-    code = cli.main(["run", str(case), "--out", str(out), "--backend", "analytic"])
-    lines = capsys.readouterr().out.splitlines()
-    (bundle,) = [p for p in out.iterdir() if not p.name.startswith(".")]
+    code, lines = run_cli_analytic(tmp_path, raw, name, capsys)
+    (bundle,) = [p for p in (tmp_path / f"out-{name}").iterdir() if not p.name.startswith(".")]
     return code, lines, json.loads((bundle / "report.json").read_text(encoding="utf-8"))
 
 
@@ -141,7 +138,7 @@ def test_not_applicable_is_never_feasible_so_the_head_is_never_ok():
     assert head == NO_FEASIBLE + " 20 pose(s) run, 0 infeasible, 0 unassessed, 2 not applicable [synthetic_fixture]"
 
 
-def test_the_head_and_feasible_candidates_cannot_disagree(tmp_path, capsys):
+def test_the_head_and_feasible_candidates_cannot_disagree():
     from griplab.report import feasible_candidates
 
     run = run_pipeline(parse_case(_two_candidates(planar_sweep_raw(hardware=GOOD_HW))), PlanarFinger())
@@ -200,8 +197,7 @@ def test_partial_wins_over_no_feasible(tmp_path, capsys):
 
 def test_candidate_errors_win_over_no_feasible(tmp_path, capsys):
     raw = _single(max_push=1, max_pull=1)
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
+    make_endpoints_coincident(raw)
     code, lines, _ = _run(tmp_path, raw, "caderr", capsys)
     assert code == 0 and lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
     assert not any("NO FEASIBLE" in ln for ln in lines)
@@ -324,9 +320,9 @@ def test_coupled_set_is_feasible_only_if_every_pose_is():
 
 
 def test_coupled_precedence_candidate_errors_win_over_no_feasible(tmp_path, capsys):
-    from test_coupled_pipeline import C_PIP, cand
+    from test_coupled_pipeline import C_COINCIDENT, C_PIP
 
-    bad = cand("same", "Iphalanx1", (0.0, 0.0, 0.0), "Iphalanx1", (0.0, 0.0, 0.0))
+    bad = C_COINCIDENT
     code, lines, rep = _run(tmp_path, _coupled(candidates=[C_PIP, bad]), "cerr", capsys)
     assert code == 0 and lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
     assert rep["feasible_candidates"] == []

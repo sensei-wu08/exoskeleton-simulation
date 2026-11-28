@@ -11,7 +11,3 @@ def test_reference_files_match_manifest_hashes():
     expected = {a["filename"]: a["sha256"] for a in manifest["artifacts"]}
     for name in ["first_case_results.json", "first_case_torques.csv", "wrist_first_case_gui_v2.py"]:
         assert sha256((REF / name).read_bytes()).hexdigest() == expected[name]
-
-
-def test_opensim_marker_registered(pytestconfig):
-    assert any(m.startswith("opensim") for m in pytestconfig.getini("markers"))

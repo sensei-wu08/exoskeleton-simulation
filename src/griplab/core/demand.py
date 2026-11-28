@@ -12,6 +12,7 @@ import numpy as np
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import PointLoad, Scope, Tolerances
 from griplab.core.kinematics import holding_torques, step_check
+from griplab.core.parsing import as_float, as_vec3
 from griplab.core.states import Check, GripLabError, Outcome, Reason
 
 
@@ -30,16 +31,7 @@ class Demand:
     assumptions: dict
 
 
-def _f(x) -> float:
-    """Plain float; adding 0.0 turns -0.0 into 0.0 so exact zeros print and compare as 0.0."""
-    return float(x) + 0.0
-
-
-def _vec3(v) -> tuple[float, float, float]:
-    return (_f(v[0]), _f(v[1]), _f(v[2]))
-
-
-def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
+def validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
     """Fail with the case-file path of the bad input, not the bad name (the backends only know the name)."""
     if load.body == "ground":
         raise GripLabError(
@@ -56,7 +48,7 @@ def _validate_load_inputs(backend: KinematicsBackend, load: PointLoad) -> None:
         raise GripLabError(err.reason, err.message, "load.force_frame")
 
 
-def _validate_demand_coordinates(backend: KinematicsBackend, coords: tuple[str, ...]) -> None:
+def validate_demand_coordinates(backend: KinematicsBackend, coords: tuple[str, ...]) -> None:
     """Every demand coordinate must be a known, independent coordinate (checked with or without a load)."""
     independent = set(backend.independent_coordinates())
     for c in coords:
@@ -103,7 +95,7 @@ def compute_demand(
             "scope.target_coordinates",
         )
 
-    _validate_demand_coordinates(backend, coords)
+    validate_demand_coordinates(backend, coords)
     if load is None:
         return Demand(
             force_frame=None,
@@ -119,7 +111,7 @@ def compute_demand(
             assumptions=assumptions,
         )
 
-    _validate_load_inputs(backend, load)
+    validate_load_inputs(backend, load)
     force = np.asarray(backend.vector_to_ground(load.force_frame, load.force_N), dtype=np.float64)
     point = np.asarray(backend.point_in_ground(load.body, load.point_local_m), dtype=np.float64)
     coarse_step, fine_step = tol.steps_rad
@@ -141,12 +133,12 @@ def compute_demand(
             else "non-finite torque"
         )
         raise GripLabError(
-            Reason.STEP_CHECK_FAILED,
+            check.reason or Reason.STEP_CHECK_FAILED,  # NON_FINITE stays NON_FINITE
             f"holding torque not stable between derivative steps {tol.steps_rad!r} rad "
             f"({detail}): {check.message}",
         )
 
-    holding = tuple(_f(t) for t in tau_fine)
+    holding = tuple(as_float(t) for t in tau_fine)
     by_coord = dict(zip(coords, holding))
     assistance: list[float | None] = []
     for c in targets:
@@ -154,7 +146,7 @@ def compute_demand(
         if human is None:
             assistance.append(None)
         else:
-            assistance.append(_f(scope.assist_fraction * (by_coord[c] - human)))
+            assistance.append(as_float(scope.assist_fraction * (by_coord[c] - human)))
     unresolved = any(a is None for a in assistance)
 
     return Demand(
@@ -163,9 +155,9 @@ def compute_demand(
         holding_Nm=holding,
         target_coordinates=targets,
         assistance_Nm=tuple(assistance),
-        contact_point_ground_m=_vec3(point),
-        force_ground_N=_vec3(force),
-        jacobian_m_per_rad=tuple(_vec3(row) for row in J_fine),
+        contact_point_ground_m=as_vec3(point),
+        force_ground_N=as_vec3(force),
+        jacobian_m_per_rad=tuple(as_vec3(row) for row in J_fine),
         step_check=check,
         reason=Reason.ASSISTANCE_UNRESOLVED if unresolved else None,
         assumptions=assumptions,

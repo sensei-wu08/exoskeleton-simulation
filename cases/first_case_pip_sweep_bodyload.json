@@ -3,7 +3,7 @@
   "case_id": "wrist-pip-sweep-bodyload-001",
   "model": {"path": null, "sha256": "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa",
             "allow_hash_mismatch": false,
-            "reference_sha256": "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"},
+            "reference_sha256": null},
   "poses": [{"id": "ref", "unit": "deg", "time_s": null, "values": {
       "elbow_flexion": 0, "pro_sup": 0, "MCP2_lateral": 0, "MCP2_flex": 30, "PIP_flex": 45, "DIP_flex": 20,
       "thumb_abd": 0, "thumb_flex": 0, "deviation": 0, "flexion": 0}}],

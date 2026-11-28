@@ -25,7 +25,7 @@ def _q(b):
     return [q.get(i) for i in range(q.size())]
 
 
-# --- the brief's tests ----------------------------------------------------------------------------
+# --- reference point, coordinate rules, pose setting --------------------------------------------
 
 def test_reference_contact_point(backend, first_case):
     backend.set_pose(first_case.poses[0].values_rad)
@@ -40,14 +40,14 @@ def test_ten_independent_coordinates(backend, first_case):
     assert set(backend.independent_coordinates()) == first_case_pose_names
 
 
-def test_out_of_range_rejected_not_clamped(backend, first_case):  # Review Focus 1
+def test_out_of_range_rejected_not_clamped(backend, first_case):
     pose = dict(first_case.poses[0].values_rad, PIP_flex=math.radians(120))
     with pytest.raises(GripLabError) as e:
         backend.set_pose(pose)
     assert e.value.reason is Reason.INVALID_INPUT and "PIP_flex" in str(e.value)
 
 
-def test_missing_coordinate_rejected(backend, first_case):  # Review Focus 2
+def test_missing_coordinate_rejected(backend, first_case):
     pose = dict(first_case.poses[0].values_rad); del pose["thumb_flex"]
     with pytest.raises(GripLabError) as e:
         backend.set_pose(pose)
@@ -150,8 +150,10 @@ def test_dependent_coordinate_as_target_rejected(backend, first_case):
 
 
 def test_range_boundaries_accepted(backend, first_case):   # stored limits are rounded; 1e-6 rad slack
-    backend.set_pose(dict(first_case.poses[0].values_rad, PIP_flex=math.radians(-5)))
-    backend.set_pose(dict(first_case.poses[0].values_rad, deviation=math.radians(35)))
+    for name, bound_deg in (("PIP_flex", -5), ("deviation", 35)):
+        asked = dict(first_case.poses[0].values_rad, **{name: math.radians(bound_deg)})
+        got = backend.set_pose(asked)
+        assert got[name] == pytest.approx(math.radians(bound_deg), abs=1e-9)
 
 
 # --- protocol details (mirroring the analytic backend) -------------------------------------------

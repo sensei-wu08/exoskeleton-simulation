@@ -4,12 +4,12 @@ Usage: python check_test_floor.py <pytest.log> [min_passed] [max_skipped]
 
 CI has no OpenSim, so the OpenSim tests skip there. This floor stops a silent drop (a whole
 folder not collected, an import error turned into a skip) from looking like a green run.
-Reads pytest's own summary line, e.g. ``993 passed, 109 skipped in 40.12s``.
+Reads pytest's own summary line, e.g. ``1204 passed, 110 skipped in 40.12s``.
 """
 import re
 import sys
 
-MIN_PASSED = 900
+MIN_PASSED = 1150
 MAX_SKIPPED = 150
 
 

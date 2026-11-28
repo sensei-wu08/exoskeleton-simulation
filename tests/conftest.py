@@ -162,8 +162,3 @@ def finger0():
     f = PlanarFinger()
     f.set_pose({n: 0.0 for n in f.independent_coordinates()})
     return f
-
-
-@pytest.fixture
-def finger_at_zero(finger0):
-    return finger0

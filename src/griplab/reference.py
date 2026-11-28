@@ -143,18 +143,9 @@ def reference_applies(case: Case, pose: NamedPose, ref: ReferenceRecord, backend
     )
 
 
-def reference_not_applicable_check() -> Check:
-    """The check to record for a pose or backend the reference does not cover; never a failure."""
-    return Check(
-        name=REFERENCE_CHECK_NAME,
-        outcome=Outcome.NOT_APPLICABLE,
-        reason=Reason.UNSUPPORTED_SCOPE,
-        message="the preserved reference covers only the first-case pose and load on a computed backend",
-    )
-
-
 def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 1e-9) -> Check:
     """Compare holding torques to the reference: value is the max abs difference (N·m).
+    Only the holding torques are compared; the reference contact point is not.
 
     PASS when value <= abs_tol, else FAIL with REFERENCE_MISMATCH. NOT_APPLICABLE (never
     raises) when the demand has no holding torques (LOAD_UNKNOWN) or a different coordinate
@@ -190,7 +181,10 @@ def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 
         )
     value = max(abs(a - b) for a, b in zip(demand.holding_Nm, ref.holding_Nm))
     if value <= abs_tol:
-        return Check(REFERENCE_CHECK_NAME, Outcome.PASS, value, abs_tol, "N·m")
+        return Check(
+            REFERENCE_CHECK_NAME, Outcome.PASS, value, abs_tol, "N·m",
+            message="holding torques match the reference; the contact point is not compared",
+        )
     return Check(
         REFERENCE_CHECK_NAME,
         Outcome.FAIL,
@@ -198,7 +192,8 @@ def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 
         abs_tol,
         "N·m",
         Reason.REFERENCE_MISMATCH,
-        f"holding torques differ from the reference by {value!r} N·m (tolerance {abs_tol!r})",
+        f"holding torques differ from the reference by {value!r} N·m (tolerance {abs_tol!r}); "
+        "only the holding torques are compared, not the contact point",
     )
 
 
@@ -233,3 +228,22 @@ def original_model_sha256(reference_path: Path = DEFAULT_REFERENCE_PATH) -> str:
         Reason.INVALID_INPUT,
         f"{manifest} has no valid {ORIGINAL_MODEL_FILENAME} sha256 entry",
     )
+
+
+def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> None:
+    """Never write over the model file or into the repo's ``reference/`` directory (hard rule 6).
+
+    One guard for ``run``, ``smoke``, ``audit`` and the sensitivity report (it lives here, below both
+    ``cli`` and ``sensitivity``, because it needs the reference directory). ``model_file`` is None
+    when no model is involved. ``field`` names the offending option in the error.
+    """
+    target = Path(path).resolve()
+    reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
+    if target == reference_dir or reference_dir in target.parents:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"refusing to write inside the preserved reference directory: {target}",
+            field,
+        )
+    if model_file is not None and target == Path(model_file).resolve():
+        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)

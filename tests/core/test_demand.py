@@ -16,13 +16,6 @@ LENGTHS = (0.045, 0.025, 0.020)
 
 
 @pytest.fixture
-def finger_at_zero():
-    f = PlanarFinger(LENGTHS)
-    f.set_pose({n: 0.0 for n in COORDS})
-    return f
-
-
-@pytest.fixture
 def finger_mcp90():
     f = PlanarFinger(LENGTHS)
     f.set_pose({"MCP2_flex": math.pi / 2, "PIP_flex": 0.0, "DIP_flex": 0.0})
@@ -46,8 +39,8 @@ def scope():
     )
 
 
-def test_planar_holding_equals_lever_arms(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+def test_planar_holding_equals_lever_arms(finger0, load, scope):
+    d = compute_demand(finger0, load, scope, Tolerances())
     assert isinstance(d, Demand)
     assert d.coordinate_order == COORDS
     assert d.holding_Nm == pytest.approx((0.080, 0.035, 0.010), abs=1e-9)
@@ -62,8 +55,8 @@ def test_planar_holding_equals_lever_arms(finger_at_zero, load, scope):
     assert len(d.jacobian_m_per_rad) == 3 and all(len(r) == 3 for r in d.jacobian_m_per_rad)
 
 
-def test_output_is_plain_python_floats(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+def test_output_is_plain_python_floats(finger0, load, scope):
+    d = compute_demand(finger0, load, scope, Tolerances())
     flat = list(d.holding_Nm) + list(d.assistance_Nm) + list(d.contact_point_ground_m)
     flat += list(d.force_ground_N) + [x for row in d.jacobian_m_per_rad for x in row]
     assert all(type(x) is float for x in flat)
@@ -71,33 +64,33 @@ def test_output_is_plain_python_floats(finger_at_zero, load, scope):
     assert isinstance(d.holding_Nm, tuple) and isinstance(d.jacobian_m_per_rad, tuple)
 
 
-def test_zero_double_reverse_load_scaling(finger_at_zero, load, scope):
+def test_zero_double_reverse_load_scaling(finger0, load, scope):
     tol = Tolerances()
-    base = compute_demand(finger_at_zero, load, scope, tol).holding_Nm
-    zero = compute_demand(finger_at_zero, replace(load, force_N=(0.0, 0.0, 0.0)), scope, tol)
+    base = compute_demand(finger0, load, scope, tol).holding_Nm
+    zero = compute_demand(finger0, replace(load, force_N=(0.0, 0.0, 0.0)), scope, tol)
     assert zero.holding_Nm == (0.0, 0.0, 0.0)
     assert all(math.copysign(1.0, x) == 1.0 for x in zero.holding_Nm)  # no -0.0
     assert zero.assistance_Nm == (0.0,) and math.copysign(1.0, zero.assistance_Nm[0]) == 1.0
     assert zero.step_check.outcome is Outcome.PASS
-    twice = compute_demand(finger_at_zero, replace(load, force_N=(0.0, -2.0, 0.0)), scope, tol)
+    twice = compute_demand(finger0, replace(load, force_N=(0.0, -2.0, 0.0)), scope, tol)
     assert twice.holding_Nm == pytest.approx(tuple(2 * x for x in base), abs=1e-9)
-    rev = compute_demand(finger_at_zero, replace(load, force_N=(0.0, 1.0, 0.0)), scope, tol)
+    rev = compute_demand(finger0, replace(load, force_N=(0.0, 1.0, 0.0)), scope, tol)
     assert rev.holding_Nm == pytest.approx(tuple(-x for x in base), abs=1e-9)
 
 
-def test_unknown_human_contribution_stays_unresolved(finger_at_zero, load, scope):
+def test_unknown_human_contribution_stays_unresolved(finger0, load, scope):
     s = replace(scope, human_contribution_Nm={"PIP_flex": None})
-    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    d = compute_demand(finger0, load, s, Tolerances())
     assert d.assistance_Nm == (None,) and d.holding_Nm is not None
 
 
-def test_missing_human_contribution_stays_unresolved(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, replace(scope, human_contribution_Nm={}), Tolerances())
+def test_missing_human_contribution_stays_unresolved(finger0, load, scope):
+    d = compute_demand(finger0, load, replace(scope, human_contribution_Nm={}), Tolerances())
     assert d.assistance_Nm == (None,) and d.holding_Nm is not None
 
 
-def test_unknown_load(finger_at_zero, scope):
-    d = compute_demand(finger_at_zero, None, scope, Tolerances())
+def test_unknown_load(finger0, scope):
+    d = compute_demand(finger0, None, scope, Tolerances())
     assert d.holding_Nm is None and d.reason is Reason.LOAD_UNKNOWN
     assert d.step_check.outcome is Outcome.UNASSESSED
     assert d.step_check.name == "derivative_step"
@@ -119,20 +112,20 @@ def test_body_frame_load_rotates_with_finger(finger_mcp90, load, scope):
     assert d.holding_Nm == pytest.approx((0.080, 0.035, 0.010), abs=1e-9)
 
 
-def test_human_contribution_subtracted(finger_at_zero, load, scope):
+def test_human_contribution_subtracted(finger0, load, scope):
     s = replace(scope, human_contribution_Nm={"PIP_flex": 0.010}, assist_fraction=0.5)
-    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    d = compute_demand(finger0, load, s, Tolerances())
     assert d.assistance_Nm[0] == pytest.approx(0.5 * (0.035 - 0.010), abs=1e-9)
     assert d.assistance_Nm[0] == pytest.approx(0.0125, abs=1e-9)
 
 
-def test_assistance_follows_target_order(finger_at_zero, load, scope):
+def test_assistance_follows_target_order(finger0, load, scope):
     s = replace(
         scope,
         target_coordinates=("DIP_flex", "MCP2_flex", "PIP_flex"),
         human_contribution_Nm={"MCP2_flex": 0.0, "DIP_flex": 0.0},
     )
-    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    d = compute_demand(finger0, load, s, Tolerances())
     assert d.target_coordinates == ("DIP_flex", "MCP2_flex", "PIP_flex")
     assert d.assistance_Nm[:2] == pytest.approx((0.010, 0.080), abs=1e-9)
     assert d.assistance_Nm[2] is None
@@ -190,11 +183,11 @@ class _StepTagged:
         return J
 
 
-def test_result_uses_fine_step_not_coarse(finger_at_zero, load, scope):
+def test_result_uses_fine_step_not_coarse(finger0, load, scope):
     tol = Tolerances()
     coarse, fine = tol.steps_rad
     assert fine < coarse
-    b = _StepTagged(finger_at_zero)
+    b = _StepTagged(finger0)
     d = compute_demand(b, load, scope, tol)
     assert sorted(st for st, _ in b.calls) == sorted([coarse, fine])
     J_fine = next(J for st, J in b.calls if st == fine)
@@ -208,15 +201,15 @@ def test_result_uses_fine_step_not_coarse(finger_at_zero, load, scope):
     assert d.step_check.outcome is Outcome.PASS
 
 
-def test_step_check_failure_raises(finger_at_zero, load, scope):
+def test_step_check_failure_raises(finger0, load, scope):
     with pytest.raises(GripLabError) as e:
-        compute_demand(_SkewedJacobian(finger_at_zero), load, scope, Tolerances())
+        compute_demand(_SkewedJacobian(finger0), load, scope, Tolerances())
     assert e.value.reason is Reason.STEP_CHECK_FAILED
     assert "allowed" in e.value.message
     # The message carries the failing check's own value and threshold.
     tol = Tolerances()
-    skewed = _SkewedJacobian(finger_at_zero)
-    force = finger_at_zero.vector_to_ground(load.force_frame, load.force_N)
+    skewed = _SkewedJacobian(finger0)
+    force = finger0.vector_to_ground(load.force_frame, load.force_N)
     coarse, fine = tol.steps_rad
     tau = [
         holding_torques(skewed.point_jacobian(load.body, load.point_local_m, COORDS, st), force)
@@ -226,6 +219,26 @@ def test_step_check_failure_raises(finger_at_zero, load, scope):
     assert chk.outcome is Outcome.FAIL
     assert f"{chk.value!r}" in e.value.message
     assert f"{chk.threshold!r}" in e.value.message
+
+
+class _NanJacobian:
+    """Delegates to a real backend, but its Jacobian is NaN."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def point_jacobian(self, body, local, coordinates, step):
+        return np.full_like(self._inner.point_jacobian(body, local, coordinates, step), np.nan)
+
+
+def test_non_finite_holding_torque_is_reported_as_non_finite(finger0, load, scope):
+    with pytest.raises(GripLabError) as e:
+        compute_demand(_NanJacobian(finger0), load, scope, Tolerances())
+    assert e.value.reason is Reason.NON_FINITE
+    assert "non-finite torque" in e.value.message
 
 
 def test_step_check_failure_with_tight_tolerance(load, scope):
@@ -255,8 +268,8 @@ def test_pose_unchanged_after_compute_demand(load, scope):
     assert f.current_pose() == pose
 
 
-def test_assumptions_copied_verbatim(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+def test_assumptions_copied_verbatim(finger0, load, scope):
+    d = compute_demand(finger0, load, scope, Tolerances())
     assert set(d.assumptions) == {
         "supports", "human_contribution_Nm", "assist_fraction", "exclusions",
     }
@@ -267,7 +280,7 @@ def test_assumptions_copied_verbatim(finger_at_zero, load, scope):
     d.assumptions["human_contribution_Nm"]["PIP_flex"] = 9.0
     assert scope.human_contribution_Nm == {"PIP_flex": 0.0}
     # also present when the load is unknown
-    d2 = compute_demand(finger_at_zero, None, scope, Tolerances())
+    d2 = compute_demand(finger0, None, scope, Tolerances())
     assert d2.assumptions == {
         "supports": "test support",
         "human_contribution_Nm": {"PIP_flex": 0.0},
@@ -276,50 +289,50 @@ def test_assumptions_copied_verbatim(finger_at_zero, load, scope):
     }
 
 
-def test_unresolved_assistance_carries_reason_null_human(finger_at_zero, load, scope):
+def test_unresolved_assistance_carries_reason_null_human(finger0, load, scope):
     s = replace(scope, human_contribution_Nm={"PIP_flex": None})
-    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    d = compute_demand(finger0, load, s, Tolerances())
     assert d.assistance_Nm == (None,)
     assert d.reason is Reason.ASSISTANCE_UNRESOLVED
 
 
-def test_unresolved_assistance_carries_reason_missing_human(finger_at_zero, load, scope):
+def test_unresolved_assistance_carries_reason_missing_human(finger0, load, scope):
     s = replace(scope, human_contribution_Nm={})
-    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    d = compute_demand(finger0, load, s, Tolerances())
     assert d.assistance_Nm == (None,)
     assert d.reason is Reason.ASSISTANCE_UNRESOLVED
 
 
-def test_partially_unresolved_assistance_carries_reason(finger_at_zero, load, scope):
+def test_partially_unresolved_assistance_carries_reason(finger0, load, scope):
     s = replace(
         scope,
         target_coordinates=("MCP2_flex", "PIP_flex"),
         human_contribution_Nm={"MCP2_flex": 0.0, "PIP_flex": None},
     )
-    d = compute_demand(finger_at_zero, load, s, Tolerances())
+    d = compute_demand(finger0, load, s, Tolerances())
     assert d.assistance_Nm[0] is not None and d.assistance_Nm[1] is None
     assert d.reason is Reason.ASSISTANCE_UNRESOLVED
 
 
-def test_resolved_assistance_has_no_reason(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+def test_resolved_assistance_has_no_reason(finger0, load, scope):
+    d = compute_demand(finger0, load, scope, Tolerances())
     assert None not in d.assistance_Nm
     assert d.reason is None
 
 
-def test_load_unknown_wins_over_assistance_unresolved(finger_at_zero, scope):
+def test_load_unknown_wins_over_assistance_unresolved(finger0, scope):
     s = replace(scope, human_contribution_Nm={"PIP_flex": None})
-    d = compute_demand(finger_at_zero, None, s, Tolerances())
+    d = compute_demand(finger0, None, s, Tolerances())
     assert d.reason is Reason.LOAD_UNKNOWN
 
 
 @pytest.mark.parametrize("load_is_none", [False, True])
 def test_target_outside_demand_coordinates_is_invalid_input(
-    finger_at_zero, load, scope, load_is_none
+    finger0, load, scope, load_is_none
 ):
     s = replace(scope, target_coordinates=("PIP_flex", "WRIST_flex"))
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, None if load_is_none else load, s, Tolerances())
+        compute_demand(finger0, None if load_is_none else load, s, Tolerances())
     assert e.value.reason is Reason.INVALID_INPUT
     assert e.value.field == "scope.target_coordinates"
     assert "WRIST_flex" in str(e.value)
@@ -328,41 +341,42 @@ def test_target_outside_demand_coordinates_is_invalid_input(
 # ---------------------------------------------------------------- input paths in errors
 
 
-def test_unknown_load_body_reports_input_path(finger_at_zero, load, scope):
+def test_unknown_load_body_reports_input_path(finger0, load, scope):
     bad = replace(load, body="Iphalanx9")
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, bad, scope, Tolerances())
+        compute_demand(finger0, bad, scope, Tolerances())
     assert e.value.reason is Reason.BODY_NOT_FOUND
     assert e.value.field == "load.body"
     assert "Iphalanx9" in str(e.value)
 
 
-def test_unknown_load_body_keeps_close_match_suggestion(finger_at_zero, load, scope):
+def test_unknown_load_body_keeps_close_match_suggestion(finger0, load, scope):
     bad = replace(load, body="iphalanx3x")
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, bad, scope, Tolerances())
+        compute_demand(finger0, bad, scope, Tolerances())
     assert e.value.field == "load.body"
     assert "did you mean" in str(e.value) and "Iphalanx3" in str(e.value)
 
 
-def test_unknown_force_frame_reports_input_path(finger_at_zero, load, scope):
+def test_unknown_force_frame_reports_input_path(finger0, load, scope):
     bad = replace(load, force_frame="Nowhere")
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, bad, scope, Tolerances())
+        compute_demand(finger0, bad, scope, Tolerances())
     assert e.value.reason is Reason.BODY_NOT_FOUND
     assert e.value.field == "load.force_frame"
     assert "Nowhere" in str(e.value)
 
 
-def test_ground_and_body_force_frames_are_accepted(finger_at_zero, load, scope):
+def test_ground_and_body_force_frames_are_accepted(finger0, load, scope):
     for frame in ("ground", "Iphalanx3"):
-        compute_demand(finger_at_zero, replace(load, force_frame=frame), scope, Tolerances())
+        d = compute_demand(finger0, replace(load, force_frame=frame), scope, Tolerances())
+        assert d.holding_Nm is not None and all(math.isfinite(t) for t in d.holding_Nm)
 
 
-def test_unknown_demand_coordinate_reports_scope_path(finger_at_zero, load, scope):
+def test_unknown_demand_coordinate_reports_scope_path(finger0, load, scope):
     s = replace(scope, demand_coordinates=COORDS + ("WRIST_flex",))
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, load, s, Tolerances())
+        compute_demand(finger0, load, s, Tolerances())
     assert e.value.reason is Reason.COORDINATE_NOT_FOUND
     assert e.value.field == "scope.demand_coordinates"
     assert "WRIST_flex" in str(e.value)
@@ -383,28 +397,28 @@ def test_dependent_demand_coordinate_reports_scope_path(load, scope):
     assert e.value.field == "scope.demand_coordinates"
 
 
-def test_misspelled_demand_coordinate_is_reported_even_without_load(finger_at_zero, scope):
+def test_misspelled_demand_coordinate_is_reported_even_without_load(finger0, scope):
     s = replace(scope, demand_coordinates=("PIP_flx",), target_coordinates=("PIP_flx",))
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, None, s, Tolerances())
+        compute_demand(finger0, None, s, Tolerances())
     assert e.value.reason is Reason.COORDINATE_NOT_FOUND
     assert e.value.field == "scope.demand_coordinates"
 
 
-def test_load_none_with_valid_scope_still_returns_unresolved_demand(finger_at_zero, scope):
-    assert compute_demand(finger_at_zero, None, scope, Tolerances()).reason is Reason.LOAD_UNKNOWN
+def test_load_none_with_valid_scope_still_returns_unresolved_demand(finger0, scope):
+    assert compute_demand(finger0, None, scope, Tolerances()).reason is Reason.LOAD_UNKNOWN
 
 
-def test_load_on_ground_is_rejected_explicitly(finger_at_zero, load, scope):
+def test_load_on_ground_is_rejected_explicitly(finger0, load, scope):
     with pytest.raises(GripLabError) as e:
-        compute_demand(finger_at_zero, replace(load, body="ground"), scope, Tolerances())
+        compute_demand(finger0, replace(load, body="ground"), scope, Tolerances())
     assert e.value.reason is Reason.INVALID_INPUT
     assert e.value.field == "load.body"
     assert "load.body must be a body, not 'ground'" in str(e.value)
 
 
-def test_step_check_names_which_demand_coordinate_is_worst(finger_at_zero, load, scope):
-    d = compute_demand(finger_at_zero, load, scope, Tolerances())
+def test_step_check_names_which_demand_coordinate_is_worst(finger0, load, scope):
+    d = compute_demand(finger0, load, scope, Tolerances())
     assert d.step_check.message is not None
     worst = d.step_check.message.removeprefix("worst element: ")
     assert worst in d.coordinate_order

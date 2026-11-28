@@ -81,7 +81,7 @@ A case is a JSON file (schema `griplab-case/0.1`). See `cases/` for working exam
 | `scope` | Which joints to report, which joint the actuator assists, the human contribution (torque the person supplies, N·m), the assist fraction (share of the rest the actuator takes), the solver, and what is excluded. |
 | `candidates` | Actuator mounts. Each has attachment points A and B (body and local point, with a unit), an allowed direction (`push`, `pull` or `both`) and a source. |
 | `hardware` | Actuator ratings (push/pull force, min/max length, stroke, and `speed` with a `speed_unit` of `m/s` or `mm/s`), each with units and a source. Unknown ratings are `null`, and checks against them are `unassessed`. |
-| `tolerances` | Optional overrides of the numerical defaults (the defaults were approved as final on 2026-11-26). |
+| `tolerances` | Optional overrides of the numerical defaults (the defaults were approved as final on 2026-11-26). `step_abs_Nm` and `step_rel` also set the check of the leverage `R` against the finite-difference `dL/dq`, which is in m/rad, so tightening them for torque tightens that geometry check too. |
 | `pose_range` | Optional. Expands one explicit pose (`base`) into more poses; see [Pose sweeps](#pose-sweeps). |
 
 ## Pose sweeps
@@ -118,9 +118,11 @@ makes it at best `unassessed`.
 On a timed coordinated path the summary has a `speed` check: the largest `|dL/dt|` is compared with
 `hardware.speed` (give it a `speed_unit` of `m/s` or `mm/s`).
 - Over the rating is `fail` (`speed_exceeded`).
-- A rate with no rating is `unassessed` (`limit_unknown`), so such a candidate is not ranked.
+- A rate with no rating is `unassessed`: `limit_unknown` when the rating is null, and `missing_field` when there is no `hardware` section at all. Such a candidate is not ranked.
 - Without a usable timed path it is `not_applicable` (`not_timed`, `single_pose`, or the reason a
   pose on the path failed, e.g. `missing_field`).
+- The `time_s` key on explicit poses is required (its value may be `null`) and recorded, but not used: speed needs a timed coordinated
+  path (`duration_s`), so four explicit poses with `time_s` 0, 1, 2, 3 still give `not_timed`.
 
 The rate comes from the sampled lengths only: it says nothing about dynamics.
 
@@ -226,7 +228,25 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
   single-pose run uses each candidate's own result, a multi-pose run its summary, and a coupled run
   lists every actuator only when the set is feasible at every pose. It is `null`, with
   `feasible_candidates_reason`, only when the summaries were not made;
+- `reference_comparison`: the preserved-reference check and record, or `null` when no pose was
+  compared to the reference;
+- `reference_uncompared`: why a declared reference (`model.reference_sha256`) was not compared on any
+  pose, for example "no pose matches the reference case exactly". It is `null` when no reference was
+  declared or when it was compared, so a `null` `reference_comparison` with a `null`
+  `reference_uncompared` means no reference was declared;
+- `unmodelled_checks`: the six physical-review checks (`collision`, `clearance`, `buckling`,
+  `bracket_strap_loads`, `skin_pressure`, `comfort`), each `unassessed` with reason `not_modelled`.
+  They are listed in every report, also one with no candidates, and in each single-joint
+  candidate's checks. In a coupled run each candidate's `checks` is empty and the six sit in the
+  set's checks, `poses[].coupled.checks`;
+- `scope_exclusions`: the case's `scope.exclusions` (effects the demand leaves out, such as hand
+  weight), each `unassessed` with reason `not_modelled`;
+- `load`: the load as given, including its `source` note;
 - the logs.
+
+The report's `schema` is `griplab-report/0.2`. Version 0.2 changed `unmodelled_checks` (version 0.1
+held the case's scope exclusions there; they are now in `scope_exclusions`) and added
+`reference_uncompared`. A script written for 0.1 bundles should check `schema`.
 
 **`per_pose.csv`**: one row per output: holding torques, required force, residual, actuator length,
 leverage per coordinate. Each row has a status, reason and source. A coupled run adds
@@ -273,6 +293,7 @@ decide the first output line (the head).
 | Unknown outputs | A non-zero count follows the other counts (`, 6 output(s) unknown`). |
 | No candidates | A load-only run keeps `OK:`. |
 | Meaning of `OK:` | At least one candidate is feasible, or there were none. The head and `feasible_candidates` come from the same function, so they cannot disagree. `report.json` lists the feasible ones under `feasible_candidates`. |
+| Reference declared but not compared | The case sets `model.reference_sha256`, but no pose produced a reference check (analytic backend, no pose that matches the reference case, or the matching pose failed). ` (reference declared but not compared)` is added to the end of the head, and a `note:` line gives the reason. The exit code does not change. |
 | Order of heads | `FAILED`, `REFERENCE MISMATCH`, `PARTIAL`, candidate errors, post-processing errors, no feasible candidate, `OK`. |
 | Post-processing under a higher head | When a higher head takes the first line, a post-processing failure still prints on its own `POST-PROCESSING ERRORS: …` line right after it. The comparison line already shows that no candidate was ranked. |
 
@@ -329,6 +350,9 @@ synthetic actuator is synthetic.
   (`tau_PIP`) is constant across the 19 grid poses (0.0544628 N·m, to about 3e-11), while with the
   force fixed in the world it varies from 0.0318 to 0.0550 N·m. The two frames are different
   physical loads, not two estimates of the same one.
+  The body-frame case sets `model.reference_sha256` to `null`: a load in a body frame never matches the
+  ground-frame preserved reference, so declaring one would only add "(reference declared but not compared)"
+  to every run.
 
 Verification and handover documents, with their task-sheet items:
 - [`docs/reports/sensitivity-2026-11-26.md`](reports/sensitivity-2026-11-26.md): see

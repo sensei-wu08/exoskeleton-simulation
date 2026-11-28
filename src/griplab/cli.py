@@ -18,8 +18,10 @@ feasible: the head comes from the same function as report.json's ``feasible_cand
 means at least one candidate is feasible, or the case has no candidates. A non-zero count of unknown
 outputs follows the counts (``, n output(s) unknown``).
 
-``griplab.osim`` is imported lazily, only in the branches that need OpenSim, so
-``run --backend analytic`` never imports it.
+``opensim`` and the OpenSim-touching modules (``griplab.osim.backend``, ``model``, ``audit``,
+``component``) are imported lazily, only in the branches that need OpenSim, so
+``run --backend analytic`` never imports them. It does import ``griplab.osim.environment``, which has
+no top-level ``opensim`` import, for the one shared ``environment_identity``.
 """
 
 from __future__ import annotations
@@ -27,23 +29,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
-import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from griplab import REPO_ROOT, __version__
-from griplab import reference as _reference
+from griplab.reference import refuse_protected_output
+from griplab.core import multijoint
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import CandidateSummary, weakest_source
+from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
 from griplab.pipeline import (
     COUPLED_ROW_PREFIX,
     DASH,
+    STATUS_FAILED,
+    STATUS_UNASSESSED,
     coupled_reasons,
     hardware_is_synthetic,
     per_pose_rows,
@@ -56,7 +58,6 @@ from griplab.report import (
     coupled_pose_feasibilities,
     feasible_candidates,
     input_sha256,
-    series_rows,
     to_jsonable,
     write_bundle,
 )
@@ -84,6 +85,7 @@ _INPUT_ERRORS = frozenset(
         Reason.DEPENDENT_COORDINATE,
         Reason.OUTPUT_EXISTS,
         Reason.UNSUPPORTED_SCOPE,
+        Reason.SAME_BODY,
     }
 )
 
@@ -139,10 +141,9 @@ def resolve_model_path(case: Case, flag: str | None) -> Path:
     )
 
 
-def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
+def _write_json(path: Path, data: dict) -> Path:
+    """Write `data` as JSON. The caller has already run ``refuse_protected_output`` on `path`."""
     path = Path(path).resolve()
-    if protect is not None and path == protect.resolve():
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {path}", "out")
     text = json.dumps(to_jsonable(data), ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -152,62 +153,16 @@ def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
     return path
 
 
-def _refuse_reference_dir(path: Path, field: str) -> None:
-    """Never write into the repo's ``reference/`` directory (preserved evidence, hard rule 6)."""
-    reference_dir = Path(_reference.DEFAULT_REFERENCE_PATH).parent.parent.resolve()
-    target = Path(path).resolve()
-    if target == reference_dir or reference_dir in target.parents:
-        raise GripLabError(
-            Reason.INVALID_INPUT,
-            f"refusing to write inside the preserved reference directory: {target}",
-            field,
-        )
-
-
-def _git(*args: str) -> str | None:
-    try:
-        done = subprocess.run(
-            ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=False
-        )
-    except Exception:
-        return None
-    return done.stdout if done.returncode == 0 else None
-
-
-def _module_version(name: str) -> str | None:
-    try:
-        return str(__import__(name).__version__)
-    except Exception:
-        return None
-
-
-def _analytic_environment() -> dict:
-    """Environment identity for a run that does not use OpenSim (so opensim is not imported)."""
-    commit = _git("rev-parse", "HEAD")
-    status = _git("status", "--porcelain")
-    commit = commit.strip() if commit and commit.strip() else None
-    return {
-        "python": sys.version.split()[0],
-        "platform": platform.platform(),
-        "opensim": None,
-        "numpy": _module_version("numpy"),
-        "scipy": _module_version("scipy"),
-        "griplab": __version__,
-        "git_commit": commit,
-        "git_dirty": None if commit is None or status is None else bool(status.strip()),
-    }
-
-
 # ------------------------------------------------------------------ smoke and audit
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
+    model = _model_file(args.model)
     if args.json_out:  # before any OpenSim work: nothing is written on a refusal
-        _refuse_reference_dir(Path(args.json_out), "json-out")
+        refuse_protected_output(Path(args.json_out), model, "json-out")
     from griplab.osim.backend import OpenSimBackend
     from griplab.osim.model import load_model
 
-    model = _model_file(args.model)
     lm = load_model(model, args.expected_sha256, args.allow_hash_mismatch)
     backend = OpenSimBackend(lm)
     info = {
@@ -225,22 +180,20 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         "independent_coordinates": list(backend.independent_coordinates()),
     }
     if args.json_out:
-        _write_json(Path(args.json_out), info, protect=model)
+        _write_json(Path(args.json_out), info)
     print(json.dumps(to_jsonable(info), ensure_ascii=False, allow_nan=False, indent=2))
     return EXIT_OK
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    _refuse_reference_dir(Path(args.out), "out")
+    model = _model_file(args.model)
+    out = Path(args.out).resolve()
+    refuse_protected_output(out, model, "out")  # before anything is loaded: never risk the source model file
     from griplab.osim.audit import audit_model
     from griplab.osim.model import load_model
 
-    model = _model_file(args.model)
-    out = Path(args.out).resolve()
-    if out == model:  # check before loading: never risk the source model file
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {out}", "out")
     lm = load_model(model, None)
-    written = _write_json(out, audit_model(lm), protect=model)
+    written = _write_json(out, audit_model(lm))
     print(f"audit written: {written}")
     return EXIT_OK
 
@@ -318,7 +271,7 @@ def _coupled_line(pose_id: str, s) -> str:
     feasibility = f"feasibility {s.feasibility.value}"
     if reasons:
         feasibility += f" [{', '.join(r.value for r in reasons)}]"
-    if s.status == "unassessed":
+    if s.status == multijoint.STATUS_UNASSESSED:
         why = ", ".join(r.value for r in s.diagnostics)
         note = f": {s.message}" if s.message else ""
         return f"coupled {pose_id}: unassessed ({why}), forces unknown{note}; {feasibility} [{source}]"
@@ -327,7 +280,7 @@ def _coupled_line(pose_id: str, s) -> str:
     )
     residuals = [abs(r) for r in s.residual_Nm]
     parts = [f"coupled {pose_id}: {s.status} ({s.objective}) forces {forces}"]
-    if s.status == "approximate":
+    if s.status == multijoint.STATUS_APPROXIMATE:
         every = ", ".join(
             f"{c} {_format_value(r)} N·m" for c, r in zip(s.coordinate_order, s.residual_Nm, strict=True)
         )
@@ -438,8 +391,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
             1
             for r in rows
             if r["value"] is None
-            and (r["status"] in ("unassessed", "infeasible")
-                 or (r["status"] == "failed" and r["candidate_id"]))
+            and (r["status"] in (STATUS_UNASSESSED, Feasibility.INFEASIBLE.value)
+                 or (r["status"] == STATUS_FAILED and r["candidate_id"]))
         )
         label = _source_label(run)
         # A completed run with failed candidates (exit 0), or with summaries or a comparison that
@@ -470,6 +423,9 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
         if mismatched and head.startswith(completed_head):
             head = "COMPLETED WITH REFERENCE MISMATCH:" + head[len(completed_head):]
             break
+    if run.reference_uncompared is not None:
+        # A declared reference that no pose was checked against must not read as a clean pass.
+        head += " (reference declared but not compared)"
     lines = [head]
     if post_failed and not head.startswith(_HEAD_POST_PROCESSING_ERRORS):
         # A higher-precedence head took the first line: the failure still gets its own line.
@@ -525,7 +481,7 @@ def _check_output_target(out_root: Path, run_id: str) -> None:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    _refuse_reference_dir(Path(args.out), "out")  # before anything is read or written
+    refuse_protected_output(Path(args.out), None, "out")  # before anything is read or written
     out_root = Path(args.out).resolve()
     if os.path.lexists(out_root) and not out_root.is_dir():
         raise GripLabError(Reason.INVALID_INPUT, f"--out is not a directory: {out_root}", "out")
@@ -534,14 +490,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
     run_id = make_run_id()
     _check_output_target(out_root, run_id)
     ignored_model = args.backend == "analytic" and bool(args.model or case.model.path)
+    from griplab.osim.environment import environment_identity  # pure: it never imports opensim
 
     if args.backend == "analytic":
         backend = PlanarFinger()
         model_identity = {"backend": "analytic", "sha256": None}
-        environment = _analytic_environment()
+        environment = environment_identity(with_opensim=False)
     else:
         from griplab.osim.backend import OpenSimBackend
-        from griplab.osim.environment import environment_identity
         from griplab.osim.model import load_model
 
         model_path = resolve_model_path(case, args.model)
@@ -598,7 +554,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="griplab",
-        description="Static finger-actuator calculator (load-only pipeline). Not a validated simulation.",
+        description="Static finger-actuator calculator. Not a validated simulation.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

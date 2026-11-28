@@ -14,11 +14,9 @@ import math
 import numbers
 from dataclasses import dataclass
 
-from griplab.core.case import Tolerances
+from griplab.core.case import DIRECTIONS, Tolerances
+from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Reason
-
-# The values the case parser accepts for a candidate's `allowed_direction`.
-_DIRECTIONS = ("push", "pull", "both")
 
 
 @dataclass(frozen=True)
@@ -35,18 +33,13 @@ class ForceSolution:
     support_assumption: str
 
 
-def _f(x) -> float:
-    """Plain float; adding 0.0 turns -0.0 into 0.0 so exact zeros print and compare as 0.0."""
-    return float(x) + 0.0
-
-
 def _number(value, name: str) -> float:
     """A finite plain float, or GripLabError. Strings, bools, None and other types are rejected."""
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise GripLabError(
             Reason.INVALID_INPUT, f"{name} must be a number, got {value!r}", name
         )
-    x = _f(value)
+    x = as_float(value)
     if not math.isfinite(x):
         raise GripLabError(Reason.NON_FINITE, f"{name} must be finite, got {value!r}", name)
     return x
@@ -80,17 +73,17 @@ def solve_single_joint(
        DIRECTION_NOT_ALLOWED, `force_N` is still the full required value (never clamped), the
        direction is as computed, but `produced_Nm` is 0 and `residual_Nm` is `tau_assist`.
        Otherwise `produced = R f` and FEASIBLE. FEASIBLE here covers direction only:
-       force-magnitude limits are checked separately (Task 14), not by this solver.
+       force-magnitude limits are checked separately, not by this solver.
 
     Raises GripLabError: INVALID_INPUT for an unknown `allowed_direction` or a `tau_assist`
     (other than None) or `R` that is not a real number (strings, bools, None for R);
     NON_FINITE for a NaN or infinite `tau_assist` or `R`, or when the force would overflow. NaN and infinity
     never reach a ForceSolution.
     """
-    if allowed_direction not in _DIRECTIONS:
+    if allowed_direction not in DIRECTIONS:
         raise GripLabError(
             Reason.INVALID_INPUT,
-            f"allowed_direction must be one of {_DIRECTIONS}, got {allowed_direction!r}",
+            f"allowed_direction must be one of {DIRECTIONS}, got {allowed_direction!r}",
             "allowed_direction",
         )
     R = _number(R, "R")
@@ -138,7 +131,7 @@ def solve_single_joint(
             reason=Reason.ZERO_LEVERAGE,
         )
 
-    force = _f(tau / R)
+    force = as_float(tau / R)
     if not math.isfinite(force):
         raise GripLabError(
             Reason.NON_FINITE, "required force is not finite (overflow)", "force_N"
@@ -158,8 +151,8 @@ def solve_single_joint(
             feasibility=Feasibility.INFEASIBLE,
             reason=Reason.DIRECTION_NOT_ALLOWED,
         )
-    produced = _f(R * force)
-    residual = _f(tau - produced)
+    produced = as_float(R * force)
+    residual = as_float(tau - produced)
     if not (math.isfinite(produced) and math.isfinite(residual)):
         raise GripLabError(
             Reason.NON_FINITE, "required force is not finite (overflow)", "force_N"

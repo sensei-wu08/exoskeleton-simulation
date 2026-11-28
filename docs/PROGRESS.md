@@ -1,5 +1,37 @@
 # griplab progress
 
+## 2026-11-28 - Whole-codebase review fixes, Tasks 1-8 (branch `fix/codebase-review`, one PR)
+A whole-codebase review (2026-11-26) found a set of problems, mostly small. This branch fixes them in eight tasks, each reviewed on its own. No default tolerance and no computed number changed. The one exception to "no output changed" is labels, reasons and message text that the findings named.
+- **Task 1 (I1, M2, X2, X3).** Input errors that do not depend on the pose now fail up front with exit 2: a single-joint solver with more than one target coordinate, and a candidate whose two attachment points are on the same body.
+- **Task 2 (M3, M6, M7, X14).** Null results now carry the right reason code (non-finite input and missing hardware were mislabelled), and "no hardware" is handled in one place. Cells in the series tables that only an internal inconsistency could reach are labelled nulls, not crashes. That choice is the "Potential problem" entry below.
+- **Task 3 (M4, M5, M8, M11).** The report says what it holds: it lists the checks that are really not modelled, the scope exclusions and the load source. A run whose reference was declared but not compared is flagged in the head line and in `report.json` (`reference_uncompared`; the report schema is now `griplab-report/0.2`). The reference hash was dropped from the body-frame sweep case.
+- **Task 4 (X1, X4-X6, X8-X11, X20).** Dead code, unused parameters and unused re-exports were removed.
+- **Task 5 (X13, X15, X17-X19).** Duplicated logic is now in one place each: the direction names, the float and vector parsers, the protected-output guard, the pose-setting body and the environment identity.
+- **Task 5, X16 not applied.** X16 would have merged two save-and-restore paths in the length derivative. It shifts `per_pose.csv` numbers by about 2e-8 relative on three cases (restoring the coordinates without re-assembling the model changes the solver's internal state) and moves one label, so it was left out: a refactor must not change outputs. The patch is kept with the review workspace, and Michael can accept the shift later.
+- **Task 6 (M12, M13, M21).** The sensitivity report no longer contains a local path, handles coordinated ranges, and was regenerated.
+- **Task 7 (M14, M24-M28, X23-X27).** Removed six tests that copied production code or duplicated another, regrouped the CLI tests by behaviour, gave the assertion-less tests real assertions, shared the copied test helpers in `tests/fixtures/helpers.py`, and raised the CI floor from 900 to 1150 passed.
+- **Task 8 (M0, M1, M9 wording, M10, M15-M20, M22, M23).** Tracked docs and comments stand alone:
+  - `AGENTS.md` says the plan, spec and schedule are local-only, lists the placeholder mount names and the checkpoint tags inline, fixes the "four lines" sentence and lists `results.py` and `reference.py`.
+  - The README and user guide say that `time_s` on explicit poses is not used for speed, that a source checkout is required (non-editable installs are not supported), and that `step_abs_Nm` and `step_rel` also set the R-versus-dL/dq check in m/rad.
+  - `docs/traceability.md` has one note that T-numbers refer to the local plan.
+  - Every "Ruling N" and "the CP4 lesson" in source comments is replaced by the rule itself. The stale "load-only" wording, the build-history notes, the broken docstring line and the `seeds.py` docstring were fixed.
+  - The reference check's messages now say that only the holding torques are compared, not the contact point (M9).
+  - The local plan's Task 18 text now says `(samples - 1) * factor + 1` (M22).
+- **Final doc and comment pass (I2, M8-M12, M14).** The test count is compared against `pytest --collect-only -q` (in `docs/reproduce.md` and `docs/traceability.md`), and the README "Last verified" line is a dated record only. The last plan and review-round references in source comments and test headers are replaced by the rule they pointed to, the user guide's speed bullet names both reasons, two `+ 0.0` became `as_float`, and `docs/reproducibility-notes.md` now says "up to about 2e-8 relative" (the `_length_derivative` measurement).
+- Tests: 1339 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1227 passed, 112 skipped. CI: see PR.
+
+## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)
+Logged at Michael's request. Not a known bug, and not fixed.
+- **Where.** `src/griplab/core/sweep.py`, four fallbacks that only an internal inconsistency in griplab's own run records can reach:
+  - the tail of `_unsolved_reason`;
+  - `candidate_results` "no result";
+  - a coupled series row with no solution;
+  - a coupled series row whose explicit pose lacks a varied coordinate.
+- **What happens.** The run still completes and writes its bundle. The affected cell is null with reason `missing_field`; the unsolved coupled set with no diagnostics uses `not_modelled`.
+- **Why it could mislead.** `missing_field` reads like a field missing from the user's case file. At these sites the cause would be a griplab bug, not the input. One exception: the coupled explicit-pose site can also be reached by a valid case, and there `missing_field` is accurate.
+- **Why it was left.** No test and no real run reaches the three internal-only sites (1332 tests, `--require-opensim`). They were briefly `AssertionError`, but `series_rows` runs outside the post-processing guard, so an assertion there would exit 1 and write no bundle. Labelled nulls were kept instead (codebase-review Task 2).
+- **If it is ever seen.** Add a dedicated reason such as `internal_inconsistency` to `Reason`, use it at these sites, and document it as "report this as a griplab bug; the input is fine".
+
 ## 2026-11-26 - Michael's three decisions applied (branch `feat/decisions-exit7-stepcoord-tolerances`, one PR)
 Michael said yes to the three open decisions from S8.
 - **Exit code 7.** A completed run whose per-candidate summaries or candidate comparison were not made now exits 7, not 0.
@@ -114,7 +146,7 @@ A final review of `main` after S6 found the items below; this PR fixes them. No 
   - `series.csv` gains one `<coord>_<unit>` column per varied coordinate (for example `PIP_flex_deg`) with the requested value on every row, failed poses included. An explicit pose lacking the coordinate has an empty cell and a status reason (`missing_field` unless the row already has one).
 - Refactor (no behaviour change): the shared field parsers moved from private helpers in `core/case.py` to public names in `core/parsing.py`; `case.py` and `sweep.py` both import from it. The lazy import of `sweep` inside `case.py` stays, because `sweep` still needs the case dataclasses.
 - Tests: `test_sweep_cases_expand_to_twenty_poses` no longer needs OpenSim or the model, so CI now validates the two committed sweep case files.
-- CI: a floor (fails under 900 passed or over 150 skipped, `.github/scripts/check_test_floor.py`), a `windows-latest` job next to `ubuntu-latest` (Python 3.12), and numpy and scipy versions printed in the log (still unpinned).
+- CI: a floor (fails under 1150 passed or over 150 skipped, raised from 900 in the 2026-11-28 review fixes; `.github/scripts/check_test_floor.py`), a `windows-latest` job next to `ubuntu-latest` (Python 3.12), and numpy and scipy versions printed in the log (still unpinned).
 - Docs: README M2 row names checkpoint `cp-4`; `AGENTS.md` Commands block adds `export PYTHONPATH=src` and explains why (the env's editable install points at the main checkout), Layout lists `sensitivity.py` and `core/parsing.py`, and the status line says M0–M2 are done and M3 (Task 19) is next.
 - Tests: 1122 passed, 0 skipped, 0 failed (`--require-opensim`, model set). Without the model (CI-like, run locally with OpenSim installed): 1016 passed, 106 skipped.
 

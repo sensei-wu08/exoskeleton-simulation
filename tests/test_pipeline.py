@@ -1,5 +1,6 @@
-"""Load-only pipeline (G10.1, G10.2): preflight, per-pose isolation, execution states, rows."""
+"""The pipeline: preflight, per-pose isolation, execution states, rows, candidate results and sweep summaries."""
 import copy
+import dataclasses
 import json
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from griplab.core.states import (
 from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
 from griplab.report import PER_POSE_COLUMNS, input_sha256
 from griplab.results import RunResult
+from fixtures.helpers import BoomFinger, ComputedFinger, PoseCountingFinger, set_dotted
+from fixtures.planar import FLIP_GRID, make_endpoints_coincident, sweep_raw
 
 FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
 ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
@@ -31,20 +34,14 @@ def analytic_case_with_poses(poses: list[dict], **overrides):
     raw["poses"] = [
         {"id": f"p{i}", "unit": "deg", "time_s": None, "values": v} for i, v in enumerate(poses)
     ]
-    for dotted, value in overrides.items():
-        node = raw
-        *parents, last = dotted.split(".")
-        for key in parents:
-            node = node[key]
-        node[last] = value
-    return parse_case(raw)
+    return parse_case(set_dotted(raw, overrides))
 
 
 def two_pose_case():
     return analytic_case_with_poses([dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}])  # 2nd missing DIP
 
 
-# ------------------------------------------------------------------ the brief's test
+# ------------------------------------------------------------------ a failed pose does not stop the run
 
 
 def test_pipeline_partial_failure_keeps_other_poses():
@@ -96,18 +93,16 @@ def test_each_pose_starts_from_its_own_values():
     assert run.poses[1].error is Reason.MISSING_FIELD and run.poses[1].demand is None
 
 
-def test_candidates_are_evaluated_so_the_not_evaluated_log_line_is_gone():
+def test_every_pose_evaluates_each_candidate_on_its_own_not_coupled():
     case = analytic_case_with_poses([dict(ZERO)])
     assert len(case.candidates) == 1
     run = run_pipeline(case, PlanarFinger())
-    assert not any("not evaluated" in line for line in run.logs)
     assert all(len(p.candidates) == 1 and p.coupled is None for p in run.poses)
 
 
-def test_no_candidate_log_line_without_candidates():
+def test_a_case_without_candidates_still_runs_its_poses_with_no_candidate_results():
     case = analytic_case_with_poses([dict(ZERO)], candidates=[])
     run = run_pipeline(case, PlanarFinger())
-    assert not any("not evaluated" in line for line in run.logs)
     assert run.poses[0].candidates == []
 
 
@@ -119,22 +114,9 @@ def test_load_unknown_is_a_demand_not_an_error():
     assert run.poses[0].demand.reason is Reason.LOAD_UNKNOWN
 
 
-class _Boom(PlanarFinger):
-    def __init__(self, exc, on_call):
-        super().__init__()
-        self._exc, self._on_call, self._calls = exc, on_call, 0
-
-    def set_pose(self, values_rad, *, check_range=True):
-        if check_range:  # only the pipeline's own pose calls, not finite-difference ones
-            self._calls += 1
-            if self._calls == self._on_call:
-                raise self._exc
-        return super().set_pose(values_rad, check_range=check_range)
-
-
 def test_unexpected_exception_is_failed_with_text_in_logs():
     case = analytic_case_with_poses([dict(ZERO), dict(ZERO)])
-    run = run_pipeline(case, _Boom(RuntimeError("kaboom"), 2))
+    run = run_pipeline(case, BoomFinger(RuntimeError("kaboom"), 2))
     assert run.execution is Execution.FAILED
     assert any("RuntimeError" in line and "kaboom" in line for line in run.logs)
     assert len(run.poses) == 1  # the first pose is kept
@@ -142,13 +124,13 @@ def test_unexpected_exception_is_failed_with_text_in_logs():
 
 def test_poses_not_run_are_named_in_the_logs_after_an_unexpected_exception():
     case = analytic_case_with_poses([dict(ZERO), dict(ZERO), dict(ZERO)])
-    run = run_pipeline(case, _Boom(RuntimeError("kaboom"), 2))
+    run = run_pipeline(case, BoomFinger(RuntimeError("kaboom"), 2))
     assert "poses not run: p1, p2" in run.logs
 
 
 def test_poses_not_run_are_named_in_the_logs_after_a_cancel():
     case = analytic_case_with_poses([dict(ZERO), dict(ZERO), dict(ZERO)])
-    run = run_pipeline(case, _Boom(KeyboardInterrupt(), 3))
+    run = run_pipeline(case, BoomFinger(KeyboardInterrupt(), 3))
     assert "poses not run: p2" in run.logs
 
 
@@ -159,7 +141,7 @@ def test_no_poses_not_run_line_when_every_pose_ran():
 
 def test_keyboard_interrupt_is_failed_and_cancelled():
     case = analytic_case_with_poses([dict(ZERO), dict(ZERO)])
-    run = run_pipeline(case, _Boom(KeyboardInterrupt(), 2))
+    run = run_pipeline(case, BoomFinger(KeyboardInterrupt(), 2))
     assert run.execution is Execution.FAILED
     assert Reason.CANCELLED.value in run.logs and len(run.poses) == 1
 
@@ -168,7 +150,9 @@ def test_keyboard_interrupt_is_failed_and_cancelled():
 
 
 def test_preflight_ok():
-    preflight(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    backend = PoseCountingFinger()
+    assert preflight(analytic_case_with_poses([dict(ZERO)]), backend) is None
+    assert backend.set_pose_calls == 0  # a name check, never a pose
 
 
 @pytest.mark.parametrize(
@@ -208,12 +192,14 @@ def test_preflight_dependent_coordinate():
 def test_preflight_runs_before_any_pose():
     case = analytic_case_with_poses([dict(ZERO)], **{"load.force_frame": "iphalanx3"})
     with pytest.raises(GripLabError) as e:
-        run_pipeline(case, _Boom(RuntimeError("never"), 1))  # would fail the run if a pose ran
+        run_pipeline(case, BoomFinger(RuntimeError("never"), 1))  # would fail the run if a pose ran
     assert e.value.reason is Reason.BODY_NOT_FOUND
 
 
 def test_preflight_skips_load_checks_without_a_load():
-    preflight(analytic_case_with_poses([dict(ZERO)], load=None), PlanarFinger())
+    backend = PoseCountingFinger()
+    assert preflight(analytic_case_with_poses([dict(ZERO)], load=None), backend) is None
+    assert backend.set_pose_calls == 0
 
 
 # ------------------------------------------------------------------ reference
@@ -267,13 +253,9 @@ def test_no_reference_line_when_no_reference_is_declared():
     assert not any("reference declared" in line for line in run.logs)
 
 
-class _ComputedFinger(PlanarFinger):
-    source = Source.COMPUTED
-
-
 def test_declared_reference_not_compared_when_no_pose_matches_says_why():
     case = analytic_case_with_poses([dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    run = run_pipeline(case, _ComputedFinger())
+    run = run_pipeline(case, ComputedFinger())
     assert run.poses[0].reference_check is None
     assert "reference declared but not compared: no pose matches the reference case exactly" in run.logs
 
@@ -350,7 +332,7 @@ def test_per_pose_rows_failed_reference_check_row_carries_the_difference():
 
 
 def test_per_pose_rows_regression_row_takes_the_runs_source_not_reference():
-    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], candidates=[]), _ComputedFinger())
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)], candidates=[]), ComputedFinger())
     run.poses[0].reference_check = Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m")
     assert {r["source"] for r in rows_for(run)} == {"computed"}
 
@@ -419,13 +401,59 @@ def test_declared_reference_says_the_matching_pose_failed_when_it_did(monkeypatc
         [{"MCP2_flex": 0, "PIP_flex": 0}],  # missing DIP: the pose fails
         **{"model.reference_sha256": ORIGINAL_MODEL_SHA},
     )
-    run = run_pipeline(case, _ComputedFinger())
+    run = run_pipeline(case, ComputedFinger())
     assert run.poses[0].error is Reason.MISSING_FIELD and run.poses[0].reference_check is None
     assert "reference declared but not compared: the matching pose(s) failed" in run.logs
     assert not any("no pose matches" in line for line in run.logs)
 
 
-# ------------------------------------------------------------------ Task 15: mounting
+# ------------------------------------------------------------------ sweep summaries
+
+
+def test_run_summarises_every_candidate():
+    case = parse_case(sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 20, "step": 5, "unit": "deg"}}}))
+    run = run_pipeline(case, PlanarFinger())
+    (s,) = run.summaries
+    assert isinstance(s, CandidateSummary) and s.candidate_id == "planar-1"
+    assert s.n_poses == 6 and s.n_failed == 0
+    assert s.source is Source.SYNTHETIC_FIXTURE  # analytic backend and synthetic hardware
+    assert s.speed_reason is Reason.NOT_TIMED
+    lengths = [p.candidates[0].geometry.length_m for p in run.poses]
+    assert s.stroke_m == pytest.approx(max(lengths) - min(lengths))
+
+
+def test_a_failed_pose_is_a_failed_placeholder_in_the_summary():
+    wide = {"id": "wide", "max_push": 1000, "max_pull": 1000, "force_unit": "N", "min_length": 0,
+            "max_length": 1000, "stroke": 1000, "length_unit": "mm", "speed": None,
+            "source": "synthetic_test_only"}  # every pose that solves is feasible
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}},
+                    hardware=wide)
+    run = run_pipeline(parse_case(raw), PlanarFinger())  # 100 deg is out of the finger's range
+    assert run.poses[-1].error is Reason.INVALID_INPUT
+    assert all(p.candidates[0].feasibility is Feasibility.FEASIBLE for p in run.poses[:-1])
+    (s,) = run.summaries
+    assert s.n_poses == 4 and s.n_failed == 1 and s.feasibility is Feasibility.UNASSESSED
+    assert s.source is Source.SYNTHETIC_FIXTURE
+
+
+def test_untimed_explicit_poses_are_ignored_for_coordinated_speed():
+    raw = sweep_raw({"base": "ref", "mode": "coordinated", "samples": 3, "duration_s": 2,
+                     "vary": {"PIP_flex": {"start": 0, "stop": 60, "unit": "deg"}}})
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    (s,) = run.summaries
+    path = [p.candidates[0].geometry.length_m for p in run.poses[1:]]
+    expected = max(abs(path[1] - path[0]), abs(path[2] - path[1])) / 1.0
+    assert s.max_length_rate_m_per_s == pytest.approx(expected) and s.speed_reason is None
+
+
+def test_a_coordinated_range_without_a_duration_is_not_timed():
+    raw = sweep_raw({"base": "ref", "mode": "coordinated", "samples": 3,
+                     "vary": {"PIP_flex": {"start": 0, "stop": 60, "unit": "deg"}}})
+    (s,) = run_pipeline(parse_case(raw), PlanarFinger()).summaries
+    assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
+
+
+# ------------------------------------------------------------------ candidate results and labels
 
 DASH = "—"
 
@@ -476,19 +504,15 @@ def test_unresolved_assistance_blocks_mounting_with_its_own_reason():
     assert cr.reasons == (Reason.ASSISTANCE_UNRESOLVED,)
 
 
-def _two_target_case():
-    return analytic_case_with_poses(
-        [dict(ZERO)],
-        **{"scope.target_coordinates": ["MCP2_flex", "PIP_flex"],
-           "scope.human_contribution_Nm": {"MCP2_flex": 0.0, "PIP_flex": 0.0}},
-    )
+def _coincident_case():
+    return parse_case(make_endpoints_coincident(raw_case()))
 
 
-def test_more_than_one_target_with_single_solver_is_unsupported_scope_per_candidate():
-    run = run_pipeline(_two_target_case(), PlanarFinger())
+def test_coincident_endpoints_is_a_per_candidate_error():
+    run = run_pipeline(_coincident_case(), PlanarFinger())
     cr = _cand(run)
     assert run.execution is Execution.COMPLETED and run.poses[0].error is None
-    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.message == "use solver: coupled"
+    assert cr.error is Reason.COINCIDENT_ENDPOINTS and "apart" in cr.message
     assert cr.solution is None and cr.feasibility is Feasibility.UNASSESSED
 
 
@@ -555,14 +579,13 @@ def test_zero_leverage_keeps_its_cause_end_to_end():
 
 def test_one_bad_candidate_does_not_stop_the_others():
     raw = raw_case()
-    bad = json.loads(json.dumps(raw["candidates"][0]))
-    bad["id"] = "same-body"
-    bad["b"]["body"] = bad["a"]["body"]
+    bad = json.loads(json.dumps(make_endpoints_coincident(raw_case())["candidates"][0]))
+    bad["id"] = "coincident"
     raw["candidates"] = [bad, raw["candidates"][0]]
     run = run_pipeline(parse_case(raw), PlanarFinger())
     first, second = run.poses[0].candidates
     assert run.execution is Execution.COMPLETED and not run.partial
-    assert first.candidate_id == "same-body" and first.error is Reason.SAME_BODY
+    assert first.candidate_id == "coincident" and first.error is Reason.COINCIDENT_ENDPOINTS
     assert first.geometry is None and first.feasibility is Feasibility.UNASSESSED
     assert second.error is None and second.feasibility is Feasibility.FEASIBLE
     assert any("1 candidate evaluation(s) failed" in line for line in run.logs)
@@ -645,11 +668,25 @@ def test_candidate_rows_unknown_have_status_and_reason():
 
 
 def test_candidate_error_row_is_failed_with_reason():
-    run = run_pipeline(_two_target_case(), PlanarFinger())
+    run = run_pipeline(_coincident_case(), PlanarFinger())
     (r,) = [r for r in rows_for(run) if r["candidate_id"]]
     assert r["output"] == "candidate" and r["value"] is None
-    assert r["status"] == "failed" and r["reason"] == "unsupported_scope"
+    assert r["status"] == "failed" and r["reason"] == "coincident_endpoints"
     assert r["source"] == "synthetic_fixture"
+
+
+def test_candidate_rows_refuse_a_candidate_with_neither_geometry_nor_source():
+    # Every producer sets ``source``; a hand-built result without geometry or source must raise
+    # a clear error, not write a row with a None mount.
+    from griplab.results import CandidateResult
+
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), PlanarFinger())
+    pose = run.poses[0]
+    bad = CandidateResult("planar-1", pose.pose_id, error=Reason.COINCIDENT_ENDPOINTS)
+    assert bad.geometry is None and bad.source is None
+    run.poses = [dataclasses.replace(pose, candidates=[bad])]
+    with pytest.raises(AssertionError, match=r"planar-1.*no geometry and no source"):
+        rows_for(run)
 
 
 def test_report_candidates_have_geometry_solution_checks_and_sources():
@@ -666,7 +703,7 @@ def test_report_candidates_have_geometry_solution_checks_and_sources():
 
 
 def test_candidate_verdict_never_says_computed_for_a_synthetic_mount():
-    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _ComputedFinger())
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), ComputedFinger())
     cr = _cand(run)
     assert cr.geometry.source is Source.SYNTHETIC_FIXTURE
     assert "computed" not in cr.verdict and "synthetic mount" in cr.verdict
@@ -757,7 +794,7 @@ def test_a_failing_restore_after_a_clean_pass_is_reported_not_swallowed():
         _evaluate_candidates(case, backend, case.poses[0], demand)
 
 
-# ------------------------------------------------------------------ CP3 fix round
+# ------------------------------------------------------------------ source labels and candidate errors
 
 
 def test_residual_row_status_follows_the_residual_check():
@@ -780,7 +817,7 @@ def test_residual_row_status_follows_the_residual_check():
 def test_candidate_source_in_the_report_is_the_feasibility_source():
     from griplab.report import to_jsonable
 
-    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), _ComputedFinger())
+    run = run_pipeline(analytic_case_with_poses([dict(ZERO)]), ComputedFinger())
     cand = to_jsonable(run.poses[0])["candidates"][0]
     assert cand["source"] == "synthetic_fixture"  # synthetic mount and synthetic hardware
 
@@ -799,28 +836,27 @@ def test_computed_mount_is_weakened_only_by_synthetic_hardware():
         raw["hardware"]["source"] = hw_source
         return parse_case(raw)
 
-    cr = _cand(run_pipeline(case("synthetic_test_only"), _ComputedFinger()))
+    cr = _cand(run_pipeline(case("synthetic_test_only"), ComputedFinger()))
     assert cr.geometry.source is Source.COMPUTED
     assert cr.source is Source.SYNTHETIC_FIXTURE  # synthetic hardware weakens it
-    cr = _cand(run_pipeline(case("vendor datasheet"), _ComputedFinger()))
+    cr = _cand(run_pipeline(case("vendor datasheet"), ComputedFinger()))
     assert cr.source is Source.COMPUTED  # non-synthetic hardware leaves it computed
 
 
 def test_errored_candidate_source_is_the_weaker_of_the_declared_mount_and_the_backend():
-    run = run_pipeline(_two_target_case(), PlanarFinger())
+    run = run_pipeline(_coincident_case(), PlanarFinger())
     cr = _cand(run)
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
     raw = raw_case()
     raw["candidates"][0]["source"] = "computed"
     raw["hardware"]["source"] = "synthetic_test_only"
-    # two targets with the single solver: the candidate errors (UNSUPPORTED_SCOPE) at its own pose
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
-    # CP4: on the analytic (synthetic_fixture) backend a declared computed mount is not computed
+    # coincident endpoints: the candidate errors (COINCIDENT_ENDPOINTS) at its own pose
+    make_endpoints_coincident(raw)
+    # on the analytic (synthetic_fixture) backend a declared computed mount is not computed
     cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
     # on a computed backend it stays the declared mount, and the hardware does not weaken it
-    cr = _cand(run_pipeline(parse_case(raw), _ComputedFinger()))
+    cr = _cand(run_pipeline(parse_case(raw), ComputedFinger()))
     assert cr.error is not None and cr.source is Source.COMPUTED
 
 
@@ -839,20 +875,18 @@ def test_hardware_is_synthetic_ignores_case():
 
 def _candidate_error_run():
     """A candidate declared ``computed`` on the analytic backend that errors at a pose that ran:
-    two targets are an unsupported scope for the single-joint solver, raised before any geometry."""
-    raw = raw_case()
+    coincident endpoints give no direction, so the geometry fails at the pose."""
+    raw = make_endpoints_coincident(raw_case())
     raw["candidates"][0]["source"] = "computed"
-    raw["scope"]["target_coordinates"] = ["MCP2_flex", "PIP_flex"]
-    raw["scope"]["human_contribution_Nm"] = {"MCP2_flex": 0.0, "PIP_flex": 0.0}
     return run_pipeline(parse_case(raw), PlanarFinger())
 
 
-def test_a_candidate_error_never_claims_more_than_the_backend_had():  # CP4 deferred minor
+def test_a_candidate_error_never_claims_more_than_the_backend_had():
     run = _candidate_error_run()
     (pose,) = run.poses
     assert pose.error is None  # the pose ran; only the candidate failed
     (cr,) = pose.candidates
-    assert cr.error is Reason.UNSUPPORTED_SCOPE and cr.geometry is None
+    assert cr.error is Reason.COINCIDENT_ENDPOINTS and cr.geometry is None
     assert PlanarFinger().source is Source.SYNTHETIC_FIXTURE
     assert cr.source is Source.SYNTHETIC_FIXTURE  # not the declared computed
     assert "synthetic mount" in cr.verdict and "computed" not in cr.verdict

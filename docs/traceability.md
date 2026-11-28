@@ -4,6 +4,8 @@ One row per item of the Grip Lab task sheet (`Grip_Lab_Team_Tasks.xlsx`, sheet "
 G11.8: 77 items. For each: the plan task that covers it, the files that implement it, and
 existing tests that exercise it.
 
+Note: the T-numbers (T1 to T20) refer to the task numbers of the local, git-ignored plan (`docs/superpowers/plans/`), which a fresh clone does not have.
+
 How to read it:
 
 - **Task** is the plan task number (`T3` = Task 3, and so on; see the plan's "Sheet coverage"
@@ -23,7 +25,8 @@ How to read it:
   `scripts/sensitivity_report.py`; its generated output is `docs/reports/sensitivity-2026-11-26.md`
   and its tests are in `tests/test_sensitivity_report.py`.
 - Running everything: `python -m pytest -v --require-opensim` (needs `GRIPLAB_MODEL`). The passed
-  count is in the README under "Last verified".
+  count is the count `pytest --collect-only -q --require-opensim` reports at this commit, with 0
+  skipped. The README "Last verified" line is a dated record, not the reference.
 
 ## G0: scope and data contract
 
@@ -110,8 +113,8 @@ How to read it:
 | G7.1 Known hardware limits | T14, T17 | `core/feasibility.py`, `core/case.py` (`hardware`) | `core/test_feasibility.py::test_force_limit_populates_every_field_on_push`; `core/test_feasibility.py::test_length_range_fields_and_inclusive_bounds`; `core/test_feasibility.py::test_stroke_value_is_max_minus_min_and_passes_inclusive`; `core/test_feasibility.py::test_speed_over_the_rating_fails_at_the_measured_rate` | partly human: no real actuator is selected. Every rating in the repo is the synthetic `synthetic-actuator-v0`; real ratings need a human |
 | G7.2 Residual-torque tolerance | T14 | `core/feasibility.py`, `core/case.py` (`tolerances`) | `core/test_feasibility.py::test_residual_pass_inclusive_and_fail`; `core/test_feasibility.py::test_one_failing_residual_blocks_feasibility` | - (1e-6 N·m approved as final by the project owner on 2026-11-26) |
 | G7.3 Unknown limits stay unassessed | T14 | `core/feasibility.py` | `core/test_feasibility.py::test_unknown_limit_is_unassessed_never_pass`; `core/test_feasibility.py::test_overall_unknown_never_becomes_feasible_end_to_end`; `core/test_feasibility.py::test_force_limit_no_hardware_is_unassessed_limit_unknown`; `test_pipeline.py::test_no_hardware_leaves_hardware_limits_unassessed_missing_field` | - |
-| G7.4 Meaningful failure codes | T14 | `core/states.py` (`Reason`), `core/feasibility.py` | `core/test_states_units.py::test_reason_members_exact_and_lowercase_values`; `core/test_feasibility.py::test_direction_zero_leverage_fails_and_keeps_its_cause`; `core/test_feasibility.py::test_task15_zero_leverage_keeps_its_cause_in_the_verdict` | - |
-| G7.5 Track unmodelled physical checks | T14 | `core/feasibility.py` (`UNMODELLED`, `unmodelled_checks`), `report.py` | `core/test_feasibility.py::test_unmodelled_checks_all_unassessed_not_modelled`; `core/test_feasibility.py::test_unmodelled_listed_but_do_not_block_modelled_feasibility`; `core/test_feasibility.py::test_overall_ignores_unmodelled_names_even_if_they_fail`; `test_report.py::test_unmodelled_checks_one_per_exclusion` | partly human: evaluating the six checks (collision, clearance, buckling, bracket and strap loads, skin pressure, comfort) is `physical-review-checklist.md` item 5 |
+| G7.4 Meaningful failure codes | T14 | `core/states.py` (`Reason`), `core/feasibility.py` | `core/test_states_units.py::test_reason_members_exact_and_lowercase_values`; `core/test_feasibility.py::test_direction_zero_leverage_fails_and_keeps_its_cause` | - |
+| G7.5 Track unmodelled physical checks | T14 | `core/feasibility.py` (`UNMODELLED`, `unmodelled_checks`), `report.py` | `core/test_feasibility.py::test_unmodelled_checks_all_unassessed_not_modelled`; `core/test_feasibility.py::test_unmodelled_listed_but_do_not_block_modelled_feasibility`; `core/test_feasibility.py::test_overall_ignores_unmodelled_names_even_if_they_fail`; `test_report.py::test_load_only_report_lists_unmodelled_checks` | partly human: evaluating the six checks (collision, clearance, buckling, bracket and strap loads, skin pressure, comfort) is `physical-review-checklist.md` item 5 |
 
 ## G8: pose sweeps and candidate comparison
 
@@ -120,7 +123,7 @@ How to read it:
 | G8.1 Posture sampling | T17 | `core/sweep.py`, `core/case.py` (`pose_range`) | `core/test_sweep.py::test_grid_expansion_ids_and_inclusive_stop`; `core/test_sweep.py::test_coordinated_times`; `core/test_sweep.py::test_report_records_evaluated_poses_interpretation_and_force_frame` | - |
 | G8.2 Candidate-by-pose loop | T17 | `pipeline.py`, `core/sweep.py` | `test_pipeline.py::test_each_pose_gets_each_candidate`; `test_pipeline.py::test_pipeline_partial_failure_keeps_other_poses`; `core/test_sweep.py::test_failed_pose_retained_not_zero` | - |
 | G8.3 Aggregate force and travel | T17 | `core/sweep.py` | `core/test_sweep.py::test_aggregates_reconcile_with_records`; `core/test_sweep.py::test_no_push_or_no_pull_is_none_not_zero`; `core/test_sweep.py::test_worst_residual_is_the_largest_magnitude_signed` | - |
-| G8.4 Plot-ready series | T17 | `core/sweep.py`, `report.py` (`series.csv`) | `core/test_sweep.py::test_series_rows_columns_and_values`; `core/test_sweep.py::test_series_has_one_requested_coordinate_column_per_varied_coordinate`; `core/test_sweep.py::test_cli_analytic_sweep_writes_series_csv` | - |
+| G8.4 Plot-ready series | T17 | `core/sweep.py`, `report.py` (`series.csv`) | `core/test_sweep.py::test_series_rows_columns_and_values`; `core/test_sweep.py::test_series_has_one_requested_coordinate_column_per_varied_coordinate`; `test_cli.py::test_an_analytic_sweep_writes_series_csv` | - |
 | G8.5 Pose-sampling sensitivity | T18, T20 | `sensitivity.py` (`sampling_sensitivity`), `core/compare.py` (`compare_runs`, `refine_pose_range`), `sensitivity.py::run_report`, `scripts/sensitivity_report.py`, `docs/reports/sensitivity-2026-11-26.md` | `test_sensitivity.py::test_sensitivity_detects_missed_peak`; `core/test_compare.py::test_a_crossing_pair_the_coarse_step_misses_is_new`; `core/test_compare.py::test_refine_halves_step`; `test_sensitivity_report.py::test_sensitivity_report_analytic_sections` | - (a finer grid is still a sample; no continuous-motion guarantee is claimed) |
 | G8.6 Filter feasibility before ranking | T17 | `core/compare.py` (`compare_candidates`) | `core/test_compare.py::test_unassessed_never_ranked_as_winner`; `core/test_compare.py::test_ranked_by_peak_ascending_and_peak_is_the_larger_of_push_and_pull`; `test_comparison_pipeline.py::test_a_timed_path_over_the_speed_rating_is_infeasible_and_never_ranked` | - |
 | G8.7 Stage candidate generation | T17 (manual candidates only) | `core/compare.py` | `core/test_compare.py::test_rationale_names_objective_eligibility_unresolved_checks_and_the_source`; `test_comparison_pipeline.py::test_cli_prints_an_honest_comparison_line` | - (automatic candidate search is not built; the result is labelled "best among tested candidates") |

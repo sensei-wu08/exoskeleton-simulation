@@ -68,8 +68,9 @@ class KinematicsBackend(Protocol):
         1e-6 rad -> UNSUPPORTED_SCOPE (G2.5);
       - non-finite values -> NON_FINITE;
       - check_range=False skips only the range check, and is for finite-difference
-        perturbations (e.g. +/-1e-5 rad at PIP 90 deg). Every other check and the readback
-        verification (kinematics.verify_readback) still run;
+        perturbations (e.g. +/-1e-5 rad at PIP 90 deg). Every other check still runs. The OpenSim
+        backend also runs the readback verification (kinematics.verify_readback); PlanarFinger
+        does not;
       - returns the read-back actual values (rad). A rejected pose leaves the previous pose.
 
     The DEPENDENT_COORDINATE and locked-coordinate rules do not apply to PlanarFinger (it has

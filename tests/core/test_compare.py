@@ -84,7 +84,7 @@ def test_none_stroke_sorts_after_any_number_and_full_ties_keep_input_order():
 
 
 def test_a_feasible_summary_with_an_unknown_peak_is_unassessed_never_ranked():
-    # Ruling 15: no solved force means the peak is unknown; an unknown never wins
+    # no solved force means the peak is unknown; an unknown never wins
     c = compare_candidates([feasible("five", 5.0), feasible("none", None)])
     assert c.ranked == ("five",) and c.unassessed == ("none",)
     assert compare_candidates([feasible("none", None)]).ranked == ()
@@ -103,24 +103,18 @@ def test_not_applicable_goes_to_unassessed():
     assert c.ranked == ("feasible",) and c.unassessed == ("na",)
 
 
-def test_ineligible_reasons_come_from_the_failing_checks_and_the_warnings():
-    fail = Check("force_limit", Outcome.FAIL, 25.0, 20.0, "N", Reason.FORCE_LIMIT_EXCEEDED)
-    ok = Check("stroke", Outcome.PASS)
+def test_ineligible_reasons_are_the_recorded_reasons_without_duplicates():
     c = compare_candidates([
-        summary("by-check", 1.0, 0.01, Feasibility.INFEASIBLE, checks=(ok, fail)),
         infeasible("by-pose", reasons=(Reason.DIRECTION_NOT_ALLOWED, Reason.DIRECTION_NOT_ALLOWED)),
-        summary("by-warning", 1.0, 0.01, Feasibility.INFEASIBLE,
-                warnings=((Reason.ZERO_LEVERAGE, "grid-0003: no solved force"),
-                          (Reason.FORCE_DIRECTION_CHANGE, "grid-0004"))),
+        infeasible("two", reasons=(Reason.FORCE_LIMIT_EXCEEDED, Reason.ZERO_LEVERAGE)),
     ])
-    assert c.ineligible["by-check"] == (Reason.FORCE_LIMIT_EXCEEDED,)
     assert c.ineligible["by-pose"] == (Reason.DIRECTION_NOT_ALLOWED,)  # de-duplicated
-    # a direction change is a warning about a flip, not a cause of infeasibility
-    assert c.ineligible["by-warning"] == (Reason.ZERO_LEVERAGE,)
+    assert c.ineligible["two"] == (Reason.FORCE_LIMIT_EXCEEDED, Reason.ZERO_LEVERAGE)  # in order
 
 
-def test_recorded_reasons_win_over_checks_and_warnings():
-    # an errored pose's error is a warning here, but it is not why the candidate is infeasible
+def test_ineligible_reasons_come_only_from_the_summarys_own_reasons():
+    # failing checks and warnings on the summary are not consulted: an errored pose's error is a
+    # warning here, but it is not why the candidate is infeasible
     fail = Check("force_limit", Outcome.FAIL, 25.0, 20.0, "N", Reason.FORCE_LIMIT_EXCEEDED)
     s = infeasible("c", reasons=(Reason.DIRECTION_NOT_ALLOWED,), checks=(fail,),
                    warnings=((Reason.MISSING_FIELD, "grid-0002: no solved force"),))
@@ -159,14 +153,19 @@ def test_compare_runs_zero_peak_change_is_zero_and_unsolved_is_none():
 
 
 def test_summarise_candidate_counts_solved_poses():
-    from griplab.core.case import Tolerances
     from griplab.core.sweep import summarise_candidate
-    zero_run = [CandidateResult("c", f"p{i}", None, ForceSolution("PIP_flex", 0.0, 0.01, 0.0, "none", 0.0, 0.0,
-                                Feasibility.FEASIBLE, None, "s"), [], Feasibility.FEASIBLE) for i in range(2)]
+    from griplab.core.actuator import ActuatorGeometry
+    coords = ("MCP2_flex", "PIP_flex", "DIP_flex")
+    geom = ActuatorGeometry("c", coords, (0.0, 0.0, 0.0), (0.04, 0.0, 0.0), 0.04, (1.0, 0.0, 0.0),
+                            (0.0, 0.01, 0.0), (0.0, 0.0, 0.0), Check("cross_check", Outcome.PASS), (),
+                            Source.SYNTHETIC_FIXTURE)
+    zero_run = [CandidateResult("c", f"p{i}", geom, ForceSolution("PIP_flex", 0.0, 0.01, 0.0, "none", 0.0, 0.0,
+                                Feasibility.FEASIBLE, None, "s"), [Check("force_limit", Outcome.PASS, 0.0, None, "N")],
+                                Feasibility.FEASIBLE) for i in range(2)]
     unsolved = [CandidateResult("c", "p9", error=Reason.MISSING_FIELD, message="x")]
-    s = summarise_candidate("c", zero_run, {}, "independent_grid", None, Tolerances())
+    s = summarise_candidate("c", zero_run, {}, "independent_grid", None)
     assert s.n_solved == 2 and s.max_push_N is None and s.max_pull_N is None and peak_force_N(s) == 0.0
-    u = summarise_candidate("c", unsolved, {}, "independent_grid", None, Tolerances())
+    u = summarise_candidate("c", unsolved, {}, "independent_grid", None)
     assert u.n_solved == 0 and peak_force_N(u) is None
 
 
@@ -174,7 +173,7 @@ def test_rationale_names_objective_eligibility_unresolved_checks_and_the_source(
     r = compare_candidates([feasible(source=SYN)]).rationale
     assert "min_peak_force" in r and "Only feasible candidates are ranked" in r
     assert "unassessed and infeasible are not" in r
-    assert "speed rating on a timed coordinated path" in r  # CP4 I1: speed is part of feasibility
+    assert "speed rating on a timed coordinated path" in r  # speed is part of feasibility
     for name in UNMODELLED:
         assert name in r
     assert "physical_validation unassessed" in r
@@ -470,7 +469,7 @@ def _pair(coarse_summary, fine_summary):
     return compare_runs(coarse, fine)["c"]
 
 
-def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():  # CP4 M5
+def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():
     complete = summary("c", 4.0, 0.02)
     for bad in (
         summary("c", 3.0, 0.01, n_failed=2),            # failed poses or candidate errors
@@ -487,13 +486,13 @@ def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():  # 
     assert _pair(complete, summary("c", 5.0, 0.03))["peak_force_change_N"] == 1.0
 
 
-def test_compare_runs_incomplete_run_keeps_the_event_lists():  # CP4 M5
+def test_compare_runs_incomplete_run_keeps_the_event_lists():
     # the events are facts about poses that were observed; only the numeric changes are withheld
     d = _pair(summary("c", 3.0, 0.01, n_failed=1), summary("c", 4.0, 0.02))
     assert d["new_direction_change_poses"] == () and d["new_zero_leverage_poses"] == ()
 
 
-def test_compare_runs_real_runs_with_a_failed_pose_are_incomplete():  # CP4 M5
+def test_compare_runs_real_runs_with_a_failed_pose_are_incomplete():
     wide = {"id": "wide", "max_push": 1000, "max_pull": 1000, "force_unit": "N", "min_length": 0,
             "max_length": 1000, "stroke": 1000, "length_unit": "mm", "speed": None,
             "source": "synthetic_test_only"}

@@ -13,7 +13,7 @@ from fixtures.planar import planar_sweep_raw, raw_analytic
 
 
 def test_sensitivity_detects_missed_peak():
-    # Task 17 flip fixture: R_PIP crosses zero near 32 deg, so |f| = tau/|R| peaks sharply
+    # Flip fixture: R_PIP crosses zero near 32 deg, so |f| = tau/|R| peaks sharply
     # there. A 5 deg grid never lands near the crossing; 2.5 deg lands closer and sees more.
     case = parse_case(planar_sweep_raw())
     s = sampling_sensitivity(case, PlanarFinger, factor=2)
@@ -62,7 +62,10 @@ def test_sensitivity_rejects_a_bad_factor_before_running():
 
 def test_sensitivity_result_is_plain_data():
     s = sampling_sensitivity(parse_case(planar_sweep_raw()), PlanarFinger, factor=2)
-    json.dumps(s.changes, default=str)  # the changes block is JSON-friendly
+    # plain JSON data: no enum, no NaN, nothing that needs default=str (tuples become lists)
+    text = json.dumps(s.changes, allow_nan=False)
+    assert set(json.loads(text)) == set(s.changes) == {"planar-1"}
+    assert json.loads(text) == json.loads(json.dumps(s.changes))
 
 
 def test_refined_case_resolves_a_relative_model_path_like_the_coarse_case(tmp_path):

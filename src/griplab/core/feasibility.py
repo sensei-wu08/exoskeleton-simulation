@@ -4,17 +4,22 @@ Each check returns a fully populated `Check`: the compared quantity (`value`), t
 compared with (`threshold`, None when the limit is unknown), the `unit`, a `reason` and a short
 `message`. Limits are inclusive: a value exactly equal to a limit passes.
 
-Hard rule 4: a limit that is unknown (no hardware profile, or the rating is None) makes the
-check UNASSESSED with LIMIT_UNKNOWN, never PASS, and an unknown value is never read as 0.
+Hard rule 4: a limit that is unknown makes the check UNASSESSED, never PASS, and an unknown
+value is never read as 0. The reason says why the limit is unknown: a case with no `hardware`
+key at all is MISSING_FIELD (callers apply `without_hardware`); a hardware profile whose rating
+is null is LIMIT_UNKNOWN (what the check functions here return, as they cannot tell the two
+apart from the rating alone).
 Hard rule 3: nothing is clamped; a value over a limit is reported as measured and fails.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 
 from griplab.core.case import Hardware
+from griplab.core.parsing import as_float
 from griplab.core.solver1d import ForceSolution
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 
@@ -42,7 +47,7 @@ def _finite(x: float, name: str) -> float:
     x = float(x)
     if not math.isfinite(x):
         raise GripLabError(Reason.NON_FINITE, f"{name} must be finite, got {x!r}", name)
-    return x + 0.0  # -0.0 becomes 0.0
+    return as_float(x)  # -0.0 becomes 0.0
 
 
 def rating(hw: Hardware | None, attr: str) -> float | None:
@@ -58,6 +63,21 @@ def rating(hw: Hardware | None, attr: str) -> float | None:
     if value < 0:
         raise GripLabError(Reason.INVALID_INPUT, f"{attr} must be >= 0, got {value!r}", attr)
     return value
+
+
+def without_hardware(check: Check, hw: Hardware | None) -> Check:
+    """Name the real cause when the case has no hardware profile at all.
+
+    A check the functions above left UNASSESSED with LIMIT_UNKNOWN is, when ``hw`` is None, an
+    unknown limit because the case has no ``hardware`` key: MISSING_FIELD. With a profile (whose
+    rating is null) the check is returned unchanged, as is every other result (a pass, a fail,
+    a not-applicable, or an unassessed check whose reason is its own, such as an unknown force).
+    """
+    if hw is None and check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN:
+        return dataclasses.replace(
+            check, reason=Reason.MISSING_FIELD, message="the case has no hardware profile"
+        )
+    return check
 
 
 def check_force_limit(
@@ -150,14 +170,15 @@ def check_stroke(
     lengths_m: Sequence[float | None],
     hw: Hardware | None,
     *,
-    unknown_reason: Reason,
+    unknown_reason: Reason | None,
 ) -> Check:
     """Check `max(L) - min(L)` over the poses against the stroke rating.
 
     Fewer than two lengths is NOT_APPLICABLE (SINGLE_POSE), decided before any unknown is
     looked at: one pose has no stroke, known or not. Otherwise an unknown length is never
     dropped: the check is UNASSESSED with `unknown_reason` (keyword-only, required: name the
-    upstream cause) and names the pose index.
+    upstream cause) and names the pose index. The reason may be None only when no length is
+    unknown; an unknown length with no reason is INVALID_INPUT (as for `check_speed`).
     """
     name, unit = "stroke", "m"
     limit = rating(hw, "stroke_m")
@@ -172,6 +193,11 @@ def check_stroke(
         )
     unknown = [i for i, x in enumerate(lengths) if x is None]
     if unknown:
+        if unknown_reason is None:
+            raise GripLabError(
+                Reason.INVALID_INPUT, "unknown_reason is required when a length is unknown",
+                "unknown_reason",
+            )
         which = ", ".join(str(i) for i in unknown)
         return Check(
             name, Outcome.UNASSESSED, None, None, unit, unknown_reason,

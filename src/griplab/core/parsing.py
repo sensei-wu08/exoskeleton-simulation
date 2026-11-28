@@ -68,3 +68,16 @@ def convert(fn, value: float, unit: Any, path: str) -> float:
 
 def check_unit(fn, unit: Any, path: str) -> None:
     convert(fn, 0.0, unit, path)
+
+
+def as_float(x: Any) -> float:
+    """Plain float; adding 0.0 turns -0.0 into 0.0 so exact zeros print and compare as 0.0.
+
+    No finiteness or type check: callers that must reject NaN, inf or non-numbers do so first.
+    """
+    return float(x) + 0.0
+
+
+def as_vec3(v: Any) -> tuple[float, float, float]:
+    """The first three components of `v` as plain floats with -0.0 turned into 0.0."""
+    return (as_float(v[0]), as_float(v[1]), as_float(v[2]))

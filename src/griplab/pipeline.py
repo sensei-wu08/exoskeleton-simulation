@@ -21,7 +21,12 @@ from griplab.core.actuator import actuator_geometry
 from griplab.core.backend import KinematicsBackend, unknown_name_error
 from griplab.core.case import Candidate, Case, Hardware
 from griplab.core.compare import compare_candidates
-from griplab.core.demand import Demand, compute_demand
+from griplab.core.demand import (
+    Demand,
+    compute_demand,
+    validate_demand_coordinates,
+    validate_load_inputs,
+)
 from griplab.core.feasibility import (
     check_direction,
     check_force_limit,
@@ -29,9 +34,12 @@ from griplab.core.feasibility import (
     check_residual,
     overall_feasibility,
     unmodelled_checks,
+    without_hardware,
 )
 from griplab.core.hashing import normalise_sha256
 from griplab.core.multijoint import (
+    STATUS_EXACT,
+    STATUS_UNASSESSED as SOLUTION_UNASSESSED,  # pipeline's own STATUS_UNASSESSED labels a row
     CoupledSolution,
     coupled_direction_changes,
     coupled_geometry,
@@ -53,7 +61,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
-from griplab.core.sweep import summarise_run, weakest_source
+from griplab.core.sweep import STATUS_OK, summarise_run, weakest_source
 from griplab.reference import (
     REFERENCE_CHECK_NAME,
     ReferenceRecord,
@@ -65,7 +73,6 @@ from griplab.reference import (
 from griplab.results import CandidateResult, PoseResult, RunResult
 
 TORQUE_UNIT = "N·m"
-STATUS_OK = "ok"
 STATUS_UNASSESSED = "unassessed"
 STATUS_FAILED = "failed"
 
@@ -77,46 +84,27 @@ MOTION_WIDE_CHECK = "motion_wide"
 # ------------------------------------------------------------------ preflight
 
 
-def _check_body(backend: KinematicsBackend, name: str, kind: str, field: str, extra=()) -> None:
-    if name in extra or backend.has_body(name):
+def _check_candidate_body(backend: KinematicsBackend, name: str, field: str) -> None:
+    if backend.has_body(name):
         return
-    known = (*extra, *backend.body_names())
-    err = unknown_name_error(Reason.BODY_NOT_FOUND, kind, name, known)
+    err = unknown_name_error(Reason.BODY_NOT_FOUND, "body", name, backend.body_names())
     raise GripLabError(err.reason, err.message, field)
-
-
-def _check_coordinates(backend: KinematicsBackend, names: tuple[str, ...], field: str) -> None:
-    independent = set(backend.independent_coordinates())
-    for name in names:
-        if name in independent:
-            continue
-        try:
-            backend.coordinate_range(name)  # raises COORDINATE_NOT_FOUND for an unknown name
-        except GripLabError as exc:
-            raise GripLabError(exc.reason, exc.message, field) from None
-        raise GripLabError(
-            Reason.DEPENDENT_COORDINATE,
-            f"{name!r} is a dependent (constrained) coordinate; it cannot be used independently",
-            field,
-        )
 
 
 def preflight(case: Case, backend: KinematicsBackend) -> None:
     """Check every name in the case against the backend before any pose runs.
 
-    Raises GripLabError (BODY_NOT_FOUND, COORDINATE_NOT_FOUND or DEPENDENT_COORDINATE), so a
-    typo fails once, up front, instead of failing every pose one by one.
+    Raises GripLabError (BODY_NOT_FOUND, COORDINATE_NOT_FOUND, DEPENDENT_COORDINATE or, for a
+    load on ground, INVALID_INPUT), so a typo fails once, up front, instead of failing every
+    pose one by one. The load and demand-coordinate checks are the demand module's own
+    (``validate_load_inputs``, ``validate_demand_coordinates``), so each has one message.
     """
-    load = case.load
-    if load is not None:
-        _check_body(backend, load.body, "body", "load.body")
-        if load.force_frame != "ground":
-            _check_body(backend, load.force_frame, "force frame", "load.force_frame", ("ground",))
+    if case.load is not None:
+        validate_load_inputs(backend, case.load)
     for i, cand in enumerate(case.candidates):
-        _check_body(backend, cand.a.body, "body", f"candidates[{i}].a.body")
-        _check_body(backend, cand.b.body, "body", f"candidates[{i}].b.body")
-    _check_coordinates(backend, tuple(case.scope.demand_coordinates), "scope.demand_coordinates")
-    _check_coordinates(backend, tuple(case.scope.target_coordinates), "scope.target_coordinates")
+        _check_candidate_body(backend, cand.a.body, f"candidates[{i}].a.body")
+        _check_candidate_body(backend, cand.b.body, f"candidates[{i}].b.body")
+    validate_demand_coordinates(backend, tuple(case.scope.demand_coordinates))
 
 
 # ------------------------------------------------------------------ reference
@@ -166,7 +154,7 @@ def _pose_error(pose_id: str, requested: dict, actual: dict | None, exc: GripLab
 def run_pipeline(
     case: Case, backend: KinematicsBackend, reference: ReferenceRecord | None = None
 ) -> RunResult:
-    """Run the load-only pipeline: preflight, then one demand per pose.
+    """Run the pipeline: preflight, then one demand per pose.
 
     A GripLabError in preflight propagates (nothing ran, the CLI exits 2). A GripLabError in a
     pose is recorded on that pose and the loop continues (the run stays COMPLETED, and
@@ -188,7 +176,7 @@ def run_pipeline(
         preflight(case, backend)
         for pose in case.poses:
             run.poses.append(_run_pose(case, backend, pose, reference))
-        _log_uncompared_reference(case, backend, run, reference)
+        run.reference_uncompared = _log_uncompared_reference(case, backend, run, reference)
         _log_candidate_errors(run)
         if run.poses and run.n_failed_poses == len(run.poses):
             run.execution = Execution.FAILED
@@ -215,8 +203,8 @@ def run_pipeline(
         }
         if not case.candidates:
             run.logs.append("coupled solver: no candidates, nothing solved")
-        # Review Focus 5 applies to every solver: a sweep must say where an actuator's force
-        # changes direction, even though nothing is ranked.
+        # Every solver reports where an actuator's force changes direction along a sweep, even
+        # though nothing is ranked.
         run.coupled_warnings = list(coupled_direction_changes([p.coupled for p in run.poses]))
         if run.coupled_warnings:
             run.logs.append(
@@ -270,10 +258,15 @@ def _log_poses_not_run(case: Case, run: RunResult) -> None:
 
 def _log_uncompared_reference(
     case: Case, backend: KinematicsBackend, run: RunResult, reference: ReferenceRecord | None
-) -> None:
-    """Say why a declared reference produced no check on any pose."""
+) -> str | None:
+    """Say why a declared reference produced no check on any pose, and return that reason.
+
+    Returns None when no reference is declared or some pose has a check. The return value is the
+    single source of truth for "declared but not compared": the CLI head line reads it from
+    ``RunResult.reference_uncompared`` instead of re-deriving the condition.
+    """
     if case.model.reference_sha256 is None or any(p.reference_check is not None for p in run.poses):
-        return
+        return None
     if backend.source is not Source.COMPUTED:
         why = f"backend source is {backend.source.value}, not computed"
     elif reference is not None and any(
@@ -283,6 +276,7 @@ def _log_uncompared_reference(
     else:
         why = "no pose matches the reference case exactly"
     run.logs.append(f"reference declared but not compared: {why}")
+    return why
 
 
 def _run_pose(case, backend, pose, reference: ReferenceRecord | None) -> PoseResult:
@@ -370,16 +364,6 @@ def candidate_verdict(
     return f"{feasibility.value}{shown} {DASH} {mount_label(mount)}, {hardware_label(hw)}"
 
 
-def _without_hardware(check: Check) -> Check:
-    """An unknown limit because the case has no hardware at all is MISSING_FIELD, not just
-    LIMIT_UNKNOWN. A real result (a zero force passes, an unknown force) is left alone."""
-    if check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN:
-        return dataclasses.replace(
-            check, reason=Reason.MISSING_FIELD, message="the case has no hardware profile"
-        )
-    return check
-
-
 def _candidate_error(cr: CandidateResult, reason: Reason, message: str) -> CandidateResult:
     cr.error, cr.message = reason, message
     return cr
@@ -438,15 +422,11 @@ def _evaluate_candidate(
     mount = cand.source
     try:
         targets = tuple(scope.target_coordinates)
-        if scope.solver != "single":
-            raise GripLabError(
-                Reason.UNSUPPORTED_SCOPE,
-                f"scope.solver {scope.solver!r} is not a single-joint run; "
-                "a coupled run goes through _coupled_candidate",
-                "scope.solver",
-            )
-        if len(targets) != 1:
-            raise GripLabError(Reason.UNSUPPORTED_SCOPE, "use solver: coupled")
+        # parse_case guarantees solver == "single" and exactly one target here (a coupled run
+        # goes through _coupled_candidate).
+        assert len(targets) == 1, (
+            "parse_case guarantees one target for a single-solver run with candidates"
+        )
         (target,) = targets
         coordinates = backend.independent_coordinates()
         geometry = actuator_geometry(backend, cand, coordinates, targets, case.tolerances, pose.id)
@@ -474,8 +454,7 @@ def _evaluate_candidate(
             ),
             geometry.cross_check,
         ]
-        if hw is None:
-            checks = [_without_hardware(c) if c.name in _HARDWARE_CHECKS else c for c in checks]
+        checks = [without_hardware(c, hw) if c.name in _HARDWARE_CHECKS else c for c in checks]
         cr.checks = [*checks, *unmodelled_checks()]
         cr.feasibility = overall_feasibility(cr.checks)[0]
     except GripLabError as exc:
@@ -496,16 +475,20 @@ def _coupled_candidate(
 ) -> CandidateResult:
     """One candidate of a coupled set at one pose: its geometry only.
 
+    ``demand`` is unused; it is kept so the function matches ``_evaluate_candidate``'s callback
+    signature.
+
     The solution and the verdict belong to the set (``PoseResult.coupled``), so the candidate
     has no solution, no checks and the feasibility NOT_APPLICABLE with the reason text
-    ``COUPLED_CANDIDATE_NOTE`` (Ruling 1). A candidate's own error is kept, as in the
+    ``COUPLED_CANDIDATE_NOTE``: in a coupled run the candidates are not alternatives, and the verdict
+    belongs to the set. A candidate's own error is kept, as in the
     single-joint path. Zero-leverage warnings are judged per actuator against all targets, not
     per target (``coupled_geometry``); the geometry is computed over every independent
     coordinate, so torque on coordinates outside the scope is seen.
     """
     hw = case.hardware
     cr = CandidateResult(candidate_id=cand.id, pose_id=pose.id, feasibility=Feasibility.NOT_APPLICABLE)
-    # (An errored candidate becomes UNASSESSED below, as in the single path: Ruling 12.)
+    # (An errored candidate becomes UNASSESSED below, as in the single path.)
     mount = cand.source
     try:
         targets = tuple(case.scope.target_coordinates)
@@ -538,7 +521,7 @@ def _solve_pose_coupled(
 
     No candidates: ``None`` (the run logs it). If any candidate's geometry failed, the set is not
     solved on the survivors (a subset is a different problem): ``unassessed``, forces ``None``,
-    the candidate errors in the diagnostics and the actuator ids in the message (Ruling 6).
+    the candidate errors in the diagnostics and the actuator ids in the message.
     """
     if not results:
         return None
@@ -573,7 +556,7 @@ def _solve_pose_coupled(
     bounds = [force_bounds(c, hw) for c in case.candidates]
     sol = solve_coupled(pose.id, R, demand.assistance_Nm, bounds, targets, ids, tol)
     if (
-        sol.status == "unassessed"
+        sol.status == SOLUTION_UNASSESSED
         and sol.diagnostics[:1] == (Reason.ASSISTANCE_UNRESOLVED,)
         and demand.reason not in (None, Reason.ASSISTANCE_UNRESOLVED)
     ):
@@ -584,7 +567,7 @@ def _solve_pose_coupled(
     )
     if len(case.poses) > 1:
         # Stroke and speed need the whole motion, which a coupled run does not check: no pose of
-        # a sweep may read as feasible on that account (the CP4 lesson).
+        # a sweep may read as feasible on that account (a check that was not made never reads as a pass).
         sol = with_checks(sol, [_motion_wide_check()])
     return dataclasses.replace(sol, source=source)
 
@@ -607,7 +590,8 @@ def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
         # A target row nobody reaches stays visible even when the result is exact (its demand
         # may simply be zero); the other diagnostics only explain a result that is not exact.
         if r is Reason.ZERO_LEVERAGE or (
-            sol.status != "exact" and (sol.status == "unassessed" or r is Reason.APPROXIMATE_ONLY)
+            sol.status != STATUS_EXACT
+            and (sol.status == SOLUTION_UNASSESSED or r is Reason.APPROXIMATE_ONLY)
         ):
             reasons.setdefault(r)
     return tuple(reasons)
@@ -648,16 +632,18 @@ def _candidate_rows(run: RunResult, input_hash: str, pose: PoseResult) -> list[d
     (synthetic hardware gives synthetic_fixture even for a computed mount). Its reason is the
     reasons behind the feasibility.
     """
-    declared = {c.id: c for c in run.case.candidates}
     hw = run.case.hardware
     rows: list[dict] = []
     for cr in pose.candidates:
         if cr.geometry is not None:
             mount = cr.geometry.source
-        elif cr.source is not None:  # a failed candidate: already the weaker of declared and backend
+        else:  # no geometry (the candidate failed): cr.source is already the weaker of declared and backend
             mount = cr.source
-        else:
-            mount = declared[cr.candidate_id].source
+            if mount is None:  # every producer sets it; a row must never carry an unlabelled mount
+                raise AssertionError(
+                    f"candidate {cr.candidate_id!r} at pose {pose.pose_id!r} has no geometry and no "
+                    "source: cannot label its per_pose.csv rows"
+                )
 
         def row(output, value, unit, status, reason, source=mount, cr=cr):
             return _row(run.case.case_id, input_hash, cr.candidate_id, pose.pose_id, output,

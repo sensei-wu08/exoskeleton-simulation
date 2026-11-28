@@ -1,4 +1,4 @@
-"""Write the sensitivity report (Task 20): a thin wrapper around ``griplab.sensitivity.run_report``.
+"""Write the sensitivity report: a thin wrapper around ``griplab.sensitivity.run_report``.
 
     python scripts/sensitivity_report.py --backend opensim --model PATH --out docs/reports/sensitivity-<date>.md
     python scripts/sensitivity_report.py --backend analytic --out report.md      # no model needed

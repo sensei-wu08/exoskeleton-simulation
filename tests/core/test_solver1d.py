@@ -202,12 +202,6 @@ def test_invalid_direction_rejected_even_when_unresolved():
     assert e.value.field == "allowed_direction"
 
 
-def test_directions_match_case_parser():
-    from griplab.core import case, solver1d
-
-    assert solver1d._DIRECTIONS == case._DIRECTIONS
-
-
 def test_result_is_frozen_plain_floats():
     s = solve_single_joint(0.035, -0.010, "both", T, "c", "s")
     assert isinstance(s, ForceSolution)
