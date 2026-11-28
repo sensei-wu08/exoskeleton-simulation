@@ -4,7 +4,8 @@
 ones at parse time). ``summarise_candidate`` reduces one candidate's per-pose results to the
 numbers a reader needs (largest push and pull, length range, stroke, worst residual, where the
 force changes direction, speed when the poses are a timed path) and a feasibility that never
-rests on the successful poses alone. ``series_rows`` is the plot-ready table behind ``series.csv``.
+rests on the successful poses alone. ``coupled_motion_checks`` gives each actuator of a coupled
+sweep the same stroke and speed checks. ``series_rows`` is the plot-ready table behind ``series.csv``.
 
 Everything here is a set of *discrete samples*. Nothing between two poses is evaluated, so no
 result is a continuous-motion guarantee (``SAMPLING_NOTE``).
@@ -558,18 +559,52 @@ def candidate_results(run: RunResult, candidate) -> list[CandidateResult]:
     return out
 
 
-def summarise_run(run: RunResult) -> list[CandidateSummary]:
-    """One ``CandidateSummary`` per candidate over all of the case's poses."""
-    case = run.case
+def _pose_times(case: Case) -> tuple[str, dict[str, float | None]]:
+    """The pose-set mode and the ``pose id -> time_s`` map of the poses that count towards speed.
+    On a coordinated path the explicit poses are left out: they are not on the path."""
     mode = case.pose_range["mode"] if case.pose_range else _EXPLICIT
     explicit = explicit_pose_ids(case)
     times = {
         p.id: p.time_s for p in case.poses if mode != "coordinated" or p.id not in explicit
     }
+    return mode, times
+
+
+def summarise_run(run: RunResult) -> list[CandidateSummary]:
+    """One ``CandidateSummary`` per candidate over all of the case's poses."""
+    case = run.case
+    mode, times = _pose_times(case)
     return [
         summarise_candidate(c.id, candidate_results(run, c), times, mode, case.hardware)
         for c in case.candidates
     ]
+
+
+def coupled_motion_checks(run: RunResult) -> tuple[Check, ...]:
+    """Each actuator's whole-motion checks for a coupled sweep: for every candidate in case order,
+    its stroke check then its speed check, named ``stroke:<id>`` and ``speed:<id>``.
+
+    They are built by the single-joint rules, over every pose of the case (``candidate_results``:
+    a failed or unreached pose is a placeholder carrying its reason, so an unknown length is never
+    dropped and the stroke check is then UNASSESSED). Speed uses only the poses of a timed
+    coordinated path; anything else is NOT_APPLICABLE. A case with fewer than two poses has no
+    motion to check and gives ``()``.
+    """
+    case = run.case
+    if len(case.poses) < 2:
+        return ()
+    mode, times = _pose_times(case)
+    hw = case.hardware
+    checks: list[Check] = []
+    for candidate in case.candidates:
+        results = candidate_results(run, candidate)
+        rate, speed_reason = _speed(results, times, mode)
+        for check in (
+            _stroke_check(results, hw),
+            without_hardware(check_speed(rate, hw, speed_reason=speed_reason), hw),
+        ):
+            checks.append(dataclasses.replace(check, name=f"{check.name}:{candidate.id}"))
+    return tuple(checks)
 
 
 # The fixed columns. The requested-coordinate columns (``coordinate_columns``) go after time_s.

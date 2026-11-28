@@ -319,34 +319,150 @@ def test_an_unassessed_coupled_result_still_carries_a_source():
     assert s.source is Source.SYNTHETIC_FIXTURE
 
 
-# ------------------------------------------------------------------ motion-wide check: stroke and speed are not checked, so no pose of a multi-pose run is feasible
+# ------------------------------------------------------------------ motion checks: each actuator's stroke and speed over the whole sweep, on every pose
 
 
-def test_a_multi_pose_coupled_run_is_never_feasible_because_motion_is_not_checked():
+def by_name(sol):
+    return {c.name: c for c in sol.checks}
+
+
+def lengths_of(run, cid):
+    return [next(c for c in p.candidates if c.candidate_id == cid).geometry.length_m for p in run.poses]
+
+
+def test_a_coupled_sweep_within_stroke_is_feasible_at_every_pose():
     run = run_of(coupled_raw(poses=two_poses()))
+    assert len(run.poses) == 2
     for pose in run.poses:
         s = pose.coupled
-        assert s.status == "exact"
-        by = {c.name: c for c in s.checks}
-        assert by["motion_wide"].outcome is Outcome.UNASSESSED
-        assert by["motion_wide"].reason is Reason.NOT_MODELLED
-        assert "not checked for coupled runs" in by["motion_wide"].message
-        assert s.feasibility is Feasibility.UNASSESSED
+        assert s.status == "exact" and s.feasibility is Feasibility.FEASIBLE
+        by = by_name(s)
+        for cid in ("c-pip", "c-both"):
+            L = lengths_of(run, cid)
+            assert by[f"stroke:{cid}"].outcome is Outcome.PASS
+            assert by[f"stroke:{cid}"].value == pytest.approx(max(L) - min(L), abs=1e-12)
+        assert by["speed:c-pip"].outcome is Outcome.NOT_APPLICABLE
+        assert by["speed:c-pip"].reason is Reason.NOT_TIMED
+        assert "motion_wide" not in by
 
 
-def test_an_unassessed_multi_pose_result_gets_the_motion_wide_check_too():
-    bad = C_COINCIDENT
-    for raw in (coupled_raw([C_PIP, bad], poses=two_poses()),  # failed geometry
-                {**coupled_raw(poses=two_poses()), "load": None}):  # unknown load
-        for pose in run_of(raw).poses:
-            by = {c.name: c for c in pose.coupled.checks}
-            assert by["motion_wide"].outcome is Outcome.UNASSESSED
-            assert pose.coupled.feasibility is Feasibility.UNASSESSED
+def test_a_coupled_sweep_over_its_stroke_rating_is_infeasible_at_every_pose_with_stroke_exceeded():
+    raw = coupled_raw(poses=two_poses())
+    # the spans are about 0.375 mm (c-pip) and 0.317 mm (c-both); 0.1 mm is below both and
+    # still within max_length - min_length
+    raw["hardware"] = {**raw["hardware"], "stroke": 0.1}
+    run = run_of(raw)
+    for pose in run.poses:
+        assert pose.coupled.feasibility is Feasibility.INFEASIBLE
+        assert Reason.STROKE_EXCEEDED in coupled_reasons(pose.coupled)
+    rows = [r for r in per_pose_rows(run, "h") if r["output"] == "coupled_force"]
+    assert rows and all("stroke_exceeded" in r["reason"] for r in rows)
 
 
-def test_a_single_pose_coupled_run_has_no_motion_wide_check():
+def test_an_unknown_stroke_rating_leaves_a_coupled_sweep_unassessed():
+    raw = coupled_raw(poses=two_poses())
+    raw["hardware"] = {**raw["hardware"], "stroke": None}
+    for pose in run_of(raw).poses:
+        check = by_name(pose.coupled)["stroke:c-pip"]
+        assert check.outcome is Outcome.UNASSESSED and check.reason is Reason.LIMIT_UNKNOWN
+        assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
+def test_a_coupled_sweep_without_hardware_names_the_missing_field():
+    raw = coupled_raw(poses=two_poses())
+    raw["hardware"] = None  # the key is required; null is how a case has no hardware profile
+    for pose in run_of(raw).poses:
+        assert by_name(pose.coupled)["stroke:c-pip"].reason is Reason.MISSING_FIELD
+        assert pose.coupled.feasibility is not Feasibility.FEASIBLE
+
+
+def test_a_failed_pose_leaves_every_pose_s_stroke_check_unassessed():
+    poses = two_poses() + [{"id": "p3", "unit": "deg", "time_s": None, "values": {**POSE, "PIP_flex": 40}}]
+    poses[1]["values"]["PIP_flex"] = 200  # outside the PIP range: the pose fails
+    run = run_of(coupled_raw(poses=poses))
+    failed = run.poses[1]
+    assert failed.error is Reason.INVALID_INPUT and failed.coupled is None
+    survivors = [p for p in run.poses if p.error is None]
+    assert [p.pose_id for p in survivors] == ["ref", "p3"]
+    for pose in survivors:
+        by = by_name(pose.coupled)
+        for cid in ("c-pip", "c-both"):
+            assert by[f"stroke:{cid}"].outcome is Outcome.UNASSESSED
+            assert by[f"stroke:{cid}"].reason is failed.error
+        assert pose.coupled.feasibility is not Feasibility.FEASIBLE
+
+
+def test_a_set_whose_geometry_failed_still_gets_the_motion_checks():
+    run = run_of(coupled_raw([C_PIP, C_COINCIDENT], poses=two_poses()))
+    for pose in run.poses:
+        by = by_name(pose.coupled)
+        assert by["stroke:c-pip"].outcome is Outcome.PASS  # its lengths are known at every pose
+        assert by["stroke:coincident"].outcome is Outcome.UNASSESSED
+        assert by["stroke:coincident"].reason is Reason.COINCIDENT_ENDPOINTS
+        assert pose.coupled.status == "unassessed"
+        assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
+def test_a_timed_coordinated_coupled_path_over_its_speed_rating_is_infeasible():
+    raw = coupled_raw()
+    # the explicit base pose (PIP 30) lies outside the path (PIP 40..50), so the stroke over every
+    # pose differs from the span of the path alone
+    raw["pose_range"] = {"base": "ref", "mode": "coordinated", "samples": 3, "duration_s": 2,
+                         "vary": {"PIP_flex": {"start": 40, "stop": 50, "unit": "deg"}}}
+    raw["hardware"] = {**raw["hardware"], "speed": 0.01, "speed_unit": "mm/s"}
+    run = run_of(raw)
+    times = {p.id: p.time_s for p in run.case.poses}
+    ids = [p.pose_id for p in run.poses]
+    path = ["path-0001", "path-0002", "path-0003"]
+    assert ids == ["ref", *path]
+    for cid in ("c-pip", "c-both"):
+        L = dict(zip(ids, lengths_of(run, cid)))
+        want = max(abs(L[b] - L[a]) / (times[b] - times[a]) for a, b in zip(path, path[1:]))
+        path_span = max(L[p] for p in path) - min(L[p] for p in path)
+        for pose in run.poses:
+            by = by_name(pose.coupled)
+            speed = by[f"speed:{cid}"]
+            assert speed.outcome is Outcome.FAIL and speed.reason is Reason.SPEED_EXCEEDED
+            assert speed.value == pytest.approx(want, abs=1e-12)  # same arithmetic, same inputs
+            stroke = by[f"stroke:{cid}"]
+            assert stroke.value == pytest.approx(max(L.values()) - min(L.values()), abs=1e-12)
+            assert abs(stroke.value - path_span) > 1e-6  # the base pose counts towards stroke
+            assert pose.coupled.feasibility is Feasibility.INFEASIBLE
+
+
+def test_a_stroke_pass_never_hides_a_per_pose_force_failure():
+    raw = coupled_raw([C_PIP, C_BOTH], poses=two_poses())
+    # the first pose needs 6.5 N on the PIP actuator, the second 5.1 N: a 6 N rating splits them
+    raw["hardware"] = {**raw["hardware"], "max_push": 6.0, "max_pull": 6.0}
+    run = run_of(raw)
+    first, second = run.poses
+    assert all(by_name(p.coupled)["stroke:c-pip"].outcome is Outcome.PASS for p in run.poses)
+    assert first.coupled.feasibility is Feasibility.INFEASIBLE
+    assert second.coupled.feasibility is Feasibility.FEASIBLE
+
+
+def test_a_failure_in_the_motion_checks_keeps_the_run_and_no_pose_is_feasible(monkeypatch):
+    import griplab.pipeline as pipeline
+
+    def boom(run):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(pipeline, "coupled_motion_checks", boom)
+    run = run_of(coupled_raw(poses=two_poses()))
+    assert run.execution is Execution.COMPLETED and len(run.poses) == 2
+    for pose in run.poses:
+        check = by_name(pose.coupled)["motion_checks"]
+        assert check.outcome is Outcome.UNASSESSED and check.reason is Reason.INTERNAL_INCONSISTENCY
+        assert "ValueError: boom" in check.message
+        assert pose.coupled.feasibility is not Feasibility.FEASIBLE
+    assert any("coupled motion checks not made: ValueError: boom" in line for line in run.logs)
+
+
+def test_a_single_pose_coupled_run_has_no_motion_checks():
     s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
-    assert "motion_wide" not in {c.name for c in s.checks}
+    names = {c.name for c in s.checks}
+    assert not any(n.startswith(("stroke:", "speed:")) for n in names)
+    assert "motion_wide" not in names
 
 
 def test_a_failed_cross_check_in_a_coupled_sweep_is_unassessed_at_every_pose():
@@ -375,7 +491,7 @@ def test_an_infeasible_coupled_set_on_an_untrusted_transmission_names_the_failed
     assert rows and all("step_check_failed" in r["reason"] for r in rows)
 
 
-def test_a_motion_wide_check_never_hides_an_infeasible_verdict():
+def test_motion_checks_never_hide_an_infeasible_verdict():
     tight = {**raw_analytic()["hardware"], "max_push": 1, "max_pull": 1}
     raw = coupled_raw([C_PIP, C_BOTH], poses=two_poses())
     raw["hardware"] = tight
@@ -593,11 +709,20 @@ def test_cli_bundle_has_the_coupled_csv_rows_and_series(tmp_path, capsys):
     assert all(p["coupled"]["status"] == "exact" for p in report["poses"])
 
 
-def test_cli_multi_pose_coupled_line_says_motion_is_not_checked(tmp_path, capsys):
+def test_cli_multi_pose_coupled_line_is_feasible_when_the_motion_fits(tmp_path, capsys):
     _, lines = cli_run(tmp_path, coupled_raw(poses=two_poses()), capsys)
     coupled = [x for x in lines if x.startswith("coupled ")]
-    assert len(coupled) == 2 and all("feasibility unassessed" in x for x in coupled)
-    assert all("motion_wide" in x or "not_modelled" in x for x in coupled)
+    assert len(coupled) == 2 and all("feasibility feasible" in x for x in coupled)
+    assert not any("motion_wide" in x or "not_modelled" in x for x in coupled)
+
+
+def test_cli_multi_pose_coupled_line_names_stroke_exceeded(tmp_path, capsys):
+    raw = coupled_raw(poses=two_poses())
+    raw["hardware"] = {**raw["hardware"], "stroke": 0.1}
+    _, lines = cli_run(tmp_path, raw, capsys)
+    coupled = [x for x in lines if x.startswith("coupled ")]
+    assert len(coupled) == 2
+    assert all("feasibility infeasible" in x and "stroke_exceeded" in x for x in coupled)
 
 
 def test_cli_zero_candidates_says_so(tmp_path, capsys):

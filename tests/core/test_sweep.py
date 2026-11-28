@@ -793,3 +793,30 @@ def test_coupled_series_row_of_an_unsolved_set_with_no_diagnostics_is_not_modell
     )
     rows = series_rows(run)
     assert rows[0]["status"] == Reason.NOT_MODELLED.value and rows[0]["force_N"] == ""
+
+
+def _coupled_sweep_raw(n_poses: int) -> dict:
+    raw = raw_analytic()
+    raw["poses"] = [
+        {"id": f"p{i}", "unit": "deg", "time_s": None,
+         "values": {"MCP2_flex": 0, "PIP_flex": 30 + 5 * i, "DIP_flex": 20}}
+        for i in range(n_poses)
+    ]
+    raw["scope"].update({"solver": "coupled", "target_coordinates": ["PIP_flex", "DIP_flex"],
+                         "human_contribution_Nm": {"PIP_flex": 0.0, "DIP_flex": 0.0}})
+    second = copy.deepcopy(raw["candidates"][0])
+    second["id"] = "planar-2"
+    second["b"] = {"body": "Iphalanx3", "point_local": [0.01, 0.008, 0.0], "unit": "m"}
+    raw["candidates"].append(second)
+    return raw
+
+
+def test_coupled_motion_checks_names_each_actuator_and_is_empty_for_one_pose():
+    from griplab.core.sweep import coupled_motion_checks
+
+    run = run_pipeline(parse_case(_coupled_sweep_raw(2)), PlanarFinger())
+    checks = coupled_motion_checks(run)
+    assert [c.name for c in checks] == ["stroke:planar-1", "speed:planar-1", "stroke:planar-2", "speed:planar-2"]
+    assert checks[0].outcome is Outcome.PASS and checks[1].outcome is Outcome.NOT_APPLICABLE
+    one = run_pipeline(parse_case(_coupled_sweep_raw(1)), PlanarFinger())
+    assert coupled_motion_checks(one) == ()
