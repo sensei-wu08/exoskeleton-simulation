@@ -236,8 +236,18 @@ preserved-reference check runs and passes.
   `approximate_bounded_fit_not_required_force`, not the exact-row status. A set that was not solved
   because one actuator's geometry failed marks its healthy actuators `coupled_set_not_solved`; the
   failing one is named in its own row and in the report.
-- **Sweeps.** On a multi-pose coupled run every result carries a `motion_wide` check that is
-  `unassessed` (stroke and speed across poses are not checked), so no pose reads `feasible`. Where
+- **Sweeps.** On a multi-pose coupled run each actuator's stroke (and, on a timed coordinated
+  path, its speed) is checked over the whole sweep, by the single-joint rules, and shown on every
+  pose as `stroke:<id>` and `speed:<id>`. An unknown length at any pose (a failed pose, or one
+  never reached) leaves `stroke:<id>` `unassessed` on every pose, so no pose reads `feasible`.
+  Speed is checked only on a timed coordinated path. There an unknown length at a path pose makes
+  `speed:<id>` `not_applicable` with that pose's reason (the single-joint rule: no rate, no
+  speed check), and the `unassessed` stroke check keeps the pose `unassessed`. Anywhere else
+  speed is `not_applicable` (`not_timed`). A pose is `feasible` only if its own rows are met and
+  every actuator's motion checks pass. A failed stroke or speed check makes the pose `infeasible`
+  even when its set was not solved (status `unassessed`): a failed check beats an unknown, as for
+  a single pose's `length_range` check. A single-pose coupled run has no motion checks. If the
+  motion checks cannot be built, every pose gets one `unassessed` `motion_checks` check (`internal_inconsistency`) and the run exits 7 (see `post_processing` below). Where
   an actuator's force changes sign between two exactly solved poses (zero forces and approximate
   poses are skipped), the run reports `force_direction_change` with the actuator and pose ids: in
   `report.json` under `coupled_warnings`, in a log line and in a CLI `warning:` line, with the note
@@ -265,9 +275,11 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 - per-pose demand;
 - per candidate: geometry, solution, checks and verdict;
 - the per-candidate summaries and the comparison;
-- `post_processing`: whether the summaries and the comparison were made. Each is
-  `{"status": "ok" | "failed" | "not_applicable", "reason": ...}`. `reason` is the failure's
-  message, else `null`, except that `not_applicable` may carry the reason it does not apply: a
+- `post_processing`: whether the summaries and the comparison (and, for a coupled sweep, the motion
+  checks) were made. Each is
+  `{"status": "ok" | "failed" | "not_applicable", "reason": ...}`. A third entry,
+  `motion_checks`, appears only when a coupled sweep's stroke and speed checks could not be made
+  (`{"status": "failed", "reason": ...}`); `reason` is the failure's message, else `null`, except that `not_applicable` may carry the reason it does not apply: a
   coupled run says "coupled solver: candidates are solved together, not compared", and a case with
   no candidates has nothing to summarise (reason `null`);
 - `feasible_candidates`: the ids of the candidates found feasible, possibly an empty list. A
@@ -349,11 +361,11 @@ decide the first output line (the head).
 |---|---|
 | Reference mismatch (exit 6) | The head is two lines: `REFERENCE MISMATCH: …`, then `COMPLETED WITH REFERENCE MISMATCH: …`. The torques differ from the preserved first-case reference. |
 | Failed candidate mount | It does not change the exit code. The head reads `COMPLETED WITH CANDIDATE ERRORS: …`, and the error is in the CSV and the report. |
-| Post-processing failed (exit 7) | Poses and bundle are still written, but the best-candidate answer is missing. The head reads `COMPLETED WITH POST-PROCESSING ERRORS: …`, never `OK:` (see the note below). |
+| Post-processing failed (exit 7) | Poses and bundle are still written, but the best-candidate answer (or, for a coupled sweep, its stroke and speed checks) is missing. The head reads `COMPLETED WITH POST-PROCESSING ERRORS: …`, never `OK:` (see the note below). |
 | No feasible candidate | Exit 0 (infeasible is a valid answer), but the head reads `COMPLETED, NO FEASIBLE CANDIDATE: 20 pose(s) run, 1 infeasible, 0 unassessed [synthetic_fixture]`, never `OK:`. |
 | What "feasible" is judged on | A single-pose run judges each candidate's own result. A sweep judges each candidate's summary, so only a candidate feasible across the whole motion counts. |
 | Coupled run | The set is judged as one: feasible only if its coupled result is feasible at every pose. Then `OK:` stays and `feasible_candidates` lists every actuator. Otherwise the head reads `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, coupled set infeasible at k pose(s), unassessed at j [source]` and the list is empty. |
-| Coupled sweep | Always unassessed (the `motion_wide` check), so it always gets the no-feasible head. |
+| Coupled sweep | Judged like any coupled run, and each actuator's stroke and speed over the whole motion must pass too. A sweep within its ratings gets `OK:`; one over a stroke rating reads `coupled set infeasible at k pose(s)`; one with an unknown rating stays unassessed and gets the no-feasible head. An unknown length comes with a higher head: `PARTIAL:` for a failed pose, `FAILED:` for a cancelled run, `COMPLETED WITH CANDIDATE ERRORS:` for a failed geometry. |
 | `not_applicable` candidate | Counts as neither feasible nor infeasible, and is never feasible. The head adds `, m not applicable`. |
 | Unknown outputs | A non-zero count follows the other counts (`, 6 output(s) unknown`). |
 | No candidates | A load-only run keeps `OK:`. |
@@ -366,8 +378,9 @@ Note on the post-processing head (exit 7): the poses and the bundle are still wr
 result you most likely wanted (which candidate is best across the motion) is missing. The full head
 reads, for example, `COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made
 [synthetic_fixture]`. Instead of `summaries not made` it can read `comparison not made`, or both;
-no summaries also means no comparison. `report.json` records it under `post_processing`, and the
-log keeps its `note:` line.
+no summaries also means no comparison. A coupled sweep can read `motion_checks not made`: its
+poses are then `unassessed`, each with a `motion_checks` check. `report.json` records it under
+`post_processing`, and the log keeps its `note:` line.
 
 ## Sensitivity report
 

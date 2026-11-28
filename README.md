@@ -132,7 +132,7 @@ The first line (the head) gives the outcome:
 - `OK:`: completed, and at least one candidate is feasible, or there were no candidates.
 - `COMPLETED, NO FEASIBLE CANDIDATE:`: no candidate is feasible. A valid answer, not an error.
 - `COMPLETED WITH CANDIDATE ERRORS:`: a mount could not be computed (the exit code is unchanged).
-- `COMPLETED WITH POST-PROCESSING ERRORS:`: the summaries or comparison were not made (exit 7).
+- `COMPLETED WITH POST-PROCESSING ERRORS:`: the summaries, the comparison or a coupled sweep's motion checks were not made (exit 7).
 - `PARTIAL:`: some poses failed. `FAILED:`: the run did not complete.
 - `REFERENCE MISMATCH:` and, on the next line, `COMPLETED WITH REFERENCE MISMATCH:`: one outcome
   shown on two lines. The torques differ from the first-case reference.
@@ -146,7 +146,7 @@ The first line (the head) gives the outcome:
 | 4 | OpenSim version mismatch |
 | 5 | Completed, but some poses failed (partial) |
 | 6 | Completed, but the preserved-reference check failed |
-| 7 | Completed, but the per-candidate summaries or the candidate comparison could not be made |
+| 7 | Completed, but the per-candidate summaries, the candidate comparison or a coupled sweep's motion checks could not be made |
 
 If more than one code applies, the run exits with the first of them in this order: 1, 6, 5, 7, 0.
 Each run writes a new folder `<out>/<run_id>/`, never overwriting:
@@ -200,7 +200,7 @@ The build ran in stages (M0–M3, then V for verification), each closed by a rev
 | V | Sensitivity report, reproduction, physical review, bench, traceability | Done, `cp-5` |
 
 Last verified 2026-11-28: `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the
-local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1386 passed, 0 skipped, 0 failed. This is the
+local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1408 passed, 0 skipped, 0 failed. This is the
 count `pytest --collect-only -q --require-opensim` reports at the commit; `docs/reproduce.md`
 compares against that count, not against this line. OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`),
 Python 3.12, numpy 2.4.6, scipy 1.18.1, Windows 11.
@@ -220,9 +220,8 @@ All verified results, including the leverage cross-check and why the load frame 
   actuator ratings; the second-computer check ([reproduce](docs/reproduce.md)); the physical
   review ([checklist](docs/physical-review-checklist.md)); the bench check
   ([protocol](docs/bench-protocol.md)).
-- **Optional decisions:** should the solver's internal tolerances and the pose-matching tolerances,
-  fixed in code today, become per-case settings like the other tolerances? Should a coupled sweep
-  get a real stroke check so it can reach a verdict (today it is always `unassessed`)?
+- **Optional decision:** should the solver's internal tolerances and the pose-matching tolerances,
+  fixed in code today, become per-case settings like the other tolerances?
 - **Item by item:** [traceability](docs/traceability.md); notes: [progress](docs/PROGRESS.md).
 
 ## Tests

@@ -333,7 +333,7 @@ def test_sampling_section_defines_peak_force_and_stroke_separately(analytic_text
     assert "Peak force and stroke are maxima" not in analytic_text
 
 
-def test_threshold_sections_say_counts_are_per_pose_and_give_the_motion_wide_verdict(analytic_text):
+def test_threshold_sections_say_counts_are_per_pose_and_give_the_whole_run_verdict(analytic_text):
     assert "per pose, not the motion-wide verdict" in analytic_text
     lines = re.findall(r"^- (?:residual tolerance|near-zero R threshold) .*$", analytic_text, re.M)
     assert lines

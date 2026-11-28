@@ -11,6 +11,11 @@ from griplab.core.case import Case
 from griplab.core.demand import Demand
 from griplab.core.states import Check, Execution, Feasibility, Reason, Source
 
+# The steps after the poses that can fail and leave a completed run at exit 7, in the order they
+# are named. ``motion_checks`` is a coupled sweep's per-actuator stroke and speed checks.
+MOTION_CHECKS_STEP = "motion_checks"
+POST_PROCESSING_STEPS = ("summaries", "comparison", MOTION_CHECKS_STEP)
+
 
 @dataclass
 class CandidateResult:
@@ -55,8 +60,8 @@ class RunResult:
     summaries: list  # list[CandidateSummary]
     comparison: "Comparison | None"  # noqa: F821
     logs: list[str]
-    # Post-processing steps that did not run to completion: ``"summaries"`` and/or
-    # ``"comparison"`` -> a non-empty reason. The run itself still completes; the CLI exits 7.
+    # Post-processing steps that did not run to completion: any of ``POST_PROCESSING_STEPS``
+    # -> a non-empty reason. The run itself still completes; the CLI exits 7.
     post_processing: dict[str, str] = field(default_factory=dict)
     # Steps that do not apply to this kind of run, with the reason: ``"summaries"`` and
     # ``"comparison"`` -> why. A coupled run solves its candidates together, so they are never

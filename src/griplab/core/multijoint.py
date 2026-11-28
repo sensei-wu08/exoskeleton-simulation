@@ -579,7 +579,7 @@ def evaluate_coupled(
 
 
 def with_checks(sol: CoupledSolution, extra: Sequence[Check]) -> CoupledSolution:
-    """The solution with more checks (for example the motion-wide one) and its feasibility
+    """The solution with more checks (for example a sweep's stroke and speed) and its feasibility
     recomputed by the same rule as ``evaluate_coupled``."""
     checks = (*sol.checks, *extra)
     return replace(sol, checks=checks, feasibility=_combine(sol.status, checks))

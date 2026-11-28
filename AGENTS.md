@@ -142,4 +142,5 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
 - A run where any pose failed exits with code 5 (`partial`). Never report it as a clean success.
 - A completed run whose preserved-reference check fails exits with code 6 (reference mismatch). Never report it as a clean success.
 - A completed run whose summaries or candidate comparison were not made exits with code 7 (post-processing errors; Michael, 2026-11-26). Precedence 1 > 6 > 5 > 7 > 0. Never report it as a clean success.
+  - Added 2026-11-28: a coupled sweep whose motion checks (`stroke:<id>` and `speed:<id>`) were not made also exits with code 7, by the same rule.
 - Keep it small. Do not add a UI, an HTTP server, dynamics, speed calculations without time data, or automatic candidate search unless Michael asks.

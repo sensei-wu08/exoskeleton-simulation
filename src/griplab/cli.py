@@ -3,8 +3,9 @@
 Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
 partial (at least one pose failed), 6 completed but a preserved-reference check failed
-(reference mismatch; outranks 5), 7 completed but the summaries or the candidate comparison were
-not made (post-processing errors; the head line reads ``COMPLETED WITH POST-PROCESSING ERRORS``).
+(reference mismatch; outranks 5), 7 completed but the summaries, the candidate comparison or a
+coupled sweep's motion checks were not made (post-processing errors; the head line reads
+``COMPLETED WITH POST-PROCESSING ERRORS``).
 Precedence: 1 > 6 > 5 > 7 > 0. A failed candidate or an infeasible result keeps exit code 0.
 
 Head line, first match wins: ``FAILED``, ``REFERENCE MISMATCH``, ``PARTIAL``, ``COMPLETED WITH
@@ -61,12 +62,14 @@ from griplab.report import (
     to_jsonable,
     write_bundle,
 )
+from griplab.results import POST_PROCESSING_STEPS
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
 # outranks EXIT_PARTIAL (missing poses). The bundle is still written, with the mismatch recorded.
 EXIT_REFERENCE_MISMATCH = 6
-# A completed run whose summaries or candidate comparison were not made (Michael, 2026-11-26).
+# A completed run whose summaries or candidate comparison were not made (Michael, 2026-11-26),
+# or whose coupled-sweep motion checks were not made.
 # The poses and the bundle are written; the missing step is in report.json `post_processing`.
 # Below EXIT_PARTIAL: missing poses outrank a missing summary.
 EXIT_POST_PROCESSING = 7
@@ -369,8 +372,9 @@ def _no_feasible_detail(run) -> str | None:
 
 
 def _post_processing_failures(run) -> list[str]:
-    """The post-processing steps that were not made, in a fixed order (summaries, comparison)."""
-    return [step for step in ("summaries", "comparison") if step in run.post_processing]
+    """The post-processing steps that were not made, in a fixed order (summaries, comparison, and
+    a coupled sweep's motion checks)."""
+    return [step for step in POST_PROCESSING_STEPS if step in run.post_processing]
 
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
@@ -396,8 +400,9 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
                  or (r["status"] == STATUS_FAILED and r["candidate_id"]))
         )
         label = _source_label(run)
-        # A completed run with failed candidates (exit 0), or with summaries or a comparison that
-        # were not made (exit 7), is never headed "OK:". Candidate errors outrank the other here.
+        # A completed run with failed candidates (exit 0), or with summaries, a comparison or a
+        # coupled sweep's motion checks that were not made (exit 7), is never headed "OK:".
+        # Candidate errors outrank the other here.
         if cand_failed:
             ok, tail = _HEAD_CANDIDATE_ERRORS, failed_note
         elif post_failed:

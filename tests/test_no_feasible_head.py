@@ -287,13 +287,26 @@ def test_coupled_approximate_over_rating_case_is_no_feasible(tmp_path, capsys):
     assert rep["feasible_candidates"] == []
 
 
-def test_coupled_sweep_is_always_unassessed_because_of_motion_wide(tmp_path, capsys):
+def test_a_coupled_sweep_within_its_ratings_gets_the_ok_head(tmp_path, capsys):
     from test_coupled_pipeline import two_poses
 
     code, lines, rep = _run(tmp_path, _coupled(poses=two_poses()), "csweep", capsys)
     assert code == 0
-    assert lines[0] == COUPLED_NO_FEASIBLE.format(n=2, k=0, j=2) + " [synthetic_fixture]"
+    assert lines[0] == "OK: 2 pose(s) run [synthetic_fixture]"
+    assert rep["feasible_candidates"] == ["c-pip", "c-both"]
+
+
+def test_a_coupled_sweep_over_its_stroke_gets_the_no_feasible_head(tmp_path, capsys):
+    from test_coupled_pipeline import two_poses
+
+    raw = _coupled(poses=two_poses())
+    raw["hardware"] = {**raw["hardware"], "stroke": 0.1}
+    code, lines, rep = _run(tmp_path, raw, "cstroke", capsys)
+    assert code == 0
+    assert lines[0] == COUPLED_NO_FEASIBLE.format(n=2, k=2, j=0) + " [synthetic_fixture]"
     assert rep["feasible_candidates"] == []
+    coupled = [x for x in lines if x.startswith("coupled ")]
+    assert len(coupled) == 2 and all("stroke_exceeded" in x for x in coupled)
 
 
 def test_coupled_sweep_of_approximate_poses_counts_them_as_infeasible(tmp_path, capsys):
@@ -309,8 +322,6 @@ def test_coupled_set_is_feasible_only_if_every_pose_is():
     from test_coupled_pipeline import two_poses
 
     run = run_pipeline(parse_case(_coupled(poses=two_poses())), PlanarFinger())
-    for pose in run.poses:  # pretend the motion-wide check passed
-        pose.coupled = dataclasses.replace(pose.coupled, feasibility=FEAS)
     assert candidate_feasibility(run)[0] == {"c-pip": FEAS, "c-both": FEAS}
     assert cli._summary_lines(run, per_pose_rows(run, "h"))[0].startswith("OK:")
     run.poses[1].coupled = dataclasses.replace(run.poses[1].coupled, feasibility=INF)

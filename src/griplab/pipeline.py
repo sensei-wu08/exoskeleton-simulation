@@ -62,7 +62,7 @@ from griplab.core.states import (
     Reason,
     Source,
 )
-from griplab.core.sweep import STATUS_OK, summarise_run, weakest_source
+from griplab.core.sweep import STATUS_OK, coupled_motion_checks, summarise_run, weakest_source
 from griplab.reference import (
     REFERENCE_CHECK_NAME,
     ReferenceRecord,
@@ -71,7 +71,7 @@ from griplab.reference import (
     original_model_sha256,
     reference_applies,
 )
-from griplab.results import CandidateResult, PoseResult, RunResult
+from griplab.results import MOTION_CHECKS_STEP, CandidateResult, PoseResult, RunResult
 
 TORQUE_UNIT = "N·m"
 STATUS_UNASSESSED = "unassessed"
@@ -79,7 +79,6 @@ STATUS_FAILED = "failed"
 
 COUPLED_CANDIDATE_NOTE = "solved as a coupled set; see coupled"
 COUPLED_NOT_COMPARED = "coupled solver: candidates are solved together, not compared"
-MOTION_WIDE_CHECK = "motion_wide"
 
 
 # ------------------------------------------------------------------ preflight
@@ -233,6 +232,11 @@ def run_pipeline(
         }
         if not case.candidates:
             run.logs.append("coupled solver: no candidates, nothing solved")
+        # Stroke and speed need the whole motion, so they are built once every pose has run and
+        # attached to every pose of a sweep: each actuator's length range over all of the case's
+        # poses (a failed or unreached pose leaves it unassessed, never passed) and its speed along
+        # a timed coordinated path. A pose is feasible only when these pass too.
+        _add_coupled_motion_checks(run)
         # Every solver reports where an actuator's force changes direction along a sweep, even
         # though nothing is ranked.
         run.coupled_warnings = list(coupled_direction_changes([p.coupled for p in run.poses]))
@@ -571,6 +575,9 @@ def _solve_pose_coupled(
     No candidates: ``None`` (the run logs it). If any candidate's geometry failed, the set is not
     solved on the survivors (a subset is a different problem): ``unassessed``, forces ``None``,
     the candidate errors in the diagnostics and the actuator ids in the message.
+
+    The checks here are this pose's own. A sweep's stroke and speed need every pose, so
+    ``run_pipeline`` adds them after the last pose (``_add_coupled_motion_checks``).
     """
     if not results:
         return None
@@ -595,8 +602,6 @@ def _solve_pose_coupled(
         sol = dataclasses.replace(
             sol, support_torque_Nm={c: None for c in nontarget}, unassigned_demand_Nm=unassigned
         )
-        if len(case.poses) > 1:
-            sol = with_checks(sol, [_motion_wide_check()])
         return dataclasses.replace(sol, source=source)
 
     geometries = [cr.geometry for cr in results]
@@ -614,18 +619,49 @@ def _solve_pose_coupled(
     sol = evaluate_coupled(
         sol, geometries, list(case.candidates), hw, tol, R_nontarget, nontarget, unassigned
     )
-    if len(case.poses) > 1:
-        # Stroke and speed need the whole motion, which a coupled run does not check: no pose of
-        # a sweep may read as feasible on that account (a check that was not made never reads as a pass).
-        sol = with_checks(sol, [_motion_wide_check()])
     return dataclasses.replace(sol, source=source)
 
 
-def _motion_wide_check() -> Check:
-    return Check(
-        MOTION_WIDE_CHECK, Outcome.UNASSESSED, None, None, None, Reason.NOT_MODELLED,
-        "stroke and speed across poses are not checked for coupled runs",
-    )
+def _add_coupled_motion_checks(run: RunResult) -> None:
+    """Give every pose of a multi-pose coupled sweep each actuator's stroke and speed checks,
+    built once over the whole run (``core.sweep.coupled_motion_checks``), and recompute each
+    pose's feasibility with them. A single pose has no motion and gets none.
+
+    Any exception while building or attaching them never loses the run and never lets a pose read
+    as feasible. The checks go on every pose or on none. Then each pose gets one ``motion_checks``
+    check, UNASSESSED with INTERNAL_INCONSISTENCY, the log names the error, and
+    ``post_processing["motion_checks"]`` records it, so the CLI exits 7.
+    """
+    if len(run.case.poses) < 2:
+        return  # one pose has no motion: never a motion check, nor a failed one
+    solved = [p for p in run.poses if p.coupled is not None]
+    try:
+        extra = coupled_motion_checks(run)
+        updated = [with_checks(p.coupled, extra) for p in solved]
+    except Exception as exc:
+        what = f"{type(exc).__name__}: {exc}"
+        run.logs.append(f"coupled motion checks not made: {what}")
+        run.post_processing[MOTION_CHECKS_STEP] = what
+        fallback = Check(
+            MOTION_CHECKS_STEP, Outcome.UNASSESSED, None, None, None, Reason.INTERNAL_INCONSISTENCY,
+            f"stroke and speed could not be checked: {what}",
+        )
+        updated = [_with_fallback_check(p.coupled, fallback) for p in solved]
+    for pose, sol in zip(solved, updated, strict=True):
+        pose.coupled = sol
+
+
+def _with_fallback_check(sol: CoupledSolution, check: Check) -> CoupledSolution:
+    """``with_checks(sol, [check])``; if even that fails, the check is appended by hand and a
+    feasible verdict drops to UNASSESSED (an infeasible one stays infeasible)."""
+    try:
+        return with_checks(sol, [check])
+    except Exception:
+        keep = sol.feasibility is Feasibility.INFEASIBLE
+        return dataclasses.replace(
+            sol, checks=(*sol.checks, check),
+            feasibility=Feasibility.INFEASIBLE if keep else Feasibility.UNASSESSED,
+        )
 
 
 def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
