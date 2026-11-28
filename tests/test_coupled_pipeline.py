@@ -501,6 +501,106 @@ def test_a_single_pose_coupled_solution_is_unchanged_by_no_motion_checks():
 
     s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
     assert with_checks(s, ()) == s
+    # the unsolved single pose is the one whose feasibility is recomputed from no checks at all
+    unsolved = coupled_of(run_of(coupled_raw([C_PIP, C_COINCIDENT])))
+    assert unsolved.status == "unassessed" and unsolved.checks == ()
+    assert with_checks(unsolved, ()) == unsolved
+
+
+def test_a_single_pose_coupled_run_never_carries_a_motion_checks_check(monkeypatch):
+    import griplab.pipeline as pipeline
+
+    def boom(run):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(pipeline, "coupled_motion_checks", boom)
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    assert "motion_checks" not in {c.name for c in coupled_of(run).checks}
+    assert run.post_processing == {}
+    assert coupled_of(run).feasibility is Feasibility.FEASIBLE
+
+
+def test_a_failed_stroke_check_makes_an_unsolved_set_infeasible():
+    # a failed check beats an unknown: the same rule as a single pose's length_range check and
+    # the single-joint summary
+    raw = coupled_raw([C_PIP, C_COINCIDENT], poses=two_poses())
+    raw["hardware"] = {**raw["hardware"], "stroke": 0.1}  # below c-pip's span of about 0.375 mm
+    run = run_of(raw)
+    for pose in run.poses:
+        s = pose.coupled
+        assert s.status == "unassessed" and all(f is None for f in s.forces_N)
+        assert by_name(s)["stroke:c-pip"].outcome is Outcome.FAIL
+        assert s.feasibility is Feasibility.INFEASIBLE
+        assert Reason.STROKE_EXCEEDED in coupled_reasons(s)
+
+
+def test_a_sweep_with_no_load_stays_unassessed_although_its_stroke_passes():
+    raw = {**coupled_raw(poses=two_poses()), "load": None}
+    for pose in run_of(raw).poses:
+        by = by_name(pose.coupled)
+        assert by["stroke:c-pip"].outcome is Outcome.PASS and by["stroke:c-both"].outcome is Outcome.PASS
+        assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
+def timed_path_raw(speed, speed_unit=None):
+    raw = coupled_raw()
+    raw["pose_range"] = {"base": "ref", "mode": "coordinated", "samples": 3, "duration_s": 2,
+                         "vary": {"PIP_flex": {"start": 40, "stop": 50, "unit": "deg"}}}
+    raw["hardware"] = {**raw["hardware"], "speed": speed}
+    if speed_unit is not None:
+        raw["hardware"]["speed_unit"] = speed_unit
+    return raw
+
+
+def test_a_timed_coupled_path_within_its_speed_rating_is_feasible():
+    run = run_of(timed_path_raw(1000, "mm/s"))
+    assert len(run.poses) == 4
+    for pose in run.poses:
+        by = by_name(pose.coupled)
+        for cid in ("c-pip", "c-both"):
+            assert by[f"speed:{cid}"].outcome is Outcome.PASS and by[f"speed:{cid}"].value > 0
+        assert pose.coupled.feasibility is Feasibility.FEASIBLE
+
+
+def test_a_null_speed_rating_on_a_timed_coupled_path_is_unassessed():
+    run = run_of(timed_path_raw(None))
+    for pose in run.poses:
+        speed = by_name(pose.coupled)["speed:c-pip"]
+        assert speed.outcome is Outcome.UNASSESSED and speed.reason is Reason.LIMIT_UNKNOWN
+        assert speed.value is not None  # the rate is known; only the rating is not
+        assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
+def test_an_independent_grid_coupled_sweep_within_its_ratings_is_feasible():
+    raw = coupled_raw()
+    raw["pose_range"] = {"base": "ref", "mode": "independent_grid",
+                         "vary": {"PIP_flex": {"start": 30, "stop": 40, "step": 5, "unit": "deg"}}}
+    run = run_of(raw)
+    assert [p.pose_id for p in run.poses] == ["ref", "grid-0001", "grid-0002", "grid-0003"]
+    for pose in run.poses:
+        by = by_name(pose.coupled)
+        assert by["stroke:c-pip"].outcome is Outcome.PASS
+        assert by["speed:c-pip"].outcome is Outcome.NOT_APPLICABLE
+        assert by["speed:c-pip"].reason is Reason.NOT_TIMED
+        assert pose.coupled.feasibility is Feasibility.FEASIBLE
+
+
+def test_geometry_failing_at_one_pose_leaves_that_actuator_s_stroke_unassessed_at_every_pose():
+    # A at the distal end of Iphalanx1 and B on Iphalanx2 at the same offset: the ends meet only
+    # at PIP 0, so the geometry fails at that pose alone
+    one = cand("one-pose", "Iphalanx1", (0.045, -0.01, 0.0), "Iphalanx2", (0.0, -0.01, 0.0))
+    poses = [{"id": "ref", "unit": "deg", "time_s": None, "values": {**POSE, "PIP_flex": 0}},
+             {"id": "p2", "unit": "deg", "time_s": None, "values": dict(POSE)}]
+    run = run_of(coupled_raw([C_PIP, one], poses=poses))
+    first, second = run.poses
+    assert first.candidates[1].error is Reason.COINCIDENT_ENDPOINTS
+    assert second.candidates[1].error is None and second.candidates[1].geometry is not None
+    for pose in run.poses:
+        by = by_name(pose.coupled)
+        assert by["stroke:one-pose"].outcome is Outcome.UNASSESSED
+        assert by["stroke:one-pose"].reason is Reason.COINCIDENT_ENDPOINTS
+        assert by["stroke:c-pip"].outcome is Outcome.PASS
+        assert pose.coupled.feasibility is not Feasibility.FEASIBLE
 
 
 def test_a_single_pose_coupled_run_has_no_motion_checks():
@@ -773,6 +873,23 @@ def test_cli_a_failure_in_the_motion_checks_exits_7(tmp_path, capsys, monkeypatc
     assert "motion_checks not made" in lines[0]
     report = json.loads((bundle_of(tmp_path) / "report.json").read_text(encoding="utf-8"))
     assert report["post_processing"]["motion_checks"] == {"status": "failed", "reason": "ValueError: boom"}
+
+
+def test_cli_a_motion_check_failure_with_a_failed_pose_exits_5_and_names_it_second(
+    tmp_path, capsys, monkeypatch
+):
+    import griplab.pipeline as pipeline
+
+    def boom(run):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(pipeline, "coupled_motion_checks", boom)
+    poses = two_poses() + [{"id": "p3", "unit": "deg", "time_s": None, "values": {**POSE, "PIP_flex": 40}}]
+    poses[1]["values"]["PIP_flex"] = 200  # outside the PIP range: the pose fails
+    code, lines = cli_run(tmp_path, coupled_raw(poses=poses), capsys)
+    assert code == cli.EXIT_PARTIAL == 5  # missing poses outrank a missing post-processing step
+    assert lines[0].startswith("PARTIAL:")
+    assert lines[1] == "POST-PROCESSING ERRORS: motion_checks not made: ValueError: boom"
 
 
 def test_cli_multi_pose_coupled_line_names_stroke_exceeded(tmp_path, capsys):

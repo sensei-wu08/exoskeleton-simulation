@@ -240,11 +240,13 @@ preserved-reference check runs and passes.
   path, its speed) is checked over the whole sweep, by the single-joint rules, and shown on every
   pose as `stroke:<id>` and `speed:<id>`. An unknown length at any pose (a failed pose, or one
   never reached) leaves `stroke:<id>` `unassessed` on every pose, so no pose reads `feasible`.
-  Speed is checked only on a timed coordinated path; there an unknown length at a path pose
-  leaves `speed:<id>` `unassessed`. Anywhere else it is `not_applicable` (`not_timed`, or
-  `single_pose` for one pose). A pose is `feasible` only if its own
-  rows are met and every actuator's motion checks pass. A single-pose coupled run has no motion
-  checks. If the motion checks cannot be built, every pose gets one `unassessed` `motion_checks`
+  Speed is checked only on a timed coordinated path. There an unknown length at a path pose makes
+  `speed:<id>` `not_applicable` with that pose's reason (the single-joint rule: no rate, no
+  speed check), and the `unassessed` stroke check keeps the pose `unassessed`. Anywhere else
+  speed is `not_applicable` (`not_timed`). A pose is `feasible` only if its own rows are met and
+  every actuator's motion checks pass. A failed stroke or speed check makes the pose `infeasible`
+  even when its set was not solved (status `unassessed`): a failed check beats an unknown, as for
+  a single pose's `length_range` check. A single-pose coupled run has no motion checks. If the motion checks cannot be built, every pose gets one `unassessed` `motion_checks`
   check (`internal_inconsistency`) and the run exits 7 (see `post_processing` below). Where
   an actuator's force changes sign between two exactly solved poses (zero forces and approximate
   poses are skipped), the run reports `force_direction_change` with the actuator and pose ids: in
@@ -363,7 +365,7 @@ decide the first output line (the head).
 | No feasible candidate | Exit 0 (infeasible is a valid answer), but the head reads `COMPLETED, NO FEASIBLE CANDIDATE: 20 pose(s) run, 1 infeasible, 0 unassessed [synthetic_fixture]`, never `OK:`. |
 | What "feasible" is judged on | A single-pose run judges each candidate's own result. A sweep judges each candidate's summary, so only a candidate feasible across the whole motion counts. |
 | Coupled run | The set is judged as one: feasible only if its coupled result is feasible at every pose. Then `OK:` stays and `feasible_candidates` lists every actuator. Otherwise the head reads `COMPLETED, NO FEASIBLE CANDIDATE: n pose(s) run, coupled set infeasible at k pose(s), unassessed at j [source]` and the list is empty. |
-| Coupled sweep | Judged like any coupled run, and each actuator's stroke and speed over the whole motion must pass too. A sweep within its ratings gets `OK:`; one over a stroke rating reads `coupled set infeasible at k pose(s)`; one with an unknown length stays unassessed and gets the no-feasible head. |
+| Coupled sweep | Judged like any coupled run, and each actuator's stroke and speed over the whole motion must pass too. A sweep within its ratings gets `OK:`; one over a stroke rating reads `coupled set infeasible at k pose(s)`; one with an unknown rating stays unassessed and gets the no-feasible head. An unknown length comes with a higher head: `PARTIAL:` for a failed pose, `FAILED:` for a cancelled run, `COMPLETED WITH CANDIDATE ERRORS:` for a failed geometry. |
 | `not_applicable` candidate | Counts as neither feasible nor infeasible, and is never feasible. The head adds `, m not applicable`. |
 | Unknown outputs | A non-zero count follows the other counts (`, 6 output(s) unknown`). |
 | No candidates | A load-only run keeps `OK:`. |

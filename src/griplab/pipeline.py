@@ -71,7 +71,7 @@ from griplab.reference import (
     original_model_sha256,
     reference_applies,
 )
-from griplab.results import MOTION_CHECKS_STEP as MOTION_CHECKS, CandidateResult, PoseResult, RunResult
+from griplab.results import MOTION_CHECKS_STEP, CandidateResult, PoseResult, RunResult
 
 TORQUE_UNIT = "N·m"
 STATUS_UNASSESSED = "unassessed"
@@ -632,16 +632,18 @@ def _add_coupled_motion_checks(run: RunResult) -> None:
     check, UNASSESSED with INTERNAL_INCONSISTENCY, the log names the error, and
     ``post_processing["motion_checks"]`` records it, so the CLI exits 7.
     """
+    if len(run.case.poses) < 2:
+        return  # one pose has no motion: never a motion check, nor a failed one
     solved = [p for p in run.poses if p.coupled is not None]
     try:
-        extra = coupled_motion_checks(run)  # () for a single pose: with_checks then changes nothing
+        extra = coupled_motion_checks(run)
         updated = [with_checks(p.coupled, extra) for p in solved]
     except Exception as exc:
         what = f"{type(exc).__name__}: {exc}"
         run.logs.append(f"coupled motion checks not made: {what}")
-        run.post_processing[MOTION_CHECKS] = what
+        run.post_processing[MOTION_CHECKS_STEP] = what
         fallback = Check(
-            MOTION_CHECKS, Outcome.UNASSESSED, None, None, None, Reason.INTERNAL_INCONSISTENCY,
+            MOTION_CHECKS_STEP, Outcome.UNASSESSED, None, None, None, Reason.INTERNAL_INCONSISTENCY,
             f"stroke and speed could not be checked: {what}",
         )
         updated = [_with_fallback_check(p.coupled, fallback) for p in solved]

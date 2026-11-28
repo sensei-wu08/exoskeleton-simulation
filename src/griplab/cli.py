@@ -4,7 +4,8 @@ Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
 partial (at least one pose failed), 6 completed but a preserved-reference check failed
 (reference mismatch; outranks 5), 7 completed but the summaries, the candidate comparison or a
-coupled sweep's motion checks were not made (post-processing errors; the head line reads ``COMPLETED WITH POST-PROCESSING ERRORS``).
+coupled sweep's motion checks were not made (post-processing errors; the head line reads
+``COMPLETED WITH POST-PROCESSING ERRORS``).
 Precedence: 1 > 6 > 5 > 7 > 0. A failed candidate or an infeasible result keeps exit code 0.
 
 Head line, first match wins: ``FAILED``, ``REFERENCE MISMATCH``, ``PARTIAL``, ``COMPLETED WITH
