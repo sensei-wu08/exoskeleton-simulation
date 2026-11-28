@@ -251,7 +251,9 @@ def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> 
     if not inside_reference:
         existing = _nearest_existing(target)
         if existing is not None:
-            inside_reference = any(_same_file(p, reference_dir) for p in (existing, *existing.parents))
+            inside_reference = any(
+                _same_file(p, reference_dir) for p in (existing, *existing.parents)
+            )
     if inside_reference:
         raise GripLabError(
             Reason.INVALID_INPUT,
@@ -261,7 +263,9 @@ def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> 
     if model_file is not None:
         model = Path(model_file).resolve()
         if target == model or (os.path.lexists(target) and _same_file(target, model)):
-            raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)
+            raise GripLabError(
+                Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field
+            )
 
 
 def _nearest_existing(path: Path) -> Path | None:

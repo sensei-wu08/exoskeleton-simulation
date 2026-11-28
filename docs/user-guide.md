@@ -62,9 +62,10 @@ only that pose (exit 5, or 1 if every pose fails), so the other poses of a sweep
 `smoke --json-out` and `audit --out` write one file, overwritten if it exists. `run --out` is a
 folder, made with its parents if it does not exist; an `--out` that cannot be made (for example a
 path under an existing file) is exit 2 before any pose runs. The folder is made once the case file
-has loaded, so a bad case file leaves nothing behind, but a run that stops later and before any pose
-runs (exit 2, 3 or 4, such as a misspelt pose coordinate or a model hash mismatch) can leave an
-empty `--out` folder behind.
+has loaded, so a bad case file leaves nothing behind. A run that stops later but before its bundle
+is written (exit 2, 3 or 4, such as a misspelt pose coordinate or a model hash mismatch) removes the
+folders it made for `--out`, deepest first and only while they are empty. A folder that already
+existed is left in place.
 
 No `--out` or `--json-out` may point into `reference/`. `smoke --json-out` and `audit --out` may
 not point at the model file either. `run --out` at the model file is refused too, because it exists
@@ -326,8 +327,11 @@ own R, and that says nothing about whether the mount can work. So the row in the
 verdict `unassessed`, never `infeasible` and never `feasible`. The measured result in the
 candidate's `geometry.cross_check` stays `fail`, so the geometry record still shows it. Known limit:
 if another check on the same candidate fails (for example the force limit), the verdict is still
-`infeasible`, even though that force came from the untrusted R. The `unassessed` cross-check row
-beside it is the warning.
+`infeasible`, even though that force came from the untrusted R. The warning is the reason
+`step_check_failed`, listed after the fail reasons: in the brackets of the console line
+(`infeasible [force_limit_exceeded, step_check_failed]`), in the `reason` column of the
+`required_force:<coord>` row (coupled: every `coupled_force` row) in `per_pose.csv`, and in
+`report.json` as the `unassessed` cross-check row and `geometry.cross_check`.
 
 **Reason `internal_inconsistency`.** A griplab bug: please report it. It marks a cell of
 `series.csv` (or a placeholder candidate result) that only an inconsistency in griplab's own run

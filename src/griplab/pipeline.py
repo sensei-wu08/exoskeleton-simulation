@@ -378,11 +378,30 @@ def feasibility_source(mount: Source, hw: Hardware | None) -> Source:
     return Source.SYNTHETIC_FIXTURE if hardware_is_synthetic(hw) else mount
 
 
+_CROSS_CHECK = "transmission_vs_dLdq"
+
+
+def _check_reasons(checks) -> tuple[Reason, ...]:
+    """The modelled checks' reasons. An infeasible verdict lists its fail reasons, then the reason
+    of any ``unassessed`` R-versus-dL/dq cross-check (single joint ``transmission_vs_dLdq``,
+    coupled ``transmission_vs_dLdq:<id>``): the failing force was computed from a leverage griplab
+    does not trust, and the verdict line and ``per_pose.csv`` must say so."""
+    feasibility, reasons = overall_feasibility(checks)
+    if feasibility is not Feasibility.INFEASIBLE:
+        return reasons
+    seen = dict.fromkeys(reasons)
+    for c in checks:
+        is_cross_check = c.name == _CROSS_CHECK or c.name.startswith(f"{_CROSS_CHECK}:")
+        if is_cross_check and c.outcome is Outcome.UNASSESSED and c.reason is not None:
+            seen.setdefault(c.reason)
+    return tuple(seen)
+
+
 def candidate_reasons(cr: CandidateResult) -> tuple[Reason, ...]:
     """The reasons behind a candidate's feasibility: its error, else the modelled checks'."""
     if cr.error is not None:
         return (cr.error,)
-    return overall_feasibility(cr.checks)[1]
+    return _check_reasons(cr.checks)
 
 
 def candidate_verdict(
@@ -610,11 +629,12 @@ def _motion_wide_check() -> Check:
 
 
 def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
-    """The reasons behind a coupled feasibility: the checks' (fail reasons, else unassessed ones),
-    then what makes the result approximate or unassessed. De-duplicated, first-seen order."""
+    """The reasons behind a coupled feasibility: the checks' (fail reasons, then a failed
+    cross-check's; else unassessed ones), then what makes the result approximate or unassessed.
+    De-duplicated, first-seen order."""
     reasons: dict[Reason, None] = {}
     if sol.checks:
-        for r in overall_feasibility(sol.checks)[1]:
+        for r in _check_reasons(sol.checks):
             reasons.setdefault(r)
     for r in sol.diagnostics:
         # A target row nobody reaches stays visible even when the result is exact (its demand

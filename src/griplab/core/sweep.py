@@ -551,7 +551,9 @@ def candidate_results(run: RunResult, candidate) -> list[CandidateResult]:
             # row is then a labelled null (series_rows is outside the post-processing guard).
             out.append(
                 found
-                or _placeholder(candidate, run.source, pose_id, Reason.INTERNAL_INCONSISTENCY, "no result")
+                or _placeholder(
+                    candidate, run.source, pose_id, Reason.INTERNAL_INCONSISTENCY, "no result"
+                )
             )
     return out
 
@@ -701,8 +703,9 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 # (the same fallback as multijoint.evaluate_coupled)
                 status = (sol.diagnostics[0] if sol.diagnostics else Reason.NOT_MODELLED).value
             elif any(v is None for v in coords.values()):
-                # an explicit pose that ran but lacks a coordinate the range varies; as in series_rows,
-                # no CLI run reaches this, because a pose that runs has every independent coordinate
+                # an explicit pose that ran but lacks a coordinate the range varies; as in
+                # series_rows, no CLI run reaches this, because a pose that runs has every
+                # independent coordinate
                 status = Reason.MISSING_FIELD.value
             elif sol.status == STATUS_APPROXIMATE:
                 # the force is the bounded fit, not what the joints need: never the exact-row status

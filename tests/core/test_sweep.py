@@ -761,7 +761,7 @@ def _small_run(solver="single"):
     return run_pipeline(parse_case(raw), PlanarFinger())
 
 
-def test_unsolved_reason_of_a_result_with_no_error_and_no_solution_reason_is_internal_inconsistency():
+def test_unsolved_reason_with_no_error_and_no_solution_reason_is_internal_inconsistency():
     from griplab.core.sweep import _unsolved_reason
     assert _unsolved_reason(failed("a", Reason.LOAD_UNKNOWN)) is Reason.LOAD_UNKNOWN
     assert _unsolved_reason(CandidateResult("c", "a")) is Reason.INTERNAL_INCONSISTENCY

@@ -490,11 +490,47 @@ def _cmd_run(args: argparse.Namespace) -> int:
     run_id = make_run_id()
     _check_output_target(out_root, run_id)
     # Made only after the case loads, so a bad case file leaves no empty folder; an --out that
-    # cannot be made (a path under a file, no permission) stops here, before any pose runs.
+    # cannot be made (a path under a file, no permission) stops here, before any pose runs. The
+    # folders this run makes are removed again if it stops before the bundle is written.
+    made = _missing_folders(out_root)
+    try:
+        return _run_into(args, case, reference, run_id, out_root)
+    except BaseException:  # once a bundle is in the folder, rmdir leaves it alone
+        _remove_empty_folders(made)
+        raise
+
+
+def _missing_folders(path: Path) -> list[Path]:
+    """The folders from ``path`` up to (not including) its first existing ancestor, deepest
+    first: what ``mkdir(parents=True)`` would make."""
+    missing = []
+    while not os.path.lexists(path):
+        missing.append(path)
+        if path.parent == path:
+            break
+        path = path.parent
+    return missing
+
+
+def _remove_empty_folders(folders: list[Path]) -> None:
+    """Remove the given folders, deepest first, each only if empty (``rmdir``, never a recursive
+    delete). Stops at the first that cannot be removed, since its parents are not empty either.
+    Never raises, so the error that stopped the run is the one reported."""
+    for folder in folders:
+        try:
+            folder.rmdir()
+        except OSError:
+            return
+
+
+def _run_into(args, case, reference, run_id: str, out_root: Path) -> int:
+    """Make ``--out``, run the case and write the bundle into it; returns the exit code."""
     try:
         out_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise GripLabError(Reason.INVALID_INPUT, f"cannot create --out {out_root}: {exc}", "out") from None
+        raise GripLabError(
+            Reason.INVALID_INPUT, f"cannot create --out {out_root}: {exc}", "out"
+        ) from None
     ignored_model = args.backend == "analytic" and bool(args.model or case.model.path)
     from griplab.osim.environment import environment_identity  # pure: it never imports opensim
 
@@ -568,7 +604,9 @@ def _build_parser() -> argparse.ArgumentParser:
     smoke.add_argument("model")
     smoke.add_argument("--expected-sha256", default=None, metavar="HEX")
     smoke.add_argument("--allow-hash-mismatch", action="store_true")
-    smoke.add_argument("--json-out", default=None, metavar="PATH", help="(overwritten if it exists)")
+    smoke.add_argument(
+        "--json-out", default=None, metavar="PATH", help="(overwritten if it exists)"
+    )
     smoke.set_defaults(func=_cmd_smoke)
 
     audit = sub.add_parser("audit", help="write a machine-readable audit of a model")

@@ -244,7 +244,9 @@ def test_preflight_refuses_a_dependent_pose_coordinate_on_a_backend_that_knows_i
         def independent_coordinates(self):
             return ("MCP2_flex", "PIP_flex")
 
-    case = analytic_case_with_poses([dict(ZERO)], **{"scope.demand_coordinates": ["MCP2_flex", "PIP_flex"]})
+    case = analytic_case_with_poses(
+        [dict(ZERO)], **{"scope.demand_coordinates": ["MCP2_flex", "PIP_flex"]}
+    )
     with pytest.raises(GripLabError) as e:
         preflight(case, DipDependent())
     assert e.value.reason is Reason.DEPENDENT_COORDINATE
@@ -608,6 +610,28 @@ def test_a_failed_cross_check_leaves_the_candidate_unassessed_not_infeasible():
     assert row.outcome is Outcome.UNASSESSED and row.reason is Reason.STEP_CHECK_FAILED
     assert cr.feasibility is Feasibility.UNASSESSED
     assert Reason.STEP_CHECK_FAILED in cr.reasons
+
+
+def test_an_infeasible_verdict_on_an_untrusted_transmission_names_the_failed_cross_check():
+    raw = raw_case()
+    raw["hardware"]["max_push"] = raw["hardware"]["max_pull"] = 1
+    run = run_pipeline(parse_case(raw), SkewedJacobianFinger())
+    cr = run.poses[0].candidates[0]
+    assert cr.feasibility is Feasibility.INFEASIBLE
+    assert cr.reasons == (Reason.FORCE_LIMIT_EXCEEDED, Reason.STEP_CHECK_FAILED)
+    assert "infeasible [force_limit_exceeded, step_check_failed]" in cr.verdict
+    by = {r["output"]: r for r in per_pose_rows(run, "h") if r["candidate_id"]}
+    row = by["required_force:PIP_flex"]
+    assert row["status"] == "infeasible"
+    assert row["reason"] == "force_limit_exceeded, step_check_failed"
+
+
+def test_an_infeasible_verdict_on_a_trusted_transmission_adds_no_cross_check_reason():
+    raw = raw_case()
+    raw["hardware"]["max_push"] = raw["hardware"]["max_pull"] = 1
+    cr = run_pipeline(parse_case(raw), PlanarFinger()).poses[0].candidates[0]
+    assert cr.feasibility is Feasibility.INFEASIBLE
+    assert cr.reasons == (Reason.FORCE_LIMIT_EXCEEDED,)
 
 
 def test_forbidden_direction_is_infeasible_at_the_full_force():

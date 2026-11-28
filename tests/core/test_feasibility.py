@@ -625,6 +625,7 @@ def test_cross_check_for_feasibility_maps_fail_to_unassessed():
     )
     c = cross_check_for_feasibility(failed)
     assert c.outcome is Outcome.UNASSESSED
+    # exact: copied through unchanged
     assert (c.name, c.value, c.threshold, c.unit, c.reason) == (
         "transmission_vs_dLdq", 2.5e-4, 1.2e-6, "m/rad", Reason.STEP_CHECK_FAILED,
     )

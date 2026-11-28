@@ -278,7 +278,8 @@ def test_near_zero_boundary_matches_the_single_joint_rule():
         assert (coupled_geometry(g, C2, T) is g) is unchanged
 
 
-# ------------------------------------------------------------------ met within residual_Nm: every row inside the tolerance is exact
+# ------------------------------------------------------------------ met within residual_Nm
+# every row inside the tolerance is exact
 
 
 BAND_OBJECTIVE = "min_total_force_L1_within_tolerance"

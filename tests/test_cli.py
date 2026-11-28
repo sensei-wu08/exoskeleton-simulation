@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.helpers import BoomFinger, ComputedFinger, refuse_comparison, set_dotted
+from fixtures.helpers import (
+    BoomFinger, ComputedFinger, SkewedJacobianFinger, refuse_comparison, set_dotted,
+)
 from fixtures.planar import FLIP_GRID, make_endpoints_coincident, raw_analytic, sweep_raw
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
@@ -206,6 +208,23 @@ def test_infeasible_candidate_still_exits_0_and_says_why(tmp_path, capsys):
         "ref planar-1 PIP_flex: -3.5 N (pull) — infeasible [force_limit_exceeded]"
         " — synthetic mount, synthetic hardware" in lines
     )
+
+
+def test_infeasible_on_an_untrusted_transmission_names_the_cross_check_on_line_and_csv(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(cli, "PlanarFinger", SkewedJacobianFinger)
+    path = write_case(tmp_path, **{"hardware.max_push": 1, "hardware.max_pull": 1})
+    out = tmp_path / "out"
+    assert run_analytic(path, out) == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("ref planar-1 ")]
+    assert len(lines) == 1
+    assert "infeasible [force_limit_exceeded, step_check_failed]" in lines[0]
+    with open(only_bundle(out) / "per_pose.csv", newline="", encoding="utf-8") as f:
+        by = {r["output"]: r for r in csv.DictReader(f) if r["candidate_id"]}
+    row = by["required_force:PIP_flex"]
+    assert row["status"] == "infeasible"
+    assert row["reason"] == "force_limit_exceeded, step_check_failed"
 
 
 def test_unexpected_pipeline_error_exit_1_with_bundle(tmp_path, monkeypatch):
@@ -710,7 +729,8 @@ def test_cli_pose_range_varying_an_unknown_coordinate_exits_2_naming_the_base_po
     out = tmp_path / "out"
     assert run_analytic(case, out) == 2
     err = capsys.readouterr().err
-    assert err.startswith("error: coordinate_not_found:") and "(field: poses[0].values.bogus)" in err
+    assert err.startswith("error: coordinate_not_found:")
+    assert "(field: poses[0].values.bogus)" in err
     assert bundles(out) == []
 
 
@@ -719,7 +739,8 @@ def test_cli_pose_typo_exits_2(tmp_path, capsys):
     case = write_case(tmp_path, [dict(ZERO), {"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}])
     assert run_analytic(case, out) == 2
     err = capsys.readouterr().err
-    assert err.startswith("error: coordinate_not_found:") and "(field: poses[1].values.PIP_flx)" in err
+    assert err.startswith("error: coordinate_not_found:")
+    assert "(field: poses[1].values.PIP_flx)" in err
     assert "unexpected" not in err
     assert bundles(out) == []
 
@@ -746,6 +767,45 @@ def test_run_creates_a_missing_out_folder_with_its_parents(tmp_path):
     out = tmp_path / "new" / "deeper" / "out"
     assert run_analytic(write_case(tmp_path), out) == 0
     assert (only_bundle(out) / "COMPLETE.json").is_file()
+
+
+def test_a_run_stopped_at_preflight_removes_the_out_folders_it_made(tmp_path, capsys):
+    case = write_case(tmp_path, [{"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}])
+    out = tmp_path / "fresh" / "deeper" / "out"
+    assert run_analytic(case, out) == 2
+    assert "error: coordinate_not_found:" in capsys.readouterr().err
+    assert not (tmp_path / "fresh").exists()
+
+
+def test_a_run_stopped_at_preflight_keeps_an_out_folder_that_already_existed(tmp_path):
+    case = write_case(tmp_path, [{"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}])
+    parent = tmp_path / "mine"
+    parent.mkdir()
+    out = parent / "out"
+    out.mkdir()
+    assert run_analytic(case, out) == 2
+    assert out.is_dir() and list(out.iterdir()) == []
+
+
+def test_a_run_stopped_at_preflight_removes_only_the_new_part_of_the_out_path(tmp_path):
+    case = write_case(tmp_path, [{"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}])
+    parent = tmp_path / "mine"
+    parent.mkdir()
+    assert run_analytic(case, parent / "new" / "out") == 2
+    assert parent.is_dir() and list(parent.iterdir()) == []
+
+
+def test_a_failed_bundle_write_never_removes_a_folder_with_something_in_it(
+    tmp_path, monkeypatch
+):
+    def half_written(report, out_root, *a, **k):
+        (out_root / ".tmp-left").mkdir()
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "write_bundle", half_written)
+    out = tmp_path / "fresh" / "out"
+    assert run_analytic(write_case(tmp_path), out) == 1
+    assert (out / ".tmp-left").is_dir()
 
 
 def test_bad_case_file_leaves_no_out_folder(tmp_path):
@@ -929,8 +989,12 @@ def _unc_admin_share(path: Path) -> str:
     return "\\\\localhost\\" + s[0] + "$" + s[2:]
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="extended-length and UNC paths are Windows forms")
-@pytest.mark.parametrize("form", ["extended_reference", "extended_model", "unc_model", "unc_reference_deeper"])
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="extended-length and UNC paths are Windows forms"
+)
+@pytest.mark.parametrize(
+    "form", ["extended_reference", "extended_model", "unc_model", "unc_reference_deeper"]
+)
 def test_guard_refuses_extended_length_and_unc_forms(tmp_path, fake_reference_dir, form):
     from griplab.reference import refuse_protected_output
 
@@ -949,6 +1013,23 @@ def test_guard_refuses_extended_length_and_unc_forms(tmp_path, fake_reference_di
         refuse_protected_output(Path(target), model, "out")
     assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "out"
     assert not (ref / "z").exists() and not (ref / "new").exists()
+    assert model.read_text() == "x"
+
+
+def test_guard_refuses_a_hard_link_to_the_model(tmp_path):
+    from griplab.reference import refuse_protected_output
+
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    link = tmp_path / "elsewhere" / "linked.json"
+    link.parent.mkdir()
+    try:
+        os.link(model, link)
+    except (OSError, NotImplementedError, AttributeError) as exc:
+        pytest.skip(f"hard links are not supported on this file system: {exc}")
+    with pytest.raises(GripLabError) as e:
+        refuse_protected_output(link, model, "out")
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "out"
     assert model.read_text() == "x"
 
 
