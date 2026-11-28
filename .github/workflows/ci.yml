@@ -34,5 +34,5 @@ jobs:
         run: python .github/scripts/version_note.py env/griplab-win-64.lock.txt
       - name: Test (OpenSim and real-model tests skip in CI)
         run: python -m pytest -q -p no:cacheprovider -rs 2>&1 | tee pytest.log
-      - name: Test floor (at least 900 passed, at most 150 skipped)
-        run: python .github/scripts/check_test_floor.py pytest.log 900 150
+      - name: Test floor (at least 1150 passed, at most 150 skipped)
+        run: python .github/scripts/check_test_floor.py pytest.log 1150 150
