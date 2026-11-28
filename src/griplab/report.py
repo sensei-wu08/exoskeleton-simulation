@@ -23,7 +23,7 @@ import numpy as np
 from griplab.core.feasibility import unmodelled_checks
 from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import pose_set_record
+from griplab.core.sweep import STATUS_OK, pose_set_record
 from griplab.reference import ReferenceRecord
 from griplab.results import RunResult
 
@@ -304,7 +304,7 @@ def _check_series_rows(rows: list[dict]) -> None:
             k in r and (r[k] is None or r[k] == "") for k in ("force_N", "length_m", "residual_Nm")
         )
         status = _cell(r.get("status"))
-        if unknown and status in ("", "ok"):
+        if unknown and status in ("", STATUS_OK):
             raise ValueError(
                 f"series row {i}: an empty numeric cell needs a status that names the reason "
                 f"(unknown is never written without a reason)"

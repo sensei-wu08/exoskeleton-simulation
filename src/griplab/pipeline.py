@@ -37,8 +37,9 @@ from griplab.core.feasibility import (
     without_hardware,
 )
 from griplab.core.hashing import normalise_sha256
-from griplab.core import multijoint
 from griplab.core.multijoint import (
+    STATUS_EXACT,
+    STATUS_UNASSESSED as SOLUTION_UNASSESSED,  # pipeline's own STATUS_UNASSESSED labels a row
     CoupledSolution,
     coupled_direction_changes,
     coupled_geometry,
@@ -554,7 +555,7 @@ def _solve_pose_coupled(
     bounds = [force_bounds(c, hw) for c in case.candidates]
     sol = solve_coupled(pose.id, R, demand.assistance_Nm, bounds, targets, ids, tol)
     if (
-        sol.status == multijoint.STATUS_UNASSESSED
+        sol.status == SOLUTION_UNASSESSED
         and sol.diagnostics[:1] == (Reason.ASSISTANCE_UNRESOLVED,)
         and demand.reason not in (None, Reason.ASSISTANCE_UNRESOLVED)
     ):
@@ -588,8 +589,8 @@ def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
         # A target row nobody reaches stays visible even when the result is exact (its demand
         # may simply be zero); the other diagnostics only explain a result that is not exact.
         if r is Reason.ZERO_LEVERAGE or (
-            sol.status != multijoint.STATUS_EXACT
-            and (sol.status == multijoint.STATUS_UNASSESSED or r is Reason.APPROXIMATE_ONLY)
+            sol.status != STATUS_EXACT
+            and (sol.status == SOLUTION_UNASSESSED or r is Reason.APPROXIMATE_ONLY)
         ):
             reasons.setdefault(r)
     return tuple(reasons)

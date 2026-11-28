@@ -23,7 +23,7 @@ from griplab.core.units import to_m, to_m_per_s, to_rad
 Vec3 = tuple[float, float, float]
 
 SCHEMA = "griplab-case/0.1"
-_DIRECTIONS = ("push", "pull", "both")
+DIRECTIONS = ("push", "pull", "both")
 _SOLVERS = ("single", "coupled")
 _LENGTH_EPS = 1e-12
 
@@ -383,10 +383,10 @@ def _parse_candidates(raw: Any) -> tuple[Candidate, ...]:
         seen.add(cid)
         a = _parse_attachment(o["a"], f"{p}.a")
         b = _parse_attachment(o["b"], f"{p}.b")
-        if o["allowed_direction"] not in _DIRECTIONS:
+        if o["allowed_direction"] not in DIRECTIONS:
             raise fail(
                 Reason.INVALID_INPUT,
-                f"allowed_direction must be one of {_DIRECTIONS}",
+                f"allowed_direction must be one of {DIRECTIONS}",
                 f"{p}.allowed_direction",
             )
         allowed_sources = [s.value for s in Source if s is not Source.REFERENCE]

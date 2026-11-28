@@ -51,11 +51,11 @@ from griplab.core.states import (
     Outcome,
     Reason,
     Source,
+    STATUS_APPROXIMATE,
+    STATUS_EXACT,
+    STATUS_UNASSESSED,
 )
 
-STATUS_EXACT = "exact"
-STATUS_APPROXIMATE = "approximate"
-STATUS_UNASSESSED = "unassessed"
 
 OBJECTIVE_L1 = "min_total_force_L1"
 OBJECTIVE_LSQ = "bounded_least_squares"

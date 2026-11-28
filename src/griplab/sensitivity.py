@@ -30,6 +30,7 @@ from griplab.core.compare import compare_runs, peak_force_N, refine_pose_range
 from griplab.core.states import GripLabError, Reason, Source
 from griplab.core.sweep import SAMPLING_NOTE
 from griplab.pipeline import feasibility_source, hardware_label, mount_label, run_pipeline
+from griplab.reference import refuse_protected_output
 from griplab.results import RunResult
 
 
@@ -662,8 +663,6 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
     if backend not in BACKENDS:
         raise GripLabError(Reason.INVALID_INPUT, f"backend must be one of {BACKENDS}, got {backend!r}", "backend")
     out = Path(out).resolve()
-    from griplab.cli import refuse_protected_output
-
     if backend == "analytic":
         from griplab.core.analytic import PlanarFinger
 

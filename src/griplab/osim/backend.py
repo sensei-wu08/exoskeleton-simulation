@@ -6,7 +6,7 @@ opensim is imported lazily, inside the constructor, so importing this module nev
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 import numpy as np
 
@@ -31,7 +31,7 @@ def apply_pose(
     model,
     state,
     pose_rad: Mapping[str, float],
-    dependent,
+    dependent: Collection[str],
     *,
     check_range: bool,
     coords: Mapping[str, object] | None = None,
@@ -39,7 +39,7 @@ def apply_pose(
     """Set every independent coordinate from `pose_rad`, assemble, and verify the readback.
 
     The one pose-setting body shared by `OpenSimBackend.set_pose` and the force-component
-    cross-check (`component._set_pose`). Checks, in order: every name is a coordinate; none is
+    cross-check (`component._prepare`). Checks, in order: every name is a coordinate; none is
     dependent; none of the independent coordinates is missing (an omitted coordinate is never
     defaulted); each value is a finite number; with `check_range`, each value is inside its
     coordinate's range (1e-6 rad slack); a locked coordinate is only given its held value. The
@@ -47,8 +47,12 @@ def apply_pose(
 
     Returns the independent coordinates as read back, in model order. This function does not
     restore the state on failure: the caller decides (the backend restores Q, the component
-    works on a throw-away copy). `coords` is the name -> Coordinate map; it is read from the
-    model when omitted.
+    works on a throw-away copy).
+
+    `dependent` is the set of dependent coordinate names (callers pass a frozenset). `coords` is
+    an optional precomputed name -> Coordinate map: the finite-difference loops call this many
+    times and already hold the map, so they pass it instead of rebuilding it from the model on
+    every call. When omitted it is read from the model.
     """
     if coords is None:
         try:

@@ -14,7 +14,7 @@ import math
 import numbers
 from dataclasses import dataclass
 
-from griplab.core.case import _DIRECTIONS, Tolerances
+from griplab.core.case import DIRECTIONS, Tolerances
 from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Reason
 
@@ -80,10 +80,10 @@ def solve_single_joint(
     NON_FINITE for a NaN or infinite `tau_assist` or `R`, or when the force would overflow. NaN and infinity
     never reach a ForceSolution.
     """
-    if allowed_direction not in _DIRECTIONS:
+    if allowed_direction not in DIRECTIONS:
         raise GripLabError(
             Reason.INVALID_INPUT,
-            f"allowed_direction must be one of {_DIRECTIONS}, got {allowed_direction!r}",
+            f"allowed_direction must be one of {DIRECTIONS}, got {allowed_direction!r}",
             "allowed_direction",
         )
     R = _number(R, "R")

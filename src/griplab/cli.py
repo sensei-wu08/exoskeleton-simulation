@@ -34,7 +34,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from griplab import reference as _reference
+from griplab.reference import refuse_protected_output
 from griplab.core import multijoint
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
@@ -44,6 +44,8 @@ from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
 from griplab.pipeline import (
     COUPLED_ROW_PREFIX,
     DASH,
+    STATUS_FAILED,
+    STATUS_UNASSESSED,
     coupled_reasons,
     hardware_is_synthetic,
     per_pose_rows,
@@ -139,27 +141,9 @@ def resolve_model_path(case: Case, flag: str | None) -> Path:
     )
 
 
-def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> None:
-    """Never write over the model file or into the repo's ``reference/`` directory (hard rule 6).
-
-    One guard for ``run``, ``smoke``, ``audit`` and the sensitivity report. ``model_file`` is None
-    when no model is involved. ``field`` names the offending option in the error.
-    """
-    target = Path(path).resolve()
-    reference_dir = Path(_reference.DEFAULT_REFERENCE_PATH).parent.parent.resolve()
-    if target == reference_dir or reference_dir in target.parents:
-        raise GripLabError(
-            Reason.INVALID_INPUT,
-            f"refusing to write inside the preserved reference directory: {target}",
-            field,
-        )
-    if model_file is not None and target == Path(model_file).resolve():
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)
-
-
-def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
+def _write_json(path: Path, data: dict) -> Path:
+    """Write `data` as JSON. The caller has already run ``refuse_protected_output`` on `path`."""
     path = Path(path).resolve()
-    refuse_protected_output(path, protect, "out")
     text = json.dumps(to_jsonable(data), ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -173,12 +157,12 @@ def _write_json(path: Path, data: dict, protect: Path | None = None) -> Path:
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
+    model = _model_file(args.model)
     if args.json_out:  # before any OpenSim work: nothing is written on a refusal
-        refuse_protected_output(Path(args.json_out), None, "json-out")
+        refuse_protected_output(Path(args.json_out), model, "json-out")
     from griplab.osim.backend import OpenSimBackend
     from griplab.osim.model import load_model
 
-    model = _model_file(args.model)
     lm = load_model(model, args.expected_sha256, args.allow_hash_mismatch)
     backend = OpenSimBackend(lm)
     info = {
@@ -196,21 +180,20 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
         "independent_coordinates": list(backend.independent_coordinates()),
     }
     if args.json_out:
-        _write_json(Path(args.json_out), info, protect=model)
+        _write_json(Path(args.json_out), info)
     print(json.dumps(to_jsonable(info), ensure_ascii=False, allow_nan=False, indent=2))
     return EXIT_OK
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    refuse_protected_output(Path(args.out), None, "out")
+    model = _model_file(args.model)
+    out = Path(args.out).resolve()
+    refuse_protected_output(out, model, "out")  # before anything is loaded: never risk the source model file
     from griplab.osim.audit import audit_model
     from griplab.osim.model import load_model
 
-    model = _model_file(args.model)
-    out = Path(args.out).resolve()
-    refuse_protected_output(out, model, "out")  # check before loading: never risk the source model file
     lm = load_model(model, None)
-    written = _write_json(out, audit_model(lm), protect=model)
+    written = _write_json(out, audit_model(lm))
     print(f"audit written: {written}")
     return EXIT_OK
 
@@ -408,8 +391,8 @@ def _summary_lines(run, rows: list[dict]) -> list[str]:
             1
             for r in rows
             if r["value"] is None
-            and (r["status"] in ("unassessed", "infeasible")
-                 or (r["status"] == "failed" and r["candidate_id"]))
+            and (r["status"] in (STATUS_UNASSESSED, Feasibility.INFEASIBLE.value)
+                 or (r["status"] == STATUS_FAILED and r["candidate_id"]))
         )
         label = _source_label(run)
         # A completed run with failed candidates (exit 0), or with summaries or a comparison that

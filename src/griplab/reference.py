@@ -223,3 +223,22 @@ def original_model_sha256(reference_path: Path = DEFAULT_REFERENCE_PATH) -> str:
         Reason.INVALID_INPUT,
         f"{manifest} has no valid {ORIGINAL_MODEL_FILENAME} sha256 entry",
     )
+
+
+def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> None:
+    """Never write over the model file or into the repo's ``reference/`` directory (hard rule 6).
+
+    One guard for ``run``, ``smoke``, ``audit`` and the sensitivity report (it lives here, below both
+    ``cli`` and ``sensitivity``, because it needs the reference directory). ``model_file`` is None
+    when no model is involved. ``field`` names the offending option in the error.
+    """
+    target = Path(path).resolve()
+    reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
+    if target == reference_dir or reference_dir in target.parents:
+        raise GripLabError(
+            Reason.INVALID_INPUT,
+            f"refusing to write inside the preserved reference directory: {target}",
+            field,
+        )
+    if model_file is not None and target == Path(model_file).resolve():
+        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)

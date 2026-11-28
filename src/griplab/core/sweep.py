@@ -48,7 +48,7 @@ import numpy as np
 from griplab.core.case import Case, Hardware, NamedPose
 from griplab.core.parsing import check_unit, convert, fail, num, obj
 from griplab.core.feasibility import check_speed, check_stroke, without_hardware
-from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
+from griplab.core.states import STATUS_APPROXIMATE, Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
 from griplab.results import CandidateResult, RunResult
 
@@ -666,8 +666,6 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
     length is unknown the status names the reason (the pose's or candidate's error, else the first
     diagnostic of the solution). ``source`` is the coupled solution's own.
     """
-    from griplab.core.multijoint import STATUS_APPROXIMATE  # multijoint imports this module
-
     case = run.case
     times = {p.id: p.time_s for p in case.poses}
     poses = {p.id: p for p in case.poses}
