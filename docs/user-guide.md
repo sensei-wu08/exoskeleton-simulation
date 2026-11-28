@@ -61,9 +61,16 @@ only that pose (exit 5, or 1 if every pose fails), so the other poses of a sweep
 
 `smoke --json-out` and `audit --out` write one file, overwritten if it exists. `run --out` is a
 folder, made with its parents if it does not exist; an `--out` that cannot be made (for example a
-path under an existing file) is exit 2 before any pose runs. No `--out` or `--json-out` may point
-into `reference/` or at the model file; the check compares the folders themselves, so other
-spellings of the same place (on Windows, `\\?\C:\…` or `\\localhost\C$\…`) are refused too.
+path under an existing file) is exit 2 before any pose runs. The folder is made once the case file
+has loaded, so a bad case file leaves nothing behind, but a run that stops later and before any pose
+runs (exit 2, 3 or 4, such as a misspelt pose coordinate or a model hash mismatch) can leave an
+empty `--out` folder behind.
+
+No `--out` or `--json-out` may point into `reference/`. `smoke --json-out` and `audit --out` may
+not point at the model file either. `run --out` at the model file is refused too, because it exists
+and is not a folder. The `reference/` and model-file checks compare the file system's own identity
+of the place, not only the spelling, so on Windows `\\?\C:\…` and `\\localhost\C$\…` forms of
+the same place are refused as well.
 
 A model with a locked independent coordinate cannot evaluate candidates: each one fails with
 `unsupported_scope`, naming the coordinate. The holding torque is still computed. The wrist model
