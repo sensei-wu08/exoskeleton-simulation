@@ -292,7 +292,7 @@ def test_dead_row_with_a_demand_inside_the_residual_tolerance_is_exact():
 
 def test_unreachable_by_less_than_the_residual_tolerance_is_exact():
     s = solve([[0.01], [0.01]], [0.02, 0.0200005], [(-20.0, 20.0)])
-    assert s.status == "exact"
+    assert s.status == "exact" and s.objective == BAND_OBJECTIVE
     assert max(abs(r) for r in s.residual_Nm) <= T.residual_Nm
 
 
@@ -306,6 +306,14 @@ def test_push_only_tiny_pull_demand_matches_the_single_joint_solver(tau):
     one = solve_single_joint(tau, 0.01, "push", T, "PIP_flex", "ideal")
     assert one.feasibility is Feasibility.FEASIBLE
     assert one.force_N == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_linear_program_refuses_a_negative_band():
+    from griplab.core.multijoint import _l1_exact
+
+    R, tau, lo, hi = np.array([[0.01]]), np.array([0.02]), np.array([-20.0]), np.array([20.0])
+    with pytest.raises(ValueError, match="band"):
+        _l1_exact(R, tau, lo, hi, T.near_zero_R_m_per_rad, band=-1e-7)
 
 
 def test_a_miss_just_beyond_the_tolerance_stays_approximate():

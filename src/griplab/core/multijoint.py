@@ -5,7 +5,10 @@ Several target joints and several actuators are solved at once: ``R f = tau`` wi
 the assistance torques. The residual is ``tau - R f``, as everywhere else in griplab.
 
 A set is ``exact`` only when every row is met within ``residual_Nm`` on the true matrix with
-every actuator inside its bounds. The solver tries, in order:
+every actuator inside its bounds, by the equality program, the banded program or fixed forces.
+When every actuator is fixed (lower bound equal to upper) nothing is solved: the objective is
+``fixed_actuators`` and the set is ``exact`` if those forces meet every row, else ``approximate``.
+Otherwise the solver tries, in order:
 
 * Equality program: minimise the total force ``sum |f|`` (an L1 linear program, HiGHS) subject
   to ``R f = tau`` and each actuator's force bounds. Accepted as ``exact``
@@ -217,10 +220,12 @@ def _l1_exact(
     band: float = 0.0,
 ):
     """Min sum|f| subject to lo <= f <= hi and, with ``band == 0``, R f = tau; with ``band > 0``,
-    |R f - tau| <= band (N·m) on every row instead. The force vector, or None when the program is
-    infeasible. The rows are scaled to unit largest entry so the solver's absolute tolerance is
+    |R f - tau| <= band on every row instead. ``band`` is in N·m and must be >= 0 (ValueError
+    otherwise). The force vector, or None when the program is infeasible. The rows are scaled to unit largest entry so the solver's absolute tolerance is
     in newtons, not in N·m (R is about 1e-3 m/rad, so N·m would be 1000x looser); the band is
     scaled with its row. Exactness itself is decided later from the unscaled residual."""
+    if not band >= 0.0:  # also refuses NaN
+        raise ValueError(f"band must be >= 0 N·m, got {band!r}")
     m, k = R.shape
     scale = np.max(np.abs(R), axis=1)
     scale = np.where(scale >= near_zero, scale, 1.0)
