@@ -5,7 +5,7 @@
 - Model file: `wrist.osim`
 - Model SHA-256: `b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa` (hash check against the case's pinned hash: match)
 - OpenSim version: 4.6-2026-03-31-d6972f9e6
-- Git commit: 4e404a2c4e267b460b2d183588b4f84db666e60e (working tree clean)
+- Git commit: 03274a1c72d46ce7167ee67937bf5d0e6e3b420f (working tree clean)
 - Cases: one pose `cases/first_case_pip_synthetic.json` (`wrist-pip-synthetic-001`, candidate `pip-dorsal`); sweep `cases/first_case_pip_sweep.json` (`wrist-pip-sweep-001`, 20 poses)
 - Source labels: backend result `computed`; attachment points `synthetic_fixture` (placeholders, not real mounting data); hardware profile synthetic-actuator-v0 (synthetic_test_only) (invented ratings); load `first-case provisional contact`. The forces and verdicts below are therefore labelled `synthetic_fixture`, not `computed`: only the kinematics (holding torque, R) come from the OpenSim model, and every attachment point and rating is a placeholder.
 - Scope: this is a numerical and assumption sensitivity of a static model, not a physical validation. It is not a safety, motor-selection or powered-testing result; physical_validation stays unassessed.
