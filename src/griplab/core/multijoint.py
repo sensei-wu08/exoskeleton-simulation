@@ -221,9 +221,10 @@ def _l1_exact(
 ):
     """Min sum|f| subject to lo <= f <= hi and, with ``band == 0``, R f = tau; with ``band > 0``,
     |R f - tau| <= band on every row instead. ``band`` is in N·m and must be >= 0 (ValueError
-    otherwise). The force vector, or None when the program is infeasible. The rows are scaled to unit largest entry so the solver's absolute tolerance is
-    in newtons, not in N·m (R is about 1e-3 m/rad, so N·m would be 1000x looser); the band is
-    scaled with its row. Exactness itself is decided later from the unscaled residual."""
+    otherwise). The force vector, or None when the program is infeasible. The rows are scaled to
+    unit largest entry so the solver's absolute tolerance is in newtons, not in N·m (R is about
+    1e-3 m/rad, so N·m would be 1000x looser); the band is scaled with its row. Exactness itself
+    is decided later from the unscaled residual."""
     if not band >= 0.0:  # also refuses NaN
         raise ValueError(f"band must be >= 0 N·m, got {band!r}")
     m, k = R.shape
