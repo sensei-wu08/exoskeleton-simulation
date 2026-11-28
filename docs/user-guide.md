@@ -246,8 +246,8 @@ preserved-reference check runs and passes.
   speed is `not_applicable` (`not_timed`). A pose is `feasible` only if its own rows are met and
   every actuator's motion checks pass. A failed stroke or speed check makes the pose `infeasible`
   even when its set was not solved (status `unassessed`): a failed check beats an unknown, as for
-  a single pose's `length_range` check. A single-pose coupled run has no motion checks. If the motion checks cannot be built, every pose gets one `unassessed` `motion_checks`
-  check (`internal_inconsistency`) and the run exits 7 (see `post_processing` below). Where
+  a single pose's `length_range` check. A single-pose coupled run has no motion checks. If the
+  motion checks cannot be built, every pose gets one `unassessed` `motion_checks` check (`internal_inconsistency`) and the run exits 7 (see `post_processing` below). Where
   an actuator's force changes sign between two exactly solved poses (zero forces and approximate
   poses are skipped), the run reports `force_direction_change` with the actuator and pose ids: in
   `report.json` under `coupled_warnings`, in a log line and in a CLI `warning:` line, with the note
