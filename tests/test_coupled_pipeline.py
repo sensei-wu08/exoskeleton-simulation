@@ -75,7 +75,7 @@ def coupled_of(run, pose=0):
     return run.poses[pose].coupled
 
 
-# ------------------------------------------------------------------ the brief's planar test
+# ------------------------------------------------------------------ the planar coupled pipeline end to end
 
 
 def test_pipeline_coupled_planar():  # G9.6

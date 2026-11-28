@@ -13,7 +13,7 @@ from fixtures.planar import planar_sweep_raw, raw_analytic
 
 
 def test_sensitivity_detects_missed_peak():
-    # Task 17 flip fixture: R_PIP crosses zero near 32 deg, so |f| = tau/|R| peaks sharply
+    # Flip fixture: R_PIP crosses zero near 32 deg, so |f| = tau/|R| peaks sharply
     # there. A 5 deg grid never lands near the crossing; 2.5 deg lands closer and sees more.
     case = parse_case(planar_sweep_raw())
     s = sampling_sensitivity(case, PlanarFinger, factor=2)

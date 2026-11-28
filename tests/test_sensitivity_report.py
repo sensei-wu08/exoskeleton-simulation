@@ -1,4 +1,4 @@
-"""The sensitivity report (Task 20, G11): numerical and physical-assumption sections."""
+"""The sensitivity report (G11): numerical and physical-assumption sections."""
 import dataclasses
 import re
 import subprocess

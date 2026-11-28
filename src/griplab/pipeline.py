@@ -203,8 +203,8 @@ def run_pipeline(
         }
         if not case.candidates:
             run.logs.append("coupled solver: no candidates, nothing solved")
-        # Review Focus 5 applies to every solver: a sweep must say where an actuator's force
-        # changes direction, even though nothing is ranked.
+        # Every solver reports where an actuator's force changes direction along a sweep, even
+        # though nothing is ranked.
         run.coupled_warnings = list(coupled_direction_changes([p.coupled for p in run.poses]))
         if run.coupled_warnings:
             run.logs.append(

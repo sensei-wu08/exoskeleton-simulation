@@ -852,7 +852,7 @@ def test_errored_candidate_source_is_the_weaker_of_the_declared_mount_and_the_ba
     raw["hardware"]["source"] = "synthetic_test_only"
     # coincident endpoints: the candidate errors (COINCIDENT_ENDPOINTS) at its own pose
     make_endpoints_coincident(raw)
-    # CP4: on the analytic (synthetic_fixture) backend a declared computed mount is not computed
+    # on the analytic (synthetic_fixture) backend a declared computed mount is not computed
     cr = _cand(run_pipeline(parse_case(raw), PlanarFinger()))
     assert cr.error is not None and cr.source is Source.SYNTHETIC_FIXTURE
     # on a computed backend it stays the declared mount, and the hardware does not weaken it
@@ -881,7 +881,7 @@ def _candidate_error_run():
     return run_pipeline(parse_case(raw), PlanarFinger())
 
 
-def test_a_candidate_error_never_claims_more_than_the_backend_had():  # CP4 deferred minor
+def test_a_candidate_error_never_claims_more_than_the_backend_had():
     run = _candidate_error_run()
     (pose,) = run.poses
     assert pose.error is None  # the pose ran; only the candidate failed

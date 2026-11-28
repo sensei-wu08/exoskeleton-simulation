@@ -126,7 +126,7 @@ def test_same_body_rejected(finger0):
     assert ei.value.reason is Reason.SAME_BODY
 
 
-def test_body_name_typo_suggests(finger0):  # Review Focus 3
+def test_body_name_typo_suggests(finger0):
     cand = _mounts("iphalanx1", (0.025, 0.01, 0.0), "Iphalanx2", (0.02, 0.01, 0.0))
     with pytest.raises(GripLabError) as ei:
         actuator_geometry(finger0, cand, COORDS3, ["PIP_flex"], TOL, "p0")

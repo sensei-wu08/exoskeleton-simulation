@@ -43,7 +43,7 @@ def _timed_raw(speed, unit="mm/s"):
     return planar_sweep_raw(hardware=hw, pose_range=pose_range)
 
 
-def test_a_timed_path_over_the_speed_rating_is_infeasible_and_never_ranked():  # CP4 I1
+def test_a_timed_path_over_the_speed_rating_is_infeasible_and_never_ranked():
     run = run_pipeline(parse_case(_timed_raw(0.5)), PlanarFinger())  # 0.5 mm/s; the path moves at about 0.95 mm/s
     (s,) = run.summaries
     assert s.max_length_rate_m_per_s is not None and s.max_length_rate_m_per_s > 0.0005
@@ -52,14 +52,14 @@ def test_a_timed_path_over_the_speed_rating_is_infeasible_and_never_ranked():  #
     assert Reason.SPEED_EXCEEDED in run.comparison.ineligible["planar-1"]
 
 
-def test_a_timed_path_with_no_speed_rating_is_unassessed_and_never_ranked():  # CP4 I1
+def test_a_timed_path_with_no_speed_rating_is_unassessed_and_never_ranked():
     run = run_pipeline(parse_case(_timed_raw(None)), PlanarFinger())
     (s,) = run.summaries
     assert s.max_length_rate_m_per_s is not None and s.feasibility.value == "unassessed"
     assert run.comparison.ranked == () and run.comparison.unassessed == ("planar-1",)
 
 
-def test_a_timed_path_under_the_speed_rating_is_ranked():  # CP4 I1
+def test_a_timed_path_under_the_speed_rating_is_ranked():
     run = run_pipeline(parse_case(_timed_raw(1000.0)), PlanarFinger())  # 1 m/s
     assert run.summaries[0].feasibility.value == "feasible" and run.comparison.ranked == ("planar-1",)
 

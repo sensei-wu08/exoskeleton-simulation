@@ -562,7 +562,7 @@ def _summary_line(tmp_path, capsys, raw):
     return [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("summary ")]
 
 
-def test_summary_says_unknown_not_no_push_when_no_force_was_solved(tmp_path, capsys):  # CP4 M2
+def test_summary_says_unknown_not_no_push_when_no_force_was_solved(tmp_path, capsys):
     raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
     raw["load"] = None  # no load: the demand and so every force is unknown
     (line,) = _summary_line(tmp_path, capsys, raw)
@@ -570,14 +570,14 @@ def test_summary_says_unknown_not_no_push_when_no_force_was_solved(tmp_path, cap
     assert "no push" not in line and "no pull" not in line
 
 
-def test_summary_keeps_no_push_no_pull_for_a_real_zero(tmp_path, capsys):  # CP4 M2
+def test_summary_keeps_no_push_no_pull_for_a_real_zero(tmp_path, capsys):
     raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
     raw["load"]["force"] = [0.0, 0.0, 0.0]  # a solved force of exactly 0 is "no push / no pull"
     (line,) = _summary_line(tmp_path, capsys, raw)
     assert "max push no push, max pull no pull" in line
 
 
-def test_summary_says_failures_are_for_this_candidate(tmp_path, capsys):  # CP4 M3
+def test_summary_says_failures_are_for_this_candidate(tmp_path, capsys):
     raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
     make_endpoints_coincident(raw)  # a candidate error at every pose
     (line,) = _summary_line(tmp_path, capsys, raw)

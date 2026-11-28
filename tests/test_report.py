@@ -501,7 +501,7 @@ def test_manifest_carries_partial(tmp_path):
     assert m["partial"] is True and m["n_failed_poses"] == 1
 
 
-def test_existing_run_dir_untouched(tmp_path, rep):  # Review Focus 4
+def test_existing_run_dir_untouched(tmp_path, rep):
     p = write_bundle(rep, tmp_path, [], [])
     before = (p / "report.json").read_bytes()
     with pytest.raises(GripLabError) as e:

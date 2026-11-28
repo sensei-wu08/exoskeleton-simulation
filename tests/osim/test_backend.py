@@ -25,7 +25,7 @@ def _q(b):
     return [q.get(i) for i in range(q.size())]
 
 
-# --- the brief's tests ----------------------------------------------------------------------------
+# --- reference point, coordinate rules and pose setting on the real model ----------------------------------------------------------------------------
 
 def test_reference_contact_point(backend, first_case):
     backend.set_pose(first_case.poses[0].values_rad)
@@ -40,14 +40,14 @@ def test_ten_independent_coordinates(backend, first_case):
     assert set(backend.independent_coordinates()) == first_case_pose_names
 
 
-def test_out_of_range_rejected_not_clamped(backend, first_case):  # Review Focus 1
+def test_out_of_range_rejected_not_clamped(backend, first_case):
     pose = dict(first_case.poses[0].values_rad, PIP_flex=math.radians(120))
     with pytest.raises(GripLabError) as e:
         backend.set_pose(pose)
     assert e.value.reason is Reason.INVALID_INPUT and "PIP_flex" in str(e.value)
 
 
-def test_missing_coordinate_rejected(backend, first_case):  # Review Focus 2
+def test_missing_coordinate_rejected(backend, first_case):
     pose = dict(first_case.poses[0].values_rad); del pose["thumb_flex"]
     with pytest.raises(GripLabError) as e:
         backend.set_pose(pose)

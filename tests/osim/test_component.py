@@ -89,7 +89,7 @@ def test_negative_control_reverses(actuated, pose):  # G6.4
     tau_pos = component_generalized_forces(m, s, pose, +1.0, COORDS3)
     tau_neg = component_generalized_forces(m, s, pose, -1.0, COORDS3)
     assert np.abs(tau_pos).max() > 1e-3
-    assert tau_neg == pytest.approx(-tau_pos, abs=1e-12)
+    assert tau_neg == pytest.approx(-tau_pos, abs=1e-9)
 
 
 def test_record_values_expose_applied_force(actuated, pose):  # G0.5 "both endpoint forces"

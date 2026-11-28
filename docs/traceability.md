@@ -25,7 +25,8 @@ How to read it:
   `scripts/sensitivity_report.py`; its generated output is `docs/reports/sensitivity-2026-11-26.md`
   and its tests are in `tests/test_sensitivity_report.py`.
 - Running everything: `python -m pytest -v --require-opensim` (needs `GRIPLAB_MODEL`). The passed
-  count is in the README under "Last verified".
+  count is the count `pytest --collect-only -q` reports at this commit, with 0 skipped. The README
+  "Last verified" line is a dated record, not the reference.
 
 ## G0: scope and data contract
 

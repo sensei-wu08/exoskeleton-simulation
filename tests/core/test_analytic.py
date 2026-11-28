@@ -164,7 +164,7 @@ def test_unknown_body_is_body_not_found():
     assert e.value.reason is Reason.BODY_NOT_FOUND and "Iphalanx1" in str(e.value)
 
 
-def test_out_of_range_and_missing_coordinate():   # Review Focus 1 & 2 (analytic)
+def test_out_of_range_and_missing_coordinate():   # rejected, never clamped or defaulted
     f = PlanarFinger()
     with pytest.raises(GripLabError) as e:
         f.set_pose({"MCP2_flex": 0, "PIP_flex": math.radians(120), "DIP_flex": 0})

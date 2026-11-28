@@ -173,7 +173,7 @@ def test_rationale_names_objective_eligibility_unresolved_checks_and_the_source(
     r = compare_candidates([feasible(source=SYN)]).rationale
     assert "min_peak_force" in r and "Only feasible candidates are ranked" in r
     assert "unassessed and infeasible are not" in r
-    assert "speed rating on a timed coordinated path" in r  # CP4 I1: speed is part of feasibility
+    assert "speed rating on a timed coordinated path" in r  # speed is part of feasibility
     for name in UNMODELLED:
         assert name in r
     assert "physical_validation unassessed" in r
@@ -469,7 +469,7 @@ def _pair(coarse_summary, fine_summary):
     return compare_runs(coarse, fine)["c"]
 
 
-def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():  # CP4 M5
+def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():
     complete = summary("c", 4.0, 0.02)
     for bad in (
         summary("c", 3.0, 0.01, n_failed=2),            # failed poses or candidate errors
@@ -486,13 +486,13 @@ def test_compare_runs_incomplete_run_gives_no_numeric_change_and_says_why():  # 
     assert _pair(complete, summary("c", 5.0, 0.03))["peak_force_change_N"] == 1.0
 
 
-def test_compare_runs_incomplete_run_keeps_the_event_lists():  # CP4 M5
+def test_compare_runs_incomplete_run_keeps_the_event_lists():
     # the events are facts about poses that were observed; only the numeric changes are withheld
     d = _pair(summary("c", 3.0, 0.01, n_failed=1), summary("c", 4.0, 0.02))
     assert d["new_direction_change_poses"] == () and d["new_zero_leverage_poses"] == ()
 
 
-def test_compare_runs_real_runs_with_a_failed_pose_are_incomplete():  # CP4 M5
+def test_compare_runs_real_runs_with_a_failed_pose_are_incomplete():
     wide = {"id": "wide", "max_push": 1000, "max_pull": 1000, "force_unit": "N", "min_length": 0,
             "max_length": 1000, "stroke": 1000, "length_unit": "mm", "speed": None,
             "source": "synthetic_test_only"}

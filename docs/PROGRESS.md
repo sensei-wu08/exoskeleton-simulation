@@ -17,6 +17,7 @@ A whole-codebase review (2026-11-26) found a set of problems, mostly small. This
   - Every "Ruling N" and "the CP4 lesson" in source comments is replaced by the rule itself. The stale "load-only" wording, the build-history notes, the broken docstring line and the `seeds.py` docstring were fixed.
   - The reference check's messages now say that only the holding torques are compared, not the contact point (M9).
   - The local plan's Task 18 text now says `(samples - 1) * factor + 1` (M22).
+- **Final doc and comment pass (I2, M8-M12, M14).** The test count is compared against `pytest --collect-only -q` (in `docs/reproduce.md` and `docs/traceability.md`), and the README "Last verified" line is a dated record only. The last plan and review-round references in source comments and test headers are replaced by the rule they pointed to, the user guide's speed bullet names both reasons, two `+ 0.0` became `as_float`, and `docs/reproducibility-notes.md` now says "up to about 2e-8 relative" (the `_length_derivative` measurement).
 - Tests: 1339 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1227 passed, 112 skipped. CI: see PR.
 
 ## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)

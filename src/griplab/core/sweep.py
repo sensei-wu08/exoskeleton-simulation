@@ -46,7 +46,7 @@ import numpy as np
 
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
 from griplab.core.case import Case, Hardware, NamedPose
-from griplab.core.parsing import check_unit, convert, fail, num, obj
+from griplab.core.parsing import as_float, check_unit, convert, fail, num, obj
 from griplab.core.feasibility import check_speed, check_stroke, without_hardware
 from griplab.core.states import STATUS_APPROXIMATE, Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
@@ -172,7 +172,7 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
     if coordinated:
         index_sets = [(i,) * len(names) for i in range(samples)]
         times = (
-            [float(t) + 0.0 for t in np.linspace(0.0, duration, samples)] if duration is not None else None
+            [as_float(t) for t in np.linspace(0.0, duration, samples)] if duration is not None else None
         )
     else:
         total = math.prod(len(g) for g in grids)
@@ -499,7 +499,7 @@ def summarise_candidate(
         min_length_m=min(lengths) if lengths else None,
         max_length_m=max(lengths) if lengths else None,
         stroke_m=max(lengths) - min(lengths) if len(lengths) >= 2 else None,
-        worst_residual_Nm=None if worst_r is None else worst_r[1] + 0.0,
+        worst_residual_Nm=None if worst_r is None else as_float(worst_r[1]),
         worst_residual_pose=None if worst_r is None else worst_r[0].pose_id,
         direction_changes=changes,
         max_length_rate_m_per_s=rate,

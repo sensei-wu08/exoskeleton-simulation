@@ -4,7 +4,7 @@
 - After earlier calls on the same model state, results can differ by up to about 3e-11 N·m. This comes from OpenSim's assembler internals, not from griplab.
 - The first-case reference check (`griplab.reference`, tolerance 1e-9 N·m) therefore runs on a fresh backend built from a fresh model copy (the `fresh_backend` test fixture), not on the shared session backend.
 - Outside tests, treat differences below about 1e-10 N·m between runs with different call histories as noise.
-- A result at a pose can also depend, at about 1e-9 relative, on the pose evaluated before it (OpenSim assembler internal state). Example: pip-dorsal at PIP 90 deg gives -13.477983747 N when evaluated alone and -13.477983765 N after the 45 deg pose.
+- A result at a pose can also depend, at up to about 2e-8 relative, on the pose evaluated before it (OpenSim assembler internal state). Example: pip-dorsal at PIP 90 deg gives -13.477983747 N when evaluated alone and -13.477983765 N after the 45 deg pose.
 - Candidate order within one pose is exact: the pipeline saves the state before the candidates and restores it before each one (`save_state`/`restore_state`), so the order of candidates does not change a result.
 - Sweep and compare tests (plan Tasks 17-18) must therefore compare with tolerances, never with exact equality.
 
@@ -21,7 +21,7 @@
 
 **What to expect.**
 - Finite-difference values (leverage R, Jacobians, holding torque through a backend) carry about 1e-13 of noise that moves with the numpy build. CI has seen differences of 1.1e-12 and 1.35e-12 in tests that compared at 1e-12.
-- On the real model, a result can also depend at about 1e-9 relative on the pose evaluated before it (see above). That is OpenSim, not numpy.
+- On the real model, a result can also depend at up to about 2e-8 relative on the pose evaluated before it (see above). That is OpenSim, not numpy.
 - Solver output (`linprog`, `lsq_linear`) may pick a different optimal vertex or differ in the last digits on another scipy build.
 
 **Test tolerance rule.** Compare finite-difference or solver-derived values with at least 1e-9 (`abs=1e-9`, or `rel=1e-9` where relative fits better); 1e-9 is the transmission noise floor that sibling tests already use. Use tighter or exact checks only for exact arithmetic on fixed inputs: hand-built matrices fed straight to `solve_coupled`, unit conversions, hashing, JSON, and the bit-identity check on the preserved reference (`tests/test_reference*`), which is a deliberate exact gate on the locked local env. A value passed through unchanged (for example a number the report copies from the solver, or the same Jacobian handed on) may be compared exactly, because there is nothing to differ.

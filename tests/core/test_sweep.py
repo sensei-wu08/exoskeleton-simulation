@@ -420,7 +420,7 @@ def _speed_check(s):
     return c
 
 
-def test_speed_over_the_rating_makes_the_summary_infeasible():  # CP4 I1
+def test_speed_over_the_rating_makes_the_summary_infeasible():
     from dataclasses import replace
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     hw = replace(SYN, speed_m_per_s=0.001)  # 1 mm/s against a 0.010 m/s path
@@ -431,7 +431,7 @@ def test_speed_over_the_rating_makes_the_summary_infeasible():  # CP4 I1
     assert s.feasibility is Feasibility.INFEASIBLE and Reason.SPEED_EXCEEDED in s.reasons
 
 
-def test_timed_path_with_no_speed_rating_is_unassessed():  # CP4 I1
+def test_timed_path_with_no_speed_rating_is_unassessed():
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     s = summarise_candidate("c", results, {"a": 0.0, "b": 1.0}, "coordinated", SYN)  # SYN: speed None
     c = _speed_check(s)
@@ -449,7 +449,7 @@ def test_speed_without_hardware_is_missing_field():
     assert s.feasibility is Feasibility.UNASSESSED
 
 
-def test_timed_path_under_the_speed_rating_passes():  # CP4 I1
+def test_timed_path_under_the_speed_rating_passes():
     from dataclasses import replace
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     hw = replace(SYN, speed_m_per_s=0.5)
@@ -458,7 +458,7 @@ def test_timed_path_under_the_speed_rating_passes():  # CP4 I1
     assert c.outcome is Outcome.PASS and c.threshold == 0.5 and s.feasibility is Feasibility.FEASIBLE
 
 
-def test_untimed_speed_check_is_not_applicable_and_changes_no_result():  # CP4 I1
+def test_untimed_speed_check_is_not_applicable_and_changes_no_result():
     from dataclasses import replace
     results = [result("a", 1.0, 0.040), result("b", 1.0, 0.050)]
     for hw in (SYN, replace(SYN, speed_m_per_s=0.001)):  # a rating is never read without a rate
@@ -487,7 +487,7 @@ def test_direction_changes_follow_run_order_and_skip_none_and_unsolved():
     s = summarise_candidate("c", results, {}, "independent_grid", SYN)
     assert s.direction_changes == ("c", "f")
     (warn,) = [(r, m) for r, m in s.warnings if r is Reason.FORCE_DIRECTION_CHANGE]
-    assert warn[1].startswith("c, f:")  # CP4 M1: the message says what the change is relative to
+    assert warn[1].startswith("c, f:")  # the message says what the change is relative to
     assert "previous solved pose in run order" in warn[1]
     assert "wrap-around" in warn[1]  # a multi-coordinate grid can also change where it wraps
     assert not any(c.outcome is Outcome.FAIL for c in s.checks)

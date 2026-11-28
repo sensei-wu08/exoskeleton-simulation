@@ -252,10 +252,10 @@ def _solve_forces(
     def exact(vec: np.ndarray) -> bool:  # always judged with the true matrix
         return bool(np.max(np.abs(tau - R @ vec)) <= tol.residual_Nm)
 
-    # A row whose every |entry| is below near_zero_R has no leverage, here as everywhere else
-    # (|R| < near_zero_R means no leverage). The solvers must not use it, or unbounded forces could "meet" it with absurdly large forces through a
-    # sub-threshold entry. They see it as a zero row (met only if its tau is 0); the residual
-    # and the produced torque still come from the true matrix.
+    # A row whose every |entry| is below near_zero_R has no leverage, here as everywhere else.
+    # The solvers must not use it, or unbounded forces could "meet" it with absurdly large
+    # forces through a sub-threshold entry. They see it as a zero row (met only if its tau is
+    # 0); the residual and the produced torque still come from the true matrix.
     dead = np.all(np.abs(R) < near_zero, axis=1)
     R_used = np.where(dead[:, None], 0.0, R)
     tau_eff = tau - R_used[:, fixed] @ f[fixed]
@@ -602,7 +602,7 @@ def coupled_direction_changes(
     starts nor ends a change, as in the single-joint summary. A change is reported against the
     previous exactly solved pose in which that actuator had a non-zero force. The reason is
     FORCE_DIRECTION_CHANGE and the message carries the sampling note: nothing between two poses
-    is known (G8, Review Focus 5). A warning, never a failure.
+    is known (G8). A warning, never a failure.
     """
     changes: list[CoupledDirectionChange] = []
     last: dict[str, tuple[str, str]] = {}  # actuator -> (pose id, direction)

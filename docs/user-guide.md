@@ -118,7 +118,7 @@ makes it at best `unassessed`.
 On a timed coordinated path the summary has a `speed` check: the largest `|dL/dt|` is compared with
 `hardware.speed` (give it a `speed_unit` of `m/s` or `mm/s`).
 - Over the rating is `fail` (`speed_exceeded`).
-- A rate with no rating is `unassessed` (`limit_unknown`), so such a candidate is not ranked.
+- A rate with no rating is `unassessed`: `limit_unknown` when the rating is null, and `missing_field` when there is no `hardware` section at all. Such a candidate is not ranked.
 - Without a usable timed path it is `not_applicable` (`not_timed`, `single_pose`, or the reason a
   pose on the path failed, e.g. `missing_field`).
 - The `time_s` key on explicit poses is required (its value may be `null`) and recorded, but not used: speed needs a timed coordinated
