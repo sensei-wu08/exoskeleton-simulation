@@ -145,6 +145,7 @@ def reference_applies(case: Case, pose: NamedPose, ref: ReferenceRecord, backend
 
 def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 1e-9) -> Check:
     """Compare holding torques to the reference: value is the max abs difference (N·m).
+    Only the holding torques are compared; the reference contact point is not.
 
     PASS when value <= abs_tol, else FAIL with REFERENCE_MISMATCH. NOT_APPLICABLE (never
     raises) when the demand has no holding torques (LOAD_UNKNOWN) or a different coordinate
@@ -180,7 +181,10 @@ def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 
         )
     value = max(abs(a - b) for a, b in zip(demand.holding_Nm, ref.holding_Nm))
     if value <= abs_tol:
-        return Check(REFERENCE_CHECK_NAME, Outcome.PASS, value, abs_tol, "N·m")
+        return Check(
+            REFERENCE_CHECK_NAME, Outcome.PASS, value, abs_tol, "N·m",
+            message="holding torques match the reference; the contact point is not compared",
+        )
     return Check(
         REFERENCE_CHECK_NAME,
         Outcome.FAIL,
@@ -188,7 +192,8 @@ def compare_to_reference(demand: Demand, ref: ReferenceRecord, abs_tol: float = 
         abs_tol,
         "N·m",
         Reason.REFERENCE_MISMATCH,
-        f"holding torques differ from the reference by {value!r} N·m (tolerance {abs_tol!r})",
+        f"holding torques differ from the reference by {value!r} N·m (tolerance {abs_tol!r}); "
+        "only the holding torques are compared, not the contact point",
     )
 
 

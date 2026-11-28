@@ -554,7 +554,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="griplab",
-        description="Static finger-actuator calculator (load-only pipeline). Not a validated simulation.",
+        description="Static finger-actuator calculator. Not a validated simulation.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

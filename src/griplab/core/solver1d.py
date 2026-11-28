@@ -73,7 +73,7 @@ def solve_single_joint(
        DIRECTION_NOT_ALLOWED, `force_N` is still the full required value (never clamped), the
        direction is as computed, but `produced_Nm` is 0 and `residual_Nm` is `tau_assist`.
        Otherwise `produced = R f` and FEASIBLE. FEASIBLE here covers direction only:
-       force-magnitude limits are checked separately (Task 14), not by this solver.
+       force-magnitude limits are checked separately, not by this solver.
 
     Raises GripLabError: INVALID_INPUT for an unknown `allowed_direction` or a `tau_assist`
     (other than None) or `R` that is not a real number (strings, bools, None for R);

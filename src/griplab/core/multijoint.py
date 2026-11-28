@@ -252,7 +252,7 @@ def _solve_forces(
     def exact(vec: np.ndarray) -> bool:  # always judged with the true matrix
         return bool(np.max(np.abs(tau - R @ vec)) <= tol.residual_Nm)
 
-    # A row whose every |entry| is below near_zero_R has no leverage (Ruling 9): the solvers must
+    # A row whose every |entry| is below near_zero_R has no leverage (the one near-zero rule): the solvers must
     # not use it, or unbounded forces could "meet" it with absurdly large forces through a
     # sub-threshold entry. They see it as a zero row (met only if its tau is 0); the residual
     # and the produced torque still come from the true matrix.
@@ -356,7 +356,7 @@ def solve_coupled(
             )
         tau = np.array([float(t) for t in tau_assist], dtype=np.float64)
         forces, status, objective = _solve_forces(R, tau, bounds, tol)
-    except Exception as exc:  # never an uncaught solver exception (Ruling 9)
+    except Exception as exc:  # a solver failure becomes an unassessed result with reason solver_failed
         return unassessed_solution(
             pose_id, coordinate_order, actuator_ids, (Reason.SOLVER_FAILED, *diagnostics),
             f"the solver failed: {type(exc).__name__}: {exc}", matrix=R, rank=rank,
@@ -413,7 +413,7 @@ HELD_AT_BOUND = "held at its bound by the bounded fit; the required force is not
 
 def _held_checks(cand: Candidate, force: float, bounds: tuple[float, float]) -> list[Check] | None:
     """Direction and force-limit checks for an actuator of an *approximate* result that sits on a
-    bound: the fit stopped there, so the force the joints actually need is not known (Ruling 15).
+    bound: the fit stopped there, so the force the joints actually need is not known.
     Both are UNASSESSED / APPROXIMATE_ONLY: a pass would be false and a fail a guess. None when
     the actuator is not on a bound (its fitted force is then an interior value)."""
     if not any(math.isfinite(b) and abs(force - b) <= _AT_BOUND_N for b in bounds):
@@ -427,7 +427,7 @@ def _held_checks(cand: Candidate, force: float, bounds: tuple[float, float]) -> 
 
 def _fitted_direction_check(cand: Candidate, force: float) -> Check:
     """Direction check of an interior actuator in an approximate result: the bounds keep its sign
-    in the allowed direction, but the force is a fit, never a requirement (Ruling 15)."""
+    in the allowed direction, but the force is a fit, never a requirement."""
     name, unit = f"direction:{cand.id}", "N"
     kind = "zero" if force == 0.0 else ("push" if force > 0 else "pull")
     return Check(name, Outcome.PASS, force, None, unit, None,
@@ -487,7 +487,7 @@ def evaluate_coupled(
         )
         if approximate and held is None and force is not None and force_check.outcome is Outcome.PASS:
             # an interior actuator of a bounded fit: its force is a fit, never a requirement, and
-            # a zero fit must not read "no force required" (Ruling 15)
+            # a zero fit must not read "no force required"
             force_check = replace(
                 force_check,
                 message=f"fitted force {force:g} N is within its rating "

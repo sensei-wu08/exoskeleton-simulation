@@ -154,7 +154,7 @@ def _pose_error(pose_id: str, requested: dict, actual: dict | None, exc: GripLab
 def run_pipeline(
     case: Case, backend: KinematicsBackend, reference: ReferenceRecord | None = None
 ) -> RunResult:
-    """Run the load-only pipeline: preflight, then one demand per pose.
+    """Run the pipeline: preflight, then one demand per pose.
 
     A GripLabError in preflight propagates (nothing ran, the CLI exits 2). A GripLabError in a
     pose is recorded on that pose and the loop continues (the run stays COMPLETED, and
@@ -480,14 +480,15 @@ def _coupled_candidate(
 
     The solution and the verdict belong to the set (``PoseResult.coupled``), so the candidate
     has no solution, no checks and the feasibility NOT_APPLICABLE with the reason text
-    ``COUPLED_CANDIDATE_NOTE`` (Ruling 1). A candidate's own error is kept, as in the
+    ``COUPLED_CANDIDATE_NOTE``: in a coupled run the candidates are not alternatives, and the verdict
+    belongs to the set. A candidate's own error is kept, as in the
     single-joint path. Zero-leverage warnings are judged per actuator against all targets, not
     per target (``coupled_geometry``); the geometry is computed over every independent
     coordinate, so torque on coordinates outside the scope is seen.
     """
     hw = case.hardware
     cr = CandidateResult(candidate_id=cand.id, pose_id=pose.id, feasibility=Feasibility.NOT_APPLICABLE)
-    # (An errored candidate becomes UNASSESSED below, as in the single path: Ruling 12.)
+    # (An errored candidate becomes UNASSESSED below, as in the single path.)
     mount = cand.source
     try:
         targets = tuple(case.scope.target_coordinates)
@@ -520,7 +521,7 @@ def _solve_pose_coupled(
 
     No candidates: ``None`` (the run logs it). If any candidate's geometry failed, the set is not
     solved on the survivors (a subset is a different problem): ``unassessed``, forces ``None``,
-    the candidate errors in the diagnostics and the actuator ids in the message (Ruling 6).
+    the candidate errors in the diagnostics and the actuator ids in the message.
     """
     if not results:
         return None
@@ -566,7 +567,7 @@ def _solve_pose_coupled(
     )
     if len(case.poses) > 1:
         # Stroke and speed need the whole motion, which a coupled run does not check: no pose of
-        # a sweep may read as feasible on that account (the CP4 lesson).
+        # a sweep may read as feasible on that account (a check that was not made never reads as a pass).
         sol = with_checks(sol, [_motion_wide_check()])
     return dataclasses.replace(sol, source=source)
 

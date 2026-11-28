@@ -1,5 +1,24 @@
 # griplab progress
 
+## 2026-11-28 - Whole-codebase review fixes, Tasks 1-8 (branch `fix/codebase-review`, one PR)
+A whole-codebase review (2026-11-26) found a set of problems, mostly small. This branch fixes them in eight tasks, each reviewed on its own. No default tolerance and no computed number changed. The one exception to "no output changed" is labels, reasons and message text that the findings named.
+- **Task 1 (I1, M2, X2, X3).** Input errors that do not depend on the pose now fail up front with exit 2: a single-joint solver with more than one target coordinate, and a candidate whose two attachment points are on the same body.
+- **Task 2 (M3, M6, M7, X14).** Null results now carry the right reason code (non-finite input and missing hardware were mislabelled), and "no hardware" is handled in one place. Cells in the series tables that only an internal inconsistency could reach are labelled nulls, not crashes. That choice is the "Potential problem" entry below.
+- **Task 3 (M4, M5, M8, M11).** The report says what it holds: it lists the checks that are really not modelled, the scope exclusions and the load source. A run whose reference was declared but not compared is flagged in the head line and in `report.json` (`reference_uncompared`; the report schema is now `griplab-report/0.2`). The reference hash was dropped from the body-frame sweep case.
+- **Task 4 (X1, X4-X6, X8-X11, X20).** Dead code, unused parameters and unused re-exports were removed.
+- **Task 5 (X13, X15, X17-X19).** Duplicated logic is now in one place each: the direction names, the float and vector parsers, the protected-output guard, the pose-setting body and the environment identity.
+- **Task 5, X16 not applied.** X16 would have merged two save-and-restore paths in the length derivative. It shifts `per_pose.csv` numbers by about 2e-8 relative on three cases (restoring the coordinates without re-assembling the model changes the solver's internal state) and moves one label, so it was left out: a refactor must not change outputs. The patch is kept with the review workspace, and Michael can accept the shift later.
+- **Task 6 (M12, M13, M21).** The sensitivity report no longer contains a local path, handles coordinated ranges, and was regenerated.
+- **Task 7 (M14, M24-M28, X23-X27).** Test-suite clean-up and the CI floor.
+- **Task 8 (M0, M1, M9 wording, M10, M15-M20, M22, M23).** Tracked docs and comments stand alone:
+  - `AGENTS.md` says the plan, spec and schedule are local-only, lists the placeholder mount names and the checkpoint tags inline, fixes the "four lines" sentence and lists `results.py` and `reference.py`.
+  - The README and user guide say that `time_s` on explicit poses is not used for speed, that a source checkout is required (non-editable installs are not supported), and that `step_abs_Nm` and `step_rel` also set the R-versus-dL/dq check in m/rad.
+  - `docs/traceability.md` has one note that T-numbers refer to the local plan.
+  - Every "Ruling N" and "the CP4 lesson" in source comments is replaced by the rule itself. The stale "load-only" wording, the build-history notes, the broken docstring line and the `seeds.py` docstring were fixed.
+  - The reference check's messages now say that only the holding torques are compared, not the contact point (M9).
+  - The local plan's Task 18 text now says `(samples - 1) * factor + 1` (M22).
+- Tests: 1345 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local) after the Task 8 edits. CI: see PR.
+
 ## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)
 Logged at Michael's request. Not a known bug, and not fixed.
 - **Where.** `src/griplab/core/sweep.py`, four fallbacks that only an internal inconsistency in griplab's own run records can reach:

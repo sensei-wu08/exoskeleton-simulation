@@ -85,8 +85,7 @@ def step_check(
     (or says that no element differs when every difference is 0).
     Non-finite input fails with value=None, threshold=None and Reason.NON_FINITE.
     Raises ValueError if the arrays are not 1-D of equal length, labels do not match their length,
-    or a tolerance is not a
-    finite number >= 0 (bool and non-numeric values are rejected too).
+    or a tolerance is not a finite number >= 0 (bool and non-numeric values are rejected too).
     """
     fine = np.asarray(tau_fine, dtype=np.float64)
     coarse = np.asarray(tau_coarse, dtype=np.float64)

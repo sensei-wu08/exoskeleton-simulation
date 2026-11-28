@@ -4,6 +4,8 @@ One row per item of the Grip Lab task sheet (`Grip_Lab_Team_Tasks.xlsx`, sheet "
 G11.8: 77 items. For each: the plan task that covers it, the files that implement it, and
 existing tests that exercise it.
 
+Note: the T-numbers (T1 to T20) refer to the task numbers of the local, git-ignored plan (`docs/superpowers/plans/`), which a fresh clone does not have.
+
 How to read it:
 
 - **Task** is the plan task number (`T3` = Task 3, and so on; see the plan's "Sheet coverage"
