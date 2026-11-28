@@ -808,13 +808,55 @@ def test_a_failed_bundle_write_never_removes_a_folder_with_something_in_it(
     assert (out / ".tmp-left").is_dir()
 
 
-def test_folder_cleanup_never_raises_so_the_original_error_is_reported(tmp_path):
-    # a path the OS cannot even name (embedded NUL) raises ValueError, not OSError
-    kept = tmp_path / "kept"
-    kept.mkdir()
-    (kept / "file").write_text("x")
-    cli._remove_empty_folders([Path("bad\0name"), kept])
-    assert kept.is_dir()
+def test_folder_cleanup_never_raises_so_the_original_error_is_reported():
+    # a path the OS cannot even name (embedded NUL) raises ValueError, not OSError; the
+    # contract is only that the cleanup returns quietly
+    cli._remove_empty_folders([Path("bad\0name")])
+
+
+def test_folder_cleanup_skips_a_folder_that_was_never_made(tmp_path):
+    # mkdir(parents=True) can make the parent and then fail on the child (a name the OS
+    # refuses), so the deepest listed folder may not exist while its parent does
+    parent = tmp_path / "made"
+    parent.mkdir()
+    cli._remove_empty_folders([parent / "never-made", parent])
+    assert not parent.exists()
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="'<' is a legal file-name character off Windows"
+)
+def test_an_out_folder_with_a_refused_name_leaves_no_parent_behind(tmp_path, capsys):
+    out = tmp_path / "fresh" / "a<b" / "out"
+    assert run_analytic(write_case(tmp_path), out) == 2
+    assert "cannot create --out" in capsys.readouterr().err
+    assert not (tmp_path / "fresh").exists()
+
+
+def test_an_out_path_the_os_cannot_name_is_exit_2(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path), "bad\0out") == 2
+    err = capsys.readouterr().err
+    assert "invalid_input" in err and "out" in err
+
+
+def test_an_interrupt_before_the_bundle_removes_the_out_folders_it_made(tmp_path, monkeypatch):
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "run_pipeline", interrupted)
+    assert run_analytic(write_case(tmp_path), tmp_path / "fresh" / "out") == 1
+    assert not (tmp_path / "fresh").exists()
+
+
+def test_a_failed_bundle_write_that_left_nothing_removes_the_out_folders_it_made(
+    tmp_path, monkeypatch
+):
+    def failed(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "write_bundle", failed)
+    assert run_analytic(write_case(tmp_path), tmp_path / "fresh" / "out") == 1
+    assert not (tmp_path / "fresh").exists()
 
 
 def test_bad_case_file_leaves_no_out_folder(tmp_path):

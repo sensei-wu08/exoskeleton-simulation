@@ -245,7 +245,10 @@ def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> 
     each ancestor above it against the reference directory, and of an existing target against
     the model file.
     """
-    target = Path(path).resolve()
+    try:
+        target = Path(path).resolve()
+    except ValueError as exc:  # a path the OS cannot name, such as one with an embedded NUL
+        raise GripLabError(Reason.INVALID_INPUT, f"not a usable path: {exc}", field) from None
     reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
     inside_reference = target == reference_dir or reference_dir in target.parents
     if not inside_reference:

@@ -514,9 +514,12 @@ def _missing_folders(path: Path) -> list[Path]:
 
 def _remove_empty_folders(folders: list[Path]) -> None:
     """Remove the given folders, deepest first, each only if empty (``rmdir``, never a recursive
-    delete). Stops at the first that cannot be removed, since its parents are not empty either.
-    Never raises, so the error that stopped the run is the one reported."""
+    delete). A folder that was never made (``mkdir`` made its parent, then failed) is skipped;
+    any other failure stops the loop, since the parents of a folder that is not empty are not
+    empty either. Never raises, so the error that stopped the run is the one reported."""
     for folder in folders:
+        if not os.path.lexists(folder):  # False too for a name the OS refuses
+            continue
         try:
             folder.rmdir()
         except (OSError, ValueError):  # ValueError: a path the OS cannot name (embedded NUL)
