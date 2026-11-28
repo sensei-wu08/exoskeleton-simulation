@@ -337,6 +337,15 @@ def _range_text(case: Case) -> str:
     )
 
 
+def _refinement_text(case: Case) -> str:
+    """How ``sampling_sensitivity`` refines the sweep of ``case``, in words: a grid divides each
+    step, a coordinated path refines its samples as ``(samples - 1) * factor + 1``."""
+    factors = " and by ".join(map(str, REFINEMENT_FACTORS))
+    if case.pose_range is not None and case.pose_range.get("mode") == "coordinated":
+        return f"the sample spacing divided by {factors} (samples ({case.pose_range['samples']} − 1)·factor + 1)"
+    return f"the step divided by {factors}"
+
+
 def _judged_against(case: Case) -> str:
     """What the force verdicts are judged against: the hardware and the mount(s), as the pipeline
     labels them in a verdict."""
@@ -408,7 +417,7 @@ def _refinement_section(case: Case, factory) -> list[str]:
         "### Pose-sampling refinement",
         "",
         f"Case `{case.case_id}`: the sweep as written ({_range_text(case)}) against the "
-        f"same sweep with the step divided by {' and by '.join(map(str, REFINEMENT_FACTORS))}, "
+        f"same sweep with {_refinement_text(case)}, "
         "through `sampling_sensitivity`. Peak force is "
         "the maximum |force| over every pose of the run; stroke is the length range max(L) − min(L). "
         f"The value is the finer run's, the change is "

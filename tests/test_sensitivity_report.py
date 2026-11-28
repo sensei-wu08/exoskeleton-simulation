@@ -191,6 +191,21 @@ def test_range_text_handles_a_coordinated_range():
     assert "step" not in text
 
 
+def test_refinement_text_follows_the_sweep_mode():
+    raw = sensitivity._analytic_sweep_raw()
+    grid = sensitivity._refinement_text(parse_case(raw))
+    assert grid == "the step divided by 2 and by 4"
+    raw["pose_range"] = {
+        "base": "ref",
+        "mode": "coordinated",
+        "samples": 7,
+        "vary": {"PIP_flex": {"start": 0, "stop": 90, "unit": "deg"}},
+    }
+    text = sensitivity._refinement_text(parse_case(raw))
+    assert text == "the sample spacing divided by 2 and by 4 (samples (7 − 1)·factor + 1)"
+    assert "step" not in text
+
+
 def test_judged_against_text_follows_the_case_sources():
     case = parse_case(sensitivity._analytic_raw())
     assert sensitivity._judged_against(case) == "synthetic hardware, synthetic mount"
@@ -285,6 +300,7 @@ def test_report_does_not_print_an_absolute_model_path(tmp_path, model_path):
     run_report(backend="opensim", out=out, model=model_path)
     text = read(out)
     assert ":\\" not in text and "/Users/" not in text
+    assert str(Path(model_path).parent) not in text
     assert f"- Model file: `{Path(model_path).name}`" in text
     assert "Model path:" not in text
 
