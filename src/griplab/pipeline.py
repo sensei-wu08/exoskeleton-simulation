@@ -32,6 +32,7 @@ from griplab.core.feasibility import (
     check_force_limit,
     check_length_range,
     check_residual,
+    cross_check_for_feasibility,
     overall_feasibility,
     unmodelled_checks,
     without_hardware,
@@ -481,7 +482,7 @@ def _evaluate_candidate(
             check_residual(
                 target, sol.residual_Nm, case.tolerances.residual_Nm, unknown_reason=upstream
             ),
-            geometry.cross_check,
+            cross_check_for_feasibility(geometry.cross_check),
         ]
         checks = [without_hardware(c, hw) if c.name in _HARDWARE_CHECKS else c for c in checks]
         cr.checks = [*checks, *unmodelled_checks()]

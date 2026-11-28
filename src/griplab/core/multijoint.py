@@ -49,6 +49,7 @@ from griplab.core.feasibility import (
     check_force_limit,
     check_length_range,
     check_residual,
+    cross_check_for_feasibility,
     overall_feasibility,
     unmodelled_checks,
     without_hardware,
@@ -552,7 +553,10 @@ def evaluate_coupled(
             direction_check,
             force_check,
             length_check,
-            replace(geometry.cross_check, name=f"{geometry.cross_check.name}:{cand.id}"),
+            replace(
+                cross_check_for_feasibility(geometry.cross_check),
+                name=f"{geometry.cross_check.name}:{cand.id}",
+            ),
         ]
     for coord, residual in zip(sol.coordinate_order, sol.residual_Nm, strict=True):
         checks.append(

@@ -318,6 +318,22 @@ leverage per coordinate. Each row has a status, reason and source. A coupled run
 Every value carries a **source**: `computed`, `reference` or `synthetic_fixture`. A result judged
 against synthetic hardware is labelled synthetic, even if the mount geometry was computed.
 
+**The leverage cross-check (`transmission_vs_dLdq`).** Each candidate's leverage R is checked
+against an independent finite-difference dL/dq. When the two disagree, griplab does not trust its
+own R, and that says nothing about whether the mount can work. So the row in the candidate's checks
+(or the coupled set's, named `transmission_vs_dLdq:<id>`) is `unassessed` with reason
+`step_check_failed`, and its message says the transmission is not trusted. On its own it makes the
+verdict `unassessed`, never `infeasible` and never `feasible`. The measured result in the
+candidate's `geometry.cross_check` stays `fail`, so the geometry record still shows it. Known limit:
+if another check on the same candidate fails (for example the force limit), the verdict is still
+`infeasible`, even though that force came from the untrusted R. The `unassessed` cross-check row
+beside it is the warning.
+
+**Reason `internal_inconsistency`.** A griplab bug: please report it. It marks a cell of
+`series.csv` (or a placeholder candidate result) that only an inconsistency in griplab's own run
+records can reach, such as a pose that ran but holds no result for a candidate. Your input is not
+the cause. The run still completes and writes its bundle, with that cell empty.
+
 ## Head-line rules
 
 The exit codes and their order (1, then 6, then 5, then 7, then 0) are in the README. These rules

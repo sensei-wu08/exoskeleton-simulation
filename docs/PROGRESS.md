@@ -19,9 +19,10 @@ A whole-codebase review (2026-11-26) found a set of problems, mostly small. This
   - The local plan's Task 18 text now says `(samples - 1) * factor + 1` (M22).
 - **Final doc and comment pass (I2, M8-M12, M14).** The test count is compared against `pytest --collect-only -q` (in `docs/reproduce.md` and `docs/traceability.md`), and the README "Last verified" line is a dated record only. The last plan and review-round references in source comments and test headers are replaced by the rule they pointed to, the user guide's speed bullet names both reasons, two `+ 0.0` became `as_float`, and `docs/reproducibility-notes.md` now says "up to about 2e-8 relative" (the `_length_derivative` measurement).
 - Tests: 1339 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1227 passed, 112 skipped. CI: see PR.
+- **A failed R-versus-dL/dq cross-check is `unassessed`, not `infeasible` (2026-11-28 review, M4).** The cross-check still feeds `overall_feasibility`, as the design spec lists it; only its failed outcome changes. The row stored in a candidate's (or coupled set's) checks is `unassessed` with reason `step_check_failed`, so a candidate whose only problem is an untrusted R is `unassessed`. `geometry.cross_check` keeps the measured `fail`.
 
 ## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)
-Logged at Michael's request. Not a known bug, and not fixed.
+Logged at Michael's request. Not a known bug. **Closed 2026-11-28** (see the last bullet).
 - **Where.** `src/griplab/core/sweep.py`, four fallbacks that only an internal inconsistency in griplab's own run records can reach:
   - the tail of `_unsolved_reason`;
   - `candidate_results` "no result";
@@ -31,6 +32,7 @@ Logged at Michael's request. Not a known bug, and not fixed.
 - **Why it could mislead.** `missing_field` reads like a field missing from the user's case file. At these sites the cause would be a griplab bug, not the input. One exception: the coupled explicit-pose site can also be reached by a valid case, and there `missing_field` is accurate.
 - **Why it was left.** No test and no real run reaches the three internal-only sites (1332 tests, `--require-opensim`). They were briefly `AssertionError`, but `series_rows` runs outside the post-processing guard, so an assertion there would exit 1 and write no bundle. Labelled nulls were kept instead (codebase-review Task 2).
 - **If it is ever seen.** Add a dedicated reason such as `internal_inconsistency` to `Reason`, use it at these sites, and document it as "report this as a griplab bug; the input is fine".
+- **Closed (2026-11-28 review, M7).** `Reason.INTERNAL_INCONSISTENCY` (`internal_inconsistency`) now labels the three internal-only sites: the tail of `_unsolved_reason`, `candidate_results` "no result" and a coupled series row with no solution. The user guide documents it as a griplab bug to report. The coupled explicit-pose site (and its single-joint twin in `series_rows`) keeps `missing_field`, because the pose record really lacks the field. Contrary to the "exception" above, no valid case reaches it any more: preflight now checks pose coordinate names up front, and a pose that runs has every independent coordinate, the varied ones among them. `_worst_force_check` with no results also keeps `missing_field`: what is missing there is the caller's poses.
 
 ## 2026-11-26 - Michael's three decisions applied (branch `feat/decisions-exit7-stepcoord-tolerances`, one PR)
 Michael said yes to the three open decisions from S8.

@@ -349,6 +349,26 @@ def test_a_single_pose_coupled_run_has_no_motion_wide_check():
     assert "motion_wide" not in {c.name for c in s.checks}
 
 
+class _SkewedJacobianFinger(PlanarFinger):
+    """Point Jacobians scaled by 1 %: R and dL/dq disagree, so every cross-check fails."""
+
+    def point_jacobian(self, body, local, coordinates, step):
+        return super().point_jacobian(body, local, coordinates, step) * 1.01
+
+
+def test_a_failed_cross_check_in_a_coupled_sweep_is_unassessed_at_every_pose():
+    run = run_of(coupled_raw(poses=two_poses()), _SkewedJacobianFinger())
+    assert len(run.poses) == 2
+    for pose in run.poses:
+        assert pose.error is None
+        by = {c.name: c for c in pose.coupled.checks}
+        for cr in pose.candidates:
+            assert cr.geometry.cross_check.outcome is Outcome.FAIL
+            row = by[f"transmission_vs_dLdq:{cr.candidate_id}"]
+            assert row.outcome is Outcome.UNASSESSED and row.reason is Reason.STEP_CHECK_FAILED
+        assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
 def test_a_motion_wide_check_never_hides_an_infeasible_verdict():
     tight = {**raw_analytic()["hardware"], "max_push": 1, "max_pull": 1}
     raw = coupled_raw([C_PIP, C_BOTH], poses=two_poses())

@@ -22,6 +22,7 @@ from griplab.core.multijoint import (
     solve_coupled,
     transmission_matrix,
     unassessed_solution,
+    with_checks,
 )
 from griplab.core.states import Check, Feasibility, Outcome, Reason, Source
 from griplab.report import to_jsonable
@@ -473,6 +474,18 @@ def test_evaluate_exact_within_every_limit_is_feasible():
         assert names[n].outcome is Outcome.PASS, n
     # the physical-review items are listed and never decide anything
     assert names["collision"].outcome is Outcome.UNASSESSED
+
+
+def test_a_failed_cross_check_leaves_a_coupled_set_unassessed():
+    R = np.diag([-0.01, -0.008])
+    s = evaluated(
+        R, [0.035, 0.01],
+        [geo("a", r=(-0.01, 0.0), cross=Outcome.FAIL), geo("b", r=(0.0, -0.008))],
+        [cand("a"), cand("b")],
+    )
+    assert s.status == "exact" and s.feasibility is Feasibility.UNASSESSED
+    assert by_name(s)["transmission_vs_dLdq:a"].outcome is Outcome.UNASSESSED
+    assert with_checks(s, []).feasibility is Feasibility.UNASSESSED
 
 
 def test_unknown_limits_exact_is_unassessed_not_feasible():

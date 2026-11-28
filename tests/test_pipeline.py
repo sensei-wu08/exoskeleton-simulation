@@ -597,6 +597,25 @@ def test_no_hardware_leaves_hardware_limits_unassessed_missing_field():
     assert cr.verdict.endswith("synthetic mount, no hardware profile")
 
 
+class _SkewedJacobianFinger(PlanarFinger):
+    """R comes from the point Jacobians, dL/dq from the positions: scaling the Jacobians by 1 %
+    makes the two disagree, so the R-versus-dL/dq cross-check fails."""
+
+    def point_jacobian(self, body, local, coordinates, step):
+        return super().point_jacobian(body, local, coordinates, step) * 1.01
+
+
+def test_a_failed_cross_check_leaves_the_candidate_unassessed_not_infeasible():
+    run = run_pipeline(parse_case(raw_case()), _SkewedJacobianFinger())
+    cr = run.poses[0].candidates[0]
+    assert cr.error is None and cr.geometry.cross_check.outcome is Outcome.FAIL
+    by = {c.name: c for c in cr.checks}
+    row = by["transmission_vs_dLdq"]
+    assert row.outcome is Outcome.UNASSESSED and row.reason is Reason.STEP_CHECK_FAILED
+    assert cr.feasibility is Feasibility.UNASSESSED
+    assert Reason.STEP_CHECK_FAILED in cr.reasons
+
+
 def test_forbidden_direction_is_infeasible_at_the_full_force():
     raw = raw_case()
     raw["candidates"][0]["allowed_direction"] = "push"  # the analytic case needs a pull
