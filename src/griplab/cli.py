@@ -519,7 +519,7 @@ def _remove_empty_folders(folders: list[Path]) -> None:
     for folder in folders:
         try:
             folder.rmdir()
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a path the OS cannot name (embedded NUL)
             return
 
 

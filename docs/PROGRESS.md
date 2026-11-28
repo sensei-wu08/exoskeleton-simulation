@@ -1,5 +1,11 @@
 # griplab progress
 
+## 2026-11-28 - Loose ends after the review fixes (branch `fix/loose-ends`, one PR)
+- The `--out` folder cleanup also swallows `ValueError` (a path the OS cannot name, such as an embedded NUL), so the error that stopped the run is always the one reported.
+- The user guide's `--out` cleanup sentence names every early stop it covers, including an exit 1 before the bundle.
+- Merged worktrees and local branches removed; the local `main` checkout is up to date.
+- Tests: 1379 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1266 passed, 113 skipped. CI: see PR.
+
 ## 2026-11-28 - Review fixes of 2026-11-28 (branch `fix/review-2026-11-28`, one PR)
 A review of the codebase on 2026-11-28 found a few remaining problems. No default tolerance and no shipped-case number changed.
 - **Coupled solver accepts a set within `residual_Nm` (I1).** A dead target row with a tiny demand is no longer parked. A set that meets every row within `residual_Nm` inside its bounds is now `exact`; when only the banded program meets it, the objective is `min_total_force_L1_within_tolerance`. A demand beyond the tolerance stays `approximate`.

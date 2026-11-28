@@ -808,6 +808,15 @@ def test_a_failed_bundle_write_never_removes_a_folder_with_something_in_it(
     assert (out / ".tmp-left").is_dir()
 
 
+def test_folder_cleanup_never_raises_so_the_original_error_is_reported(tmp_path):
+    # a path the OS cannot even name (embedded NUL) raises ValueError, not OSError
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    (kept / "file").write_text("x")
+    cli._remove_empty_folders([Path("bad\0name"), kept])
+    assert kept.is_dir()
+
+
 def test_bad_case_file_leaves_no_out_folder(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
