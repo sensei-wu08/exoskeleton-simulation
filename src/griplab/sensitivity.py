@@ -111,7 +111,7 @@ TABLE_RULE = "| --- | --- | --- | --- | --- | --- |"
 _OUTPUT_NAMES = {
     "holding": lambda coord: f"{coord} holding torque (N·m)",
     "R": lambda coord: f"actuator transmission R at {coord} (m/rad)",
-    "force": lambda coord: "Required actuator force (N)",
+    "force": lambda coord: "required actuator force (N)",
 }
 
 
@@ -327,9 +327,13 @@ def _range_text(case: Case) -> str:
     """The pose range of ``case`` in words, e.g. ``PIP_flex 0 to 90 deg, step 5 deg``."""
     if case.pose_range is None:
         return "no pose_range"
+    vary = case.pose_range["vary"]
+    if case.pose_range.get("mode") == "coordinated":  # every coordinate moves together; no step
+        spans = "; ".join(f"{name} {v['start']:g} to {v['stop']:g} {v['unit']}" for name, v in vary.items())
+        return f"{spans}, {case.pose_range['samples']} samples"
     return "; ".join(
         f"{name} {v['start']:g} to {v['stop']:g} {v['unit']}, step {v['step']:g} {v['unit']}"
-        for name, v in case.pose_range["vary"].items()
+        for name, v in vary.items()
     )
 
 
@@ -404,7 +408,8 @@ def _refinement_section(case: Case, factory) -> list[str]:
         "### Pose-sampling refinement",
         "",
         f"Case `{case.case_id}`: the sweep as written ({_range_text(case)}) against the "
-        "same sweep with the step divided by 2 and by 4, through `sampling_sensitivity`. Peak force is "
+        f"same sweep with the step divided by {' and by '.join(map(str, REFINEMENT_FACTORS))}, "
+        "through `sampling_sensitivity`. Peak force is "
         "the maximum |force| over every pose of the run; stroke is the length range max(L) − min(L). "
         f"The value is the finer run's, the change is "
         f"against the coarse run. Note: {note}.",
@@ -688,7 +693,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         factory = lambda: OpenSimBackend(lm)  # a fresh backend for every run
         backend_source = OpenSimBackend.source
         model_lines = [
-            f"- Model path: `{lm.path.resolve()}`",
+            f"- Model file: `{lm.path.name}`",
             f"- Model SHA-256: `{lm.sha256}` (hash check against the case's pinned hash: {lm.hash_status})",
             f"- OpenSim version: {lm.opensim_version}",
         ]
