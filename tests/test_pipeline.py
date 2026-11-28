@@ -202,6 +202,67 @@ def test_preflight_skips_load_checks_without_a_load():
     assert backend.set_pose_calls == 0
 
 
+def test_preflight_refuses_a_misspelt_pose_coordinate_before_any_pose_runs():
+    case = analytic_case_with_poses([{"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}, dict(ZERO)])
+    backend = PoseCountingFinger()
+    with pytest.raises(GripLabError) as e:
+        run_pipeline(case, backend)
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "poses[0].values.PIP_flx"
+    assert backend.set_pose_calls == 0
+
+
+def test_a_misspelt_base_pose_coordinate_stops_a_19_by_19_grid_once_before_any_pose_runs():
+    step = {"start": 0, "stop": 90, "step": 5, "unit": "deg"}  # 19 values each
+    raw = sweep_raw(
+        pose_range={"base": "ref", "mode": "independent_grid",
+                    "vary": {"MCP2_flex": dict(step), "DIP_flex": dict(step)}},
+        poses=[{"id": "ref", "unit": "deg", "time_s": None, "values": dict(ZERO, PIP_flx=0)}],
+    )
+    case = parse_case(raw)
+    assert len(case.poses) == 1 + 19 * 19  # exact: pose count
+    backend = PoseCountingFinger()
+    with pytest.raises(GripLabError) as e:
+        run_pipeline(case, backend)
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "poses[0].values.PIP_flx"
+    assert backend.set_pose_calls == 0
+
+
+def test_preflight_refuses_a_misspelt_coordinate_in_a_later_pose_with_its_index():
+    case = analytic_case_with_poses([dict(ZERO), dict(ZERO, DIP_flexx=0)])
+    with pytest.raises(GripLabError) as e:
+        preflight(case, PoseCountingFinger())
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "poses[1].values.DIP_flexx"
+
+
+def test_preflight_refuses_a_dependent_pose_coordinate_on_a_backend_that_knows_it():
+    class DipDependent(PlanarFinger):
+        def independent_coordinates(self):
+            return ("MCP2_flex", "PIP_flex")
+
+    case = analytic_case_with_poses([dict(ZERO)], **{"scope.demand_coordinates": ["MCP2_flex", "PIP_flex"]})
+    with pytest.raises(GripLabError) as e:
+        preflight(case, DipDependent())
+    assert e.value.reason is Reason.DEPENDENT_COORDINATE
+    assert e.value.field == "poses[0].values.DIP_flex"
+
+
+def test_preflight_leaves_an_omitted_coordinate_and_an_out_of_range_value_to_the_pose():
+    case = analytic_case_with_poses(
+        [dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}, dict(ZERO, PIP_flex=200)]
+    )
+    backend = PoseCountingFinger()
+    assert preflight(case, backend) is None and backend.set_pose_calls == 0
+    run = run_pipeline(case, PlanarFinger())
+    assert run.execution is Execution.COMPLETED and run.partial is True
+    assert run.poses[0].error is None
+    assert run.poses[1].error is Reason.MISSING_FIELD
+    assert run.poses[2].error is Reason.INVALID_INPUT
+    assert run.n_failed_poses == 2
+
+
 # ------------------------------------------------------------------ reference
 
 

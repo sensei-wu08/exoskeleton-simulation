@@ -164,9 +164,9 @@ See: [result bundle](docs/user-guide.md#result-bundle), [comparison](docs/user-g
 ## Your own case
 
 1. Copy a case from `cases/` and edit its `poses`, `load`, `candidates` and `hardware`.
-2. Check it with `--backend analytic`; exit 2 means a field is wrong. A copied case also stops with
-   exit 1, `coordinate_not_found`, naming a model coordinate the test finger lacks (such as
-   `elbow_flexion`): expected. If the message says `did you mean …`, it is a typo in your file.
+2. Check it with `--backend analytic`. Exit 2 with `coordinate_not_found` naming a model coordinate
+   the test finger lacks (such as `elbow_flexion`) is expected; any other exit 2 means a field is
+   wrong. If the message says `did you mean …`, it is a typo in your file.
 3. Run it on the model: `griplab run my_case.json --out results`.
 
 Every field: [case file](docs/user-guide.md#case-file). Many poses:

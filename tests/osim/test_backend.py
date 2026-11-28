@@ -210,6 +210,18 @@ def test_unknown_and_dependent_names_in_set_pose(backend, first_case):
     assert e.value.reason is Reason.DEPENDENT_COORDINATE and e.value.field == "rotaxis_auxprfem_r3"
 
 
+def test_preflight_refuses_a_dependent_pose_coordinate(backend, first_case):
+    from griplab.pipeline import preflight
+
+    pose = first_case.poses[0]
+    with_dependent = replace(pose, values_rad=dict(pose.values_rad, rotaxis_auxprfem_r3=0.0))
+    case = replace(first_case, poses=(with_dependent,))
+    with pytest.raises(GripLabError) as e:
+        preflight(case, backend)
+    assert e.value.reason is Reason.DEPENDENT_COORDINATE
+    assert e.value.field == "poses[0].values.rotaxis_auxprfem_r3"
+
+
 def test_non_numeric_and_non_finite(backend, first_case):
     pose = first_case.poses[0].values_rad
     for bad, reason in (("abc", Reason.INVALID_INPUT), (None, Reason.INVALID_INPUT),

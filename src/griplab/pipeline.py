@@ -91,13 +91,41 @@ def _check_candidate_body(backend: KinematicsBackend, name: str, field: str) -> 
     raise GripLabError(err.reason, err.message, field)
 
 
+def _check_pose_coordinate_names(case: Case, backend: KinematicsBackend) -> None:
+    """Every coordinate a pose names must be a known, independent coordinate.
+
+    Only the names: an omitted coordinate or an out-of-range value belongs to one pose and stays a
+    per-pose failure, so the good poses of a partial sweep are kept. ``case.poses`` already holds
+    the expanded sweep poses, and a varied coordinate must be one the base pose lists, so a bad
+    name always shows first in an explicit pose.
+    """
+    independent = set(backend.independent_coordinates())
+    for i, pose in enumerate(case.poses):
+        for name in pose.values_rad:
+            if name in independent:
+                continue
+            field = f"poses[{i}].values.{name}"
+            try:
+                backend.coordinate_range(name)  # raises COORDINATE_NOT_FOUND for an unknown name
+            except GripLabError as exc:
+                raise GripLabError(exc.reason, exc.message, field) from None
+            # known to the model but not independent
+            raise GripLabError(
+                Reason.DEPENDENT_COORDINATE,
+                f"{name!r} is a dependent (constrained) coordinate; a pose sets only independent "
+                "coordinates",
+                field,
+            )
+
+
 def preflight(case: Case, backend: KinematicsBackend) -> None:
     """Check every name in the case against the backend before any pose runs.
 
     Raises GripLabError (BODY_NOT_FOUND, COORDINATE_NOT_FOUND, DEPENDENT_COORDINATE or, for a
     load on ground, INVALID_INPUT), so a typo fails once, up front, instead of failing every
     pose one by one. The load and demand-coordinate checks are the demand module's own
-    (``validate_load_inputs``, ``validate_demand_coordinates``), so each has one message.
+    (``validate_load_inputs``, ``validate_demand_coordinates``), so each has one message. The
+    coordinate names in every pose are checked too (field ``poses[i].values.<name>``).
     """
     if case.load is not None:
         validate_load_inputs(backend, case.load)
@@ -105,6 +133,7 @@ def preflight(case: Case, backend: KinematicsBackend) -> None:
         _check_candidate_body(backend, cand.a.body, f"candidates[{i}].a.body")
         _check_candidate_body(backend, cand.b.body, f"candidates[{i}].b.body")
     validate_demand_coordinates(backend, tuple(case.scope.demand_coordinates))
+    _check_pose_coordinate_names(case, backend)
 
 
 # ------------------------------------------------------------------ reference

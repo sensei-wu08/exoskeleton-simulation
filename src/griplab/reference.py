@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -236,14 +237,44 @@ def refuse_protected_output(path: Path, model_file: Path | None, field: str) -> 
     One guard for ``run``, ``smoke``, ``audit`` and the sensitivity report (it lives here, below both
     ``cli`` and ``sensitivity``, because it needs the reference directory). ``model_file`` is None
     when no model is involved. ``field`` names the offending option in the error.
+
+    Two comparisons, so another spelling of the same place cannot slip past (on Windows an
+    extended-length ``\\\\?\\`` path or a ``\\\\localhost\\C$`` share path names the same folder):
+    the resolved path strings, which also cover a path with no existing part; and the file
+    system's own identity (``os.path.samefile``) of the target's nearest existing ancestor and
+    each ancestor above it against the reference directory, and of an existing target against
+    the model file.
     """
     target = Path(path).resolve()
     reference_dir = Path(DEFAULT_REFERENCE_PATH).parent.parent.resolve()
-    if target == reference_dir or reference_dir in target.parents:
+    inside_reference = target == reference_dir or reference_dir in target.parents
+    if not inside_reference:
+        existing = _nearest_existing(target)
+        if existing is not None:
+            inside_reference = any(_same_file(p, reference_dir) for p in (existing, *existing.parents))
+    if inside_reference:
         raise GripLabError(
             Reason.INVALID_INPUT,
             f"refusing to write inside the preserved reference directory: {target}",
             field,
         )
-    if model_file is not None and target == Path(model_file).resolve():
-        raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)
+    if model_file is not None:
+        model = Path(model_file).resolve()
+        if target == model or (os.path.lexists(target) and _same_file(target, model)):
+            raise GripLabError(Reason.INVALID_INPUT, f"refusing to overwrite the model file: {target}", field)
+
+
+def _nearest_existing(path: Path) -> Path | None:
+    """``path`` itself or its closest ancestor that exists; None when no part of it exists."""
+    for p in (path, *path.parents):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """True when both name the same file or folder; False when either cannot be read."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
