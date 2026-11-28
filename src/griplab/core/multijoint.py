@@ -252,8 +252,8 @@ def _solve_forces(
     def exact(vec: np.ndarray) -> bool:  # always judged with the true matrix
         return bool(np.max(np.abs(tau - R @ vec)) <= tol.residual_Nm)
 
-    # A row whose every |entry| is below near_zero_R has no leverage (the one near-zero rule): the solvers must
-    # not use it, or unbounded forces could "meet" it with absurdly large forces through a
+    # A row whose every |entry| is below near_zero_R has no leverage, here as everywhere else
+    # (|R| < near_zero_R means no leverage). The solvers must not use it, or unbounded forces could "meet" it with absurdly large forces through a
     # sub-threshold entry. They see it as a zero row (met only if its tau is 0); the residual
     # and the produced torque still come from the true matrix.
     dead = np.all(np.abs(R) < near_zero, axis=1)

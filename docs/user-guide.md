@@ -121,7 +121,7 @@ On a timed coordinated path the summary has a `speed` check: the largest `|dL/dt
 - A rate with no rating is `unassessed` (`limit_unknown`), so such a candidate is not ranked.
 - Without a usable timed path it is `not_applicable` (`not_timed`, `single_pose`, or the reason a
   pose on the path failed, e.g. `missing_field`).
-- `time_s` on explicit poses is required and recorded, but not used: speed needs a timed coordinated
+- The `time_s` key on explicit poses is required (its value may be `null`) and recorded, but not used: speed needs a timed coordinated
   path (`duration_s`), so four explicit poses with `time_s` 0, 1, 2, 3 still give `not_timed`.
 
 The rate comes from the sampled lengths only: it says nothing about dynamics.

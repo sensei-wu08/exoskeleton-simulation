@@ -116,7 +116,7 @@ across the PIP joint supply? Its main sections (`...` marks fields left out here
 | `scope` | Which joints to report and which joint the actuator assists, and how the work is shared between the person and the actuator ([details](docs/user-guide.md#case-file)). |
 | `candidates` | Mounts: points A and B (body, local point), allowed direction (`push`, `pull`, `both`), source. |
 | `hardware` | Ratings (force, length, stroke, speed) with units and a source; unknown ones are `null`. |
-| `tolerances`, `pose_range` | Optional: tolerance overrides (the defaults suit normal use); a sweep of poses (not used here). |
+| `tolerances`, `pose_range` | Optional: tolerance overrides (the defaults suit normal use; `step_abs_Nm`/`step_rel` also set the R-versus-dL/dq check, in m/rad); a sweep of poses (not used here). |
 
 What `14.9092 N (push) — feasible — synthetic mount, synthetic hardware` means:
 - **`14.9092 N`**: PIP needs 0.0541966 N·m and the leverage there is 0.003635 m/rad

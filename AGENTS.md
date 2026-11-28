@@ -121,7 +121,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
 - Before claiming done, run with `--require-opensim` and report the real pass, skip and fail counts. Any skipped OpenSim test means "not verified on the real model".
 - Report any check that was not run as not run.
 - Compare finite-difference/solver values in tests with ≥1e-9 tolerance; exact checks only for exact arithmetic (see `docs/reproducibility-notes.md`, "CI versus local versions").
-- Stop at each review checkpoint (the review checkpoints, tags `cp-1`…`cp-5`).
+- Stop at each review checkpoint (tags `cp-1`…`cp-5`).
   - Dispatch a fresh reviewer on the most capable model. Give it only the spec, the plan and `git diff <previous cp tag>..HEAD`. Never give it your own reports.
   - Continue once every finding is fixed or Michael waives it.
   - Rerun the tests with `--require-opensim`, then run `git tag cp-<n>`.
