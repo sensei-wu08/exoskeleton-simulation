@@ -17,7 +17,7 @@ from griplab.core.states import (
 from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
 from griplab.report import PER_POSE_COLUMNS, input_sha256
 from griplab.results import RunResult
-from fixtures.helpers import BoomFinger, ComputedFinger, set_dotted
+from fixtures.helpers import BoomFinger, ComputedFinger, PoseCountingFinger, set_dotted
 from fixtures.planar import FLIP_GRID, make_endpoints_coincident, sweep_raw
 
 FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
@@ -150,10 +150,9 @@ def test_keyboard_interrupt_is_failed_and_cancelled():
 
 
 def test_preflight_ok():
-    backend = PlanarFinger()
-    before = backend.current_pose()
+    backend = PoseCountingFinger()
     assert preflight(analytic_case_with_poses([dict(ZERO)]), backend) is None
-    assert backend.current_pose() == before  # a name check, never a pose
+    assert backend.set_pose_calls == 0  # a name check, never a pose
 
 
 @pytest.mark.parametrize(
@@ -198,10 +197,9 @@ def test_preflight_runs_before_any_pose():
 
 
 def test_preflight_skips_load_checks_without_a_load():
-    backend = PlanarFinger()
-    before = backend.current_pose()
+    backend = PoseCountingFinger()
     assert preflight(analytic_case_with_poses([dict(ZERO)], load=None), backend) is None
-    assert backend.current_pose() == before
+    assert backend.set_pose_calls == 0
 
 
 # ------------------------------------------------------------------ reference

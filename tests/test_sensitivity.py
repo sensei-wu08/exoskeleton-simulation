@@ -65,6 +65,7 @@ def test_sensitivity_result_is_plain_data():
     # plain JSON data: no enum, no NaN, nothing that needs default=str (tuples become lists)
     text = json.dumps(s.changes, allow_nan=False)
     assert set(json.loads(text)) == set(s.changes) == {"planar-1"}
+    assert json.loads(text) == json.loads(json.dumps(s.changes))
 
 
 def test_refined_case_resolves_a_relative_model_path_like_the_coarse_case(tmp_path):

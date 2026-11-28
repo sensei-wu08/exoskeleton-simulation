@@ -138,7 +138,7 @@ def test_not_applicable_is_never_feasible_so_the_head_is_never_ok():
     assert head == NO_FEASIBLE + " 20 pose(s) run, 0 infeasible, 0 unassessed, 2 not applicable [synthetic_fixture]"
 
 
-def test_the_head_and_feasible_candidates_cannot_disagree(tmp_path, capsys):
+def test_the_head_and_feasible_candidates_cannot_disagree():
     from griplab.report import feasible_candidates
 
     run = run_pipeline(parse_case(_two_candidates(planar_sweep_raw(hardware=GOOD_HW))), PlanarFinger())

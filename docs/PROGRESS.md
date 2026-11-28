@@ -9,7 +9,7 @@ A whole-codebase review (2026-11-26) found a set of problems, mostly small. This
 - **Task 5 (X13, X15, X17-X19).** Duplicated logic is now in one place each: the direction names, the float and vector parsers, the protected-output guard, the pose-setting body and the environment identity.
 - **Task 5, X16 not applied.** X16 would have merged two save-and-restore paths in the length derivative. It shifts `per_pose.csv` numbers by about 2e-8 relative on three cases (restoring the coordinates without re-assembling the model changes the solver's internal state) and moves one label, so it was left out: a refactor must not change outputs. The patch is kept with the review workspace, and Michael can accept the shift later.
 - **Task 6 (M12, M13, M21).** The sensitivity report no longer contains a local path, handles coordinated ranges, and was regenerated.
-- **Task 7 (M14, M24-M28, X23-X27).** Test-suite clean-up and the CI floor.
+- **Task 7 (M14, M24-M28, X23-X27).** Removed six tests that copied production code or duplicated another, regrouped the CLI tests by behaviour, gave the assertion-less tests real assertions, shared the copied test helpers in `tests/fixtures/helpers.py`, and raised the CI floor from 900 to 1150 passed.
 - **Task 8 (M0, M1, M9 wording, M10, M15-M20, M22, M23).** Tracked docs and comments stand alone:
   - `AGENTS.md` says the plan, spec and schedule are local-only, lists the placeholder mount names and the checkpoint tags inline, fixes the "four lines" sentence and lists `results.py` and `reference.py`.
   - The README and user guide say that `time_s` on explicit poses is not used for speed, that a source checkout is required (non-editable installs are not supported), and that `step_abs_Nm` and `step_rel` also set the R-versus-dL/dq check in m/rad.
@@ -17,7 +17,7 @@ A whole-codebase review (2026-11-26) found a set of problems, mostly small. This
   - Every "Ruling N" and "the CP4 lesson" in source comments is replaced by the rule itself. The stale "load-only" wording, the build-history notes, the broken docstring line and the `seeds.py` docstring were fixed.
   - The reference check's messages now say that only the holding torques are compared, not the contact point (M9).
   - The local plan's Task 18 text now says `(samples - 1) * factor + 1` (M22).
-- Tests: 1345 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local) after the Task 8 edits. CI: see PR.
+- Tests: 1339 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1227 passed, 112 skipped. CI: see PR.
 
 ## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)
 Logged at Michael's request. Not a known bug, and not fixed.
@@ -145,7 +145,7 @@ A final review of `main` after S6 found the items below; this PR fixes them. No 
   - `series.csv` gains one `<coord>_<unit>` column per varied coordinate (for example `PIP_flex_deg`) with the requested value on every row, failed poses included. An explicit pose lacking the coordinate has an empty cell and a status reason (`missing_field` unless the row already has one).
 - Refactor (no behaviour change): the shared field parsers moved from private helpers in `core/case.py` to public names in `core/parsing.py`; `case.py` and `sweep.py` both import from it. The lazy import of `sweep` inside `case.py` stays, because `sweep` still needs the case dataclasses.
 - Tests: `test_sweep_cases_expand_to_twenty_poses` no longer needs OpenSim or the model, so CI now validates the two committed sweep case files.
-- CI: a floor (fails under 900 passed or over 150 skipped, `.github/scripts/check_test_floor.py`), a `windows-latest` job next to `ubuntu-latest` (Python 3.12), and numpy and scipy versions printed in the log (still unpinned).
+- CI: a floor (fails under 1150 passed or over 150 skipped, raised from 900 in the 2026-11-28 review fixes; `.github/scripts/check_test_floor.py`), a `windows-latest` job next to `ubuntu-latest` (Python 3.12), and numpy and scipy versions printed in the log (still unpinned).
 - Docs: README M2 row names checkpoint `cp-4`; `AGENTS.md` Commands block adds `export PYTHONPATH=src` and explains why (the env's editable install points at the main checkout), Layout lists `sensitivity.py` and `core/parsing.py`, and the status line says M0–M2 are done and M3 (Task 19) is next.
 - Tests: 1122 passed, 0 skipped, 0 failed (`--require-opensim`, model set). Without the model (CI-like, run locally with OpenSim installed): 1016 passed, 106 skipped.
 

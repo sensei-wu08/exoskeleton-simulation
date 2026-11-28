@@ -84,7 +84,7 @@ def test_none_stroke_sorts_after_any_number_and_full_ties_keep_input_order():
 
 
 def test_a_feasible_summary_with_an_unknown_peak_is_unassessed_never_ranked():
-    # Ruling 15: no solved force means the peak is unknown; an unknown never wins
+    # no solved force means the peak is unknown; an unknown never wins
     c = compare_candidates([feasible("five", 5.0), feasible("none", None)])
     assert c.ranked == ("five",) and c.unassessed == ("none",)
     assert compare_candidates([feasible("none", None)]).ranked == ()

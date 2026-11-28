@@ -31,6 +31,18 @@ class BoomFinger(PlanarFinger):
         return super().set_pose(values_rad, check_range=check_range)
 
 
+class PoseCountingFinger(PlanarFinger):
+    """The analytic finger that counts its set_pose calls (to prove a step never sets a pose)."""
+
+    def __init__(self):
+        super().__init__()
+        self.set_pose_calls = 0
+
+    def set_pose(self, values_rad, *, check_range=True):
+        self.set_pose_calls += 1
+        return super().set_pose(values_rad, check_range=check_range)
+
+
 def set_dotted(raw: dict, overrides: dict) -> dict:
     """Set raw["a"]["b"] = value for each {"a.b": value}; returns raw."""
     for dotted, value in overrides.items():

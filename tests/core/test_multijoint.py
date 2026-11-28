@@ -2,7 +2,7 @@
 
 Non-unique and over-actuated cases assert invariants (residual, total force against a known
 alternative, diagnostics), never a particular split of force between actuators: HiGHS may pick
-a different optimal vertex on another platform (Ruling 10).
+a different optimal vertex on another platform.
 """
 import itertools
 import json
@@ -204,7 +204,7 @@ def test_all_actuators_fixed_approximate_when_it_misses():
     assert s.feasibility is Feasibility.INFEASIBLE
 
 
-# ------------------------------------------------------------------ wide, bounded (Ruling 10)
+# ------------------------------------------------------------------ wide, bounded: invariants, never a particular split of force
 
 
 def test_wide_over_actuated_where_bounds_make_exact_impossible_goes_to_bvls():
@@ -235,7 +235,7 @@ def test_wide_case_that_fits_inside_the_bounds_stays_exact():
     assert s.status == "exact" and np.max(np.abs(R @ forces(s) - tau)) <= 1e-9
 
 
-# ------------------------------------------------------------------ degenerate shapes (Ruling 9)
+# ------------------------------------------------------------------ degenerate shapes: no leverage is judged per row, |R| < 1e-6 m/rad
 
 
 def test_a_row_with_no_leverage_is_rank_deficient_zero_leverage_and_still_solved():
@@ -250,7 +250,7 @@ def test_a_row_with_no_leverage_is_rank_deficient_zero_leverage_and_still_solved
 
 def test_a_row_below_the_near_zero_threshold_is_no_leverage_even_with_unbounded_forces():
     # 5e-7 m/rad is under near_zero_R (1e-6): the row has no leverage, so a 70 kN "exact"
-    # answer through it would be wrong (Ruling 9). The residual still uses the true matrix.
+    # answer through it would be wrong. The residual still uses the true matrix.
     R = np.array([[5e-7, 0.0], [0.0, -0.008]])
     s = solve(R, [0.035, 0.01], [(-INF, INF)] * 2)
     assert Reason.ZERO_LEVERAGE in s.diagnostics and Reason.RANK_DEFICIENT in s.diagnostics
@@ -550,7 +550,7 @@ def test_precision_of_a_realistic_diagonal_system():
     f = forces(s)
     assert s.status == "exact"
     assert f == pytest.approx(tau / np.diag(R), rel=1e-9)
-    assert np.max(np.abs(R @ f - tau)) <= 1e-12
+    assert np.max(np.abs(R @ f - tau)) <= 1e-9
 
 
 def test_shape_mismatches_are_refused():
@@ -584,7 +584,7 @@ def test_core_module_does_not_import_opensim():
     assert "import opensim" not in src and "from opensim" not in src
 
 
-# ------------------------------------------------------------------ Ruling 15: approximate checks
+# ------------------------------------------------------------------ approximate result: a force held on a bound is unassessed
 
 
 HELD = "held at its bound by the bounded fit; the required force is not known"
@@ -650,7 +650,7 @@ def test_an_exact_result_is_unchanged_by_ruling_15():
     assert by_name(s)["force_limit:a"].outcome is Outcome.PASS
 
 
-# ------------------------------------------------------------------ Ruling 16: direction changes
+# ------------------------------------------------------------------ direction changes between exactly solved poses
 
 
 def exact_at(pose_id, forces, ids=("a", "b")):

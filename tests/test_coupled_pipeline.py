@@ -1,4 +1,4 @@
-"""The coupled solver inside the pipeline, the report, the CSVs and the CLI (G9.6, Rulings 1-9).
+"""The coupled solver inside the pipeline, the report, the CSVs and the CLI (G9.6).
 
 The analytic planar finger runs everywhere; the real-model test is marked ``opensim``.
 Geometry used below (planar finger at MCP 0, PIP 30, DIP 20 deg, probed once):
@@ -109,7 +109,7 @@ def test_coupled_matrix_rows_follow_the_target_order_not_the_backend_order():
     assert R[0, 0] == pytest.approx(0.0, abs=1e-9) and abs(R[0, 1]) > 1e-3
 
 
-# ------------------------------------------------------------------ Ruling 1: candidate rows
+# ------------------------------------------------------------------ candidate rows: the verdict lives in the pose's coupled block
 
 
 def test_candidates_keep_their_geometry_but_get_no_solution_or_verdict_of_their_own():
@@ -131,14 +131,14 @@ def test_a_candidate_error_is_kept_per_candidate():
     good, errored = run.poses[0].candidates
     assert good.geometry is not None and good.error is None
     assert errored.error is Reason.COINCIDENT_ENDPOINTS and errored.solution is None
-    # Ruling 1: a healthy candidate's verdict lives in `coupled`; Ruling 12: an errored one is
+    # a healthy candidate's verdict lives in `coupled`; an errored one is
     # UNASSESSED, as in the single path, with its error in the verdict
     assert good.feasibility is Feasibility.NOT_APPLICABLE
     assert errored.feasibility is Feasibility.UNASSESSED and "coincident_endpoints" in errored.verdict
     assert errored.verdict.startswith("unassessed [coincident_endpoints]")
 
 
-# ------------------------------------------------------------------ Ruling 6: failed geometry
+# ------------------------------------------------------------------ failed geometry: the set is not solved on the survivors
 
 
 def test_failed_geometry_blocks_the_whole_set_and_names_the_actuator():
@@ -154,7 +154,7 @@ def test_failed_geometry_blocks_the_whole_set_and_names_the_actuator():
     assert all(f is None for f in s.forces_N)
 
 
-# ------------------------------------------------------------------ Ruling 9: degenerate shapes
+# ------------------------------------------------------------------ degenerate shapes: zero leverage is judged per actuator and per row
 
 
 def test_zero_candidates_gives_no_coupled_result_and_a_log_line():
@@ -288,7 +288,7 @@ def test_single_joint_runs_keep_their_zero_leverage_warnings():
     assert Reason.ZERO_LEVERAGE in [w[0] for w in cr.geometry.warnings]
 
 
-# ------------------------------------------------------------------ Ruling 3: source labels
+# ------------------------------------------------------------------ source labels: the weakest of the mounts and the hardware
 
 
 def test_coupled_source_is_the_weakest_of_the_mounts_and_the_hardware():
@@ -319,7 +319,7 @@ def test_an_unassessed_coupled_result_still_carries_a_source():
     assert s.source is Source.SYNTHETIC_FIXTURE
 
 
-# ------------------------------------------------------------------ Ruling 8: motion-wide check
+# ------------------------------------------------------------------ motion-wide check: stroke and speed are not checked, so no pose of a multi-pose run is feasible
 
 
 def test_a_multi_pose_coupled_run_is_never_feasible_because_motion_is_not_checked():
@@ -357,7 +357,7 @@ def test_a_motion_wide_check_never_hides_an_infeasible_verdict():
     assert all(p.coupled.feasibility is Feasibility.INFEASIBLE for p in run.poses)
 
 
-# ------------------------------------------------------------------ Rulings 2, 7: post-processing
+# ------------------------------------------------------------------ post-processing: a coupled run makes no summaries or comparison
 
 
 def test_a_coupled_run_makes_no_summaries_or_comparison_and_says_why():
@@ -632,7 +632,7 @@ def test_pipeline_coupled_real_model_three_dorsal_seeds(fresh_backend):
     assert Reason.NON_TARGET_TORQUE in by["mcp-dorsal"]
 
 
-# ------------------------------------------------------------------ Ruling 14: series of an approximate pose
+# ------------------------------------------------------------------ series rows of an approximate pose
 
 APPROX_STATUS = "approximate_bounded_fit_not_required_force"
 
@@ -669,7 +669,7 @@ def test_a_mixed_sweep_labels_each_pose_by_its_own_status():
         assert by_pose[pose.pose_id] == want
 
 
-# ------------------------------------------------------------------ Ruling 15 through the pipeline
+# ------------------------------------------------------------------ approximate result through the pipeline: a force held on a bound is unassessed
 
 
 def test_a_pull_only_seed_that_needs_a_push_is_unassessed_not_no_force_required():
@@ -691,7 +691,7 @@ def test_an_over_rating_load_is_unassessed_on_the_capped_actuator():
     assert held and s.feasibility is Feasibility.INFEASIBLE
 
 
-# ------------------------------------------------------------------ Ruling 16: direction flips
+# ------------------------------------------------------------------ direction flips between exactly solved poses
 
 FLIP_NOTE = "discrete samples only; no continuous-motion guarantee"
 BIG_HW = {"id": "synthetic-actuator-v0", "max_push": 1e9, "max_pull": 1e9, "force_unit": "N",
@@ -767,7 +767,7 @@ def test_real_model_coupled_pip_sweep_reports_the_pip_dorsal_flip(fresh_backend)
     assert flips[0].reason is Reason.FORCE_DIRECTION_CHANGE and FLIP_NOTE in flips[0].message
 
 
-# ------------------------------------------------------------------ Ruling 17: M1, M2
+# ------------------------------------------------------------------ sensitivity refuses a coupled case; unsolved sets name the cause
 
 
 def test_sampling_sensitivity_refuses_a_coupled_case():
