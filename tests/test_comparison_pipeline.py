@@ -1,13 +1,13 @@
 """The comparison inside the pipeline, the report and the CLI summary (G8.5)."""
 import json
 
-from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.compare import LABEL, Comparison
 from griplab.core.states import Reason
 from griplab.pipeline import run_pipeline
 from griplab.report import build_report
+from fixtures.helpers import refuse_comparison, run_cli_analytic
 from fixtures.planar import planar_sweep_raw, raw_analytic
 
 # Generous synthetic ratings, so the planar flip fixture is feasible rather than unassessed.
@@ -85,22 +85,15 @@ def test_report_carries_the_comparison():
     assert "physical_validation unassessed" in c["rationale"]
 
 
-def _run_cli(tmp_path, raw, name, capsys):
-    case = tmp_path / f"{name}.json"
-    case.write_text(json.dumps(raw))
-    code = cli.main(["run", str(case), "--out", str(tmp_path / f"out-{name}"), "--backend", "analytic"])
-    return code, capsys.readouterr().out.splitlines()
-
-
 def test_cli_prints_an_honest_comparison_line(tmp_path, capsys):
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "ranked", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "ranked", capsys)
     assert code == 0
     (line,) = [ln for ln in lines if ln.startswith("comparison:")]
     assert line == "comparison: best among tested candidates: planar-1 [synthetic_fixture]"
 
 
 def test_cli_comparison_line_names_nobody_when_nothing_is_feasible(tmp_path, capsys):
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(), "none", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(), "none", capsys)
     assert code == 0
     (line,) = [ln for ln in lines if ln.startswith("comparison:")]
     assert line == ("comparison: best among tested candidates: none "
@@ -108,7 +101,7 @@ def test_cli_comparison_line_names_nobody_when_nothing_is_feasible(tmp_path, cap
 
 
 def test_cli_single_pose_run_with_candidates_also_prints_the_comparison_line(tmp_path, capsys):
-    code, lines = _run_cli(tmp_path, raw_analytic(), "one", capsys)
+    code, lines = run_cli_analytic(tmp_path, raw_analytic(), "one", capsys)
     assert code == 0
     (line,) = [ln for ln in lines if ln.startswith("comparison:")]
     assert line.startswith("comparison: best among tested candidates:") and line.endswith("[synthetic_fixture]")
@@ -133,7 +126,7 @@ def test_cli_still_writes_the_bundle_when_the_comparison_is_refused(tmp_path, ca
 
     monkeypatch.setattr(pipeline, "compare_candidates",
                         lambda s: (_ for _ in ()).throw(GripLabError(Reason.INVALID_INPUT, "boom", "summaries")))
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "refused", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "refused", capsys)
     assert code == 7 and "note: comparison not made: boom" in lines
     assert not any(ln.startswith("comparison:") for ln in lines)
     (bundle,) = [p for p in (tmp_path / "out-refused").iterdir() if not p.name.startswith(".")]
@@ -186,7 +179,7 @@ def test_cli_still_writes_the_bundle_when_the_summary_fails(tmp_path, capsys, mo
     import griplab.pipeline as pipeline
 
     monkeypatch.setattr(pipeline, "summarise_run", _boom_summaries(RuntimeError("oops")))
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "nosummary", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "nosummary", capsys)
     assert code == 7
     assert not any(ln.startswith("comparison:") for ln in lines)
     (bundle,) = [p for p in (tmp_path / "out-nosummary").iterdir() if not p.name.startswith(".")]
@@ -201,16 +194,6 @@ def test_cli_still_writes_the_bundle_when_the_summary_fails(tmp_path, capsys, mo
 POST_HEAD = "COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, "
 
 
-def _refuse_comparison(monkeypatch, message="boom"):
-    import griplab.pipeline as pipeline
-    from griplab.core.states import GripLabError
-
-    def refuse(summaries):
-        raise GripLabError(Reason.INVALID_INPUT, message, "summaries")
-
-    monkeypatch.setattr(pipeline, "compare_candidates", refuse)
-
-
 def _fail_summaries(monkeypatch, exc=None):
     import griplab.pipeline as pipeline
 
@@ -223,8 +206,8 @@ def _report_of(tmp_path, name):
 
 
 def test_head_line_says_so_when_the_comparison_was_not_made(tmp_path, capsys, monkeypatch):
-    _refuse_comparison(monkeypatch)
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmp", capsys)
+    refuse_comparison(monkeypatch)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmp", capsys)
     assert code == 7
     assert lines[0] == POST_HEAD + "comparison not made [synthetic_fixture]"
     assert not lines[0].startswith("OK:")
@@ -233,7 +216,7 @@ def test_head_line_says_so_when_the_comparison_was_not_made(tmp_path, capsys, mo
 
 def test_head_line_says_so_when_the_summaries_were_not_made(tmp_path, capsys, monkeypatch):
     _fail_summaries(monkeypatch)
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "sum", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "sum", capsys)
     assert code == 7
     # no summaries means no comparison either: both are named, never just one
     assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
@@ -245,8 +228,8 @@ def test_head_line_names_both_failures_for_a_refused_summary_too(tmp_path, capsy
     from griplab.core.states import GripLabError
 
     _fail_summaries(monkeypatch, GripLabError(Reason.INVALID_INPUT, "bad summary", "x"))
-    _refuse_comparison(monkeypatch)  # never reached: nothing to compare
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "both", capsys)
+    refuse_comparison(monkeypatch)  # never reached: nothing to compare
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "both", capsys)
     assert code == 7
     assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
 
@@ -266,19 +249,19 @@ def test_failure_names_come_in_a_fixed_order_for_each_combination():
 
 def test_a_post_processing_failure_exits_7(tmp_path, capsys, monkeypatch):
     _fail_summaries(monkeypatch)
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exit", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exit", capsys)
     assert code == 7
     assert lines[0].startswith("COMPLETED WITH POST-PROCESSING ERRORS:")
 
 
 def test_a_failed_comparison_alone_also_exits_7(tmp_path, capsys, monkeypatch):
-    _refuse_comparison(monkeypatch)
-    code, _ = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exitcmp", capsys)
+    refuse_comparison(monkeypatch)
+    code, _ = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exitcmp", capsys)
     assert code == 7
 
 
 def test_a_clean_sweep_still_exits_0(tmp_path, capsys):
-    code, _ = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exitok", capsys)
+    code, _ = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "exitok", capsys)
     assert code == 0
 
 
@@ -290,8 +273,8 @@ def _partial_raw():
 
 
 def test_partial_outranks_the_post_processing_head_but_the_line_is_still_printed(tmp_path, capsys, monkeypatch):
-    _refuse_comparison(monkeypatch)
-    code, lines = _run_cli(tmp_path, _partial_raw(), "partial", capsys)
+    refuse_comparison(monkeypatch)
+    code, lines = run_cli_analytic(tmp_path, _partial_raw(), "partial", capsys)
     assert code == 5
     assert lines[0] == "PARTIAL: 1 of 2 poses failed"
     assert lines[1] == "POST-PROCESSING ERRORS: comparison not made: boom"
@@ -300,7 +283,7 @@ def test_partial_outranks_the_post_processing_head_but_the_line_is_still_printed
 def test_partial_with_failed_summaries_prints_the_post_processing_line_right_after_the_head(
         tmp_path, capsys, monkeypatch):
     _fail_summaries(monkeypatch)
-    code, lines = _run_cli(tmp_path, _partial_raw(), "partial2", capsys)
+    code, lines = run_cli_analytic(tmp_path, _partial_raw(), "partial2", capsys)
     assert code == 5 and lines[0] == "PARTIAL: 1 of 2 poses failed"
     assert lines[1] == (
         "POST-PROCESSING ERRORS: summaries not made: unexpected error: RuntimeError: oops;"
@@ -312,19 +295,19 @@ def test_failed_run_outranks_the_post_processing_head_too(tmp_path, capsys, monk
     _fail_summaries(monkeypatch)
     raw = _partial_raw()
     raw["poses"] = raw["poses"][1:]  # only the failing pose is left
-    code, lines = _run_cli(tmp_path, raw, "failedrun", capsys)
+    code, lines = run_cli_analytic(tmp_path, raw, "failedrun", capsys)
     assert code == 1 and lines[0].startswith("FAILED:")
     assert lines[1].startswith("POST-PROCESSING ERRORS: summaries not made:")
 
 
 def test_a_clean_run_has_no_post_processing_line(tmp_path, capsys):
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "clean", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "clean", capsys)
     assert code == 0 and lines[0].startswith("OK:")
     assert not any("POST-PROCESSING" in ln for ln in lines)
 
 
 def test_report_post_processing_is_ok_for_a_normal_run(tmp_path, capsys):
-    _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "okrun", capsys)
+    run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "okrun", capsys)
     assert _report_of(tmp_path, "okrun")["post_processing"] == {
         "summaries": {"status": "ok", "reason": None},
         "comparison": {"status": "ok", "reason": None},
@@ -333,7 +316,7 @@ def test_report_post_processing_is_ok_for_a_normal_run(tmp_path, capsys):
 
 def test_report_post_processing_for_a_single_pose_run_with_a_candidate(tmp_path, capsys):
     # a single pose still gets a summary (the CLI only prints it for several poses) and a comparison
-    _run_cli(tmp_path, raw_analytic(), "onepose", capsys)
+    run_cli_analytic(tmp_path, raw_analytic(), "onepose", capsys)
     pp = _report_of(tmp_path, "onepose")["post_processing"]
     assert pp["summaries"]["status"] == "ok" and pp["comparison"]["status"] == "ok"
 
@@ -341,7 +324,7 @@ def test_report_post_processing_for_a_single_pose_run_with_a_candidate(tmp_path,
 def test_report_post_processing_is_not_applicable_without_candidates(tmp_path, capsys):
     raw = raw_analytic()
     raw["candidates"] = []
-    code, lines = _run_cli(tmp_path, raw, "nocand", capsys)
+    code, lines = run_cli_analytic(tmp_path, raw, "nocand", capsys)
     assert code == 0 and lines[0].startswith("OK:")
     assert _report_of(tmp_path, "nocand")["post_processing"] == {
         "summaries": {"status": "not_applicable", "reason": None},
@@ -350,8 +333,8 @@ def test_report_post_processing_is_not_applicable_without_candidates(tmp_path, c
 
 
 def test_report_records_a_failed_comparison_with_its_message(tmp_path, capsys, monkeypatch):
-    _refuse_comparison(monkeypatch, "candidate 'x' is infeasible but records no reason")
-    _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "rcmp", capsys)
+    refuse_comparison(monkeypatch, "candidate 'x' is infeasible but records no reason")
+    run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "rcmp", capsys)
     pp = _report_of(tmp_path, "rcmp")["post_processing"]
     assert pp["summaries"] == {"status": "ok", "reason": None}
     assert pp["comparison"] == {"status": "failed", "reason": "candidate 'x' is infeasible but records no reason"}
@@ -359,7 +342,7 @@ def test_report_records_a_failed_comparison_with_its_message(tmp_path, capsys, m
 
 def test_report_records_failed_summaries_and_the_comparison_that_followed(tmp_path, capsys, monkeypatch):
     _fail_summaries(monkeypatch)
-    _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "rsum", capsys)
+    run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "rsum", capsys)
     pp = _report_of(tmp_path, "rsum")["post_processing"]
     assert pp["summaries"] == {"status": "failed", "reason": "unexpected error: RuntimeError: oops"}
     assert pp["comparison"] == {"status": "failed", "reason": "summaries were not made"}
@@ -369,7 +352,7 @@ def test_a_failure_with_an_empty_message_never_writes_an_empty_reason(tmp_path, 
     from griplab.core.states import GripLabError
 
     _fail_summaries(monkeypatch, GripLabError(Reason.INVALID_INPUT, "", "x"))
-    _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "empty", capsys)
+    run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "empty", capsys)
     pp = _report_of(tmp_path, "empty")["post_processing"]
     assert pp["summaries"]["status"] == "failed" and pp["summaries"]["reason"].strip()
 
@@ -381,7 +364,7 @@ def test_an_unexpected_comparison_bug_never_loses_the_run_or_the_bundle(tmp_path
         raise RuntimeError("oops")
 
     monkeypatch.setattr(pipeline, "compare_candidates", bug)
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmpbug", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "cmpbug", capsys)
     assert code == 7
     assert lines[0] == POST_HEAD + "comparison not made [synthetic_fixture]"
     assert "note: comparison not made: unexpected error: RuntimeError: oops" in lines
@@ -397,7 +380,7 @@ def test_empty_summaries_with_candidates_are_a_failure_not_ok(tmp_path, capsys, 
     import griplab.pipeline as pipeline
 
     monkeypatch.setattr(pipeline, "summarise_run", lambda run: [])  # returns, never raises
-    code, lines = _run_cli(tmp_path, planar_sweep_raw(hardware=SYN_HW), "emptysum", capsys)
+    code, lines = run_cli_analytic(tmp_path, planar_sweep_raw(hardware=SYN_HW), "emptysum", capsys)
     assert code == 7
     assert lines[0] == POST_HEAD + "summaries not made, comparison not made [synthetic_fixture]"
     pp = _report_of(tmp_path, "emptysum")["post_processing"]
@@ -406,7 +389,7 @@ def test_empty_summaries_with_candidates_are_a_failure_not_ok(tmp_path, capsys, 
 
 
 def test_post_processing_failures_are_recorded_on_the_run_result(monkeypatch):
-    _refuse_comparison(monkeypatch, "boom")
+    refuse_comparison(monkeypatch, "boom")
     run = run_pipeline(parse_case(planar_sweep_raw(hardware=SYN_HW)), PlanarFinger())
     assert run.post_processing == {"comparison": "boom"}
 

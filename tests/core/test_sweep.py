@@ -1,6 +1,5 @@
 """Pose sweeps, sweep aggregation and plot-ready series (G8.1-G8.4, G8.8)."""
 import copy
-import json
 import math
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from griplab.core.sweep import (
 from griplab.pipeline import resolve_reference, run_pipeline
 from griplab.report import build_report, write_bundle
 from griplab.results import CandidateResult
-from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_analytic
+from fixtures.planar import FLIP_GRID, planar_sweep_raw, raw_analytic, sweep_raw
 from fixtures.seeds import SYN
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -32,22 +31,6 @@ BASE = NamedPose(
     source_unit="deg",
     time_s=None,
 )
-GRID = {"base": "ref", "mode": "independent_grid",
-        "vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}}
-
-
-def sweep_raw(pose_range=None, hardware="keep", poses=None) -> dict:
-    """The analytic case with a pose_range (base 'ref'), for expansion through parse_case."""
-    raw = raw_analytic()
-    if pose_range is not None:
-        raw["pose_range"] = copy.deepcopy(pose_range)
-    if hardware != "keep":
-        raw["hardware"] = hardware
-    if poses is not None:
-        raw["poses"] = poses
-    return raw
-
-
 def expect_error(fn, field, reason=Reason.INVALID_INPUT):
     with pytest.raises(GripLabError) as ei:
         fn()
@@ -59,7 +42,7 @@ def expect_error(fn, field, reason=Reason.INVALID_INPUT):
 
 
 def test_grid_expansion_ids_and_inclusive_stop():
-    poses = expand_pose_range(BASE, GRID)
+    poses = expand_pose_range(BASE, FLIP_GRID)
     assert len(poses) == 19
     assert [p.id for p in poses] == [f"grid-{i:04d}" for i in range(1, 20)]
     assert poses[-1].source_values["PIP_flex"] == 90.0
@@ -72,18 +55,18 @@ def test_grid_expansion_ids_and_inclusive_stop():
 
 
 def test_grid_off_step_stop_is_not_included():
-    gr = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": 12, "step": 5, "unit": "deg"}}}
+    gr = {**FLIP_GRID, "vary": {"PIP_flex": {"start": 0, "stop": 12, "step": 5, "unit": "deg"}}}
     assert [p.source_values["PIP_flex"] for p in expand_pose_range(BASE, gr)] == [0.0, 5.0, 10.0]
 
 
 def test_grid_float_step_reaches_stop_without_drift():
-    gr = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": 0.3, "step": 0.1, "unit": "deg"}}}
+    gr = {**FLIP_GRID, "vary": {"PIP_flex": {"start": 0, "stop": 0.3, "step": 0.1, "unit": "deg"}}}
     values = [p.source_values["PIP_flex"] for p in expand_pose_range(BASE, gr)]
     assert len(values) == 4 and values[-1] == 0.3  # 0.1 * 3 = 0.30000000000000004, snapped
 
 
 def test_grid_is_a_cartesian_product_in_dict_order():
-    gr = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"},
+    gr = {**FLIP_GRID, "vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"},
                            "DIP_flex": {"start": 0, "stop": 2, "step": 1, "unit": "deg"}}}
     poses = expand_pose_range(BASE, gr)
     pairs = [(p.source_values["PIP_flex"], p.source_values["DIP_flex"]) for p in poses]
@@ -111,7 +94,7 @@ def test_coordinated_coordinates_step_together_and_without_duration_are_untimed(
 
 
 def test_varied_values_use_their_own_unit_and_keep_the_base_unit_in_source_values():
-    gr = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": math.pi / 2, "step": math.pi / 4, "unit": "rad"}}}
+    gr = {**FLIP_GRID, "vary": {"PIP_flex": {"start": 0, "stop": math.pi / 2, "step": math.pi / 4, "unit": "rad"}}}
     poses = expand_pose_range(BASE, gr)
     assert [p.values_rad["PIP_flex"] for p in poses] == pytest.approx([0, math.pi / 4, math.pi / 2])
     assert [p.source_values["PIP_flex"] for p in poses] == pytest.approx([0, 45, 90])
@@ -153,7 +136,7 @@ def test_varied_values_use_their_own_unit_and_keep_the_base_unit_in_source_value
     ],
 )
 def test_grid_validation(mutate, field, reason):
-    pr = copy.deepcopy(GRID)
+    pr = copy.deepcopy(FLIP_GRID)
     mutate(pr)
     expect_error(lambda: expand_pose_range(BASE, pr), field, reason)
 
@@ -196,7 +179,7 @@ def vary_a_coordinate_the_base_lacks(raw: dict) -> None:
 
 
 def test_parse_case_appends_expanded_poses_after_explicit_ones_and_keeps_raw():
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 5, "unit": "deg"}}})
     before = copy.deepcopy(raw)
     case = parse_case(raw)
     assert [p.id for p in case.poses][:2] == ["ref", "grid-0001"] and len(case.poses) == 20
@@ -208,7 +191,7 @@ def test_parse_case_appends_expanded_poses_after_explicit_ones_and_keeps_raw():
 def test_failed_poses_never_claim_more_than_the_backend_had():
     # A candidate declared "computed" on the analytic backend whose poses all fail: the
     # placeholders carry the weaker of the declared mount and the run's source.
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
     raw["candidates"][0]["source"] = "computed"
     for pose in raw["poses"]:
         del pose["values"]["DIP_flex"]  # every pose then fails with missing_field
@@ -223,15 +206,15 @@ def test_failed_poses_never_claim_more_than_the_backend_had():
 
 
 def test_grid_cap_counts_values_after_the_floor():
-    at_cap = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": MAX_EXPANDED_POSES - 0.5, "step": 1,
+    at_cap = {**FLIP_GRID, "vary": {"PIP_flex": {"start": 0, "stop": MAX_EXPANDED_POSES - 0.5, "step": 1,
                                            "unit": "deg"}}}
     assert len(expand_pose_range(BASE, at_cap)) == MAX_EXPANDED_POSES  # span 9999.5 -> 10000 values
-    over = {**GRID, "vary": {"PIP_flex": {"start": 0, "stop": MAX_EXPANDED_POSES, "step": 1, "unit": "deg"}}}
+    over = {**FLIP_GRID, "vary": {"PIP_flex": {"start": 0, "stop": MAX_EXPANDED_POSES, "step": 1, "unit": "deg"}}}
     expect_error(lambda: expand_pose_range(BASE, over), "pose_range.vary.PIP_flex.step")
 
 
 def test_parse_case_missing_base_is_a_missing_field():
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
     del raw["pose_range"]["base"]
     expect_error(lambda: parse_case(raw), "pose_range.base", Reason.MISSING_FIELD)
 
@@ -251,7 +234,7 @@ def test_parse_case_without_pose_range_is_unchanged():
     ],
 )
 def test_parse_case_rejects_bad_ranges_with_the_field(mutate, field):
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 30, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 90, "step": 30, "unit": "deg"}}})
     mutate(raw)
     expect_error(lambda: parse_case(raw), field)
 
@@ -551,51 +534,8 @@ def test_direction_flip_reported():
     assert run.summaries[0].direction_changes == s.direction_changes
 
 
-def test_pipeline_fills_summaries_for_every_candidate():
-    case = parse_case(sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 20, "step": 5, "unit": "deg"}}}))
-    run = run_pipeline(case, PlanarFinger())
-    (s,) = run.summaries
-    assert isinstance(s, CandidateSummary) and s.candidate_id == "planar-1"
-    assert s.n_poses == 6 and s.n_failed == 0
-    assert s.source is Source.SYNTHETIC_FIXTURE  # analytic backend and synthetic hardware
-    assert s.speed_reason is Reason.NOT_TIMED
-    lengths = [p.candidates[0].geometry.length_m for p in run.poses]
-    assert s.stroke_m == pytest.approx(max(lengths) - min(lengths))
-
-
-def test_pipeline_pose_failure_becomes_a_failed_placeholder_in_the_summary():
-    wide = {"id": "wide", "max_push": 1000, "max_pull": 1000, "force_unit": "N", "min_length": 0,
-            "max_length": 1000, "stroke": 1000, "length_unit": "mm", "speed": None,
-            "source": "synthetic_test_only"}  # every pose that solves is feasible
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}},
-                    hardware=wide)
-    run = run_pipeline(parse_case(raw), PlanarFinger())  # 100 deg is out of the finger's range
-    assert run.poses[-1].error is Reason.INVALID_INPUT
-    assert all(p.candidates[0].feasibility is Feasibility.FEASIBLE for p in run.poses[:-1])
-    (s,) = run.summaries
-    assert s.n_poses == 4 and s.n_failed == 1 and s.feasibility is Feasibility.UNASSESSED
-    assert s.source is Source.SYNTHETIC_FIXTURE
-
-
-def test_pipeline_untimed_explicit_poses_are_ignored_for_coordinated_speed():
-    raw = sweep_raw({"base": "ref", "mode": "coordinated", "samples": 3, "duration_s": 2,
-                     "vary": {"PIP_flex": {"start": 0, "stop": 60, "unit": "deg"}}})
-    run = run_pipeline(parse_case(raw), PlanarFinger())
-    (s,) = run.summaries
-    path = [p.candidates[0].geometry.length_m for p in run.poses[1:]]
-    expected = max(abs(path[1] - path[0]), abs(path[2] - path[1])) / 1.0
-    assert s.max_length_rate_m_per_s == pytest.approx(expected) and s.speed_reason is None
-
-
-def test_pipeline_coordinated_without_duration_is_not_timed():
-    raw = sweep_raw({"base": "ref", "mode": "coordinated", "samples": 3,
-                     "vary": {"PIP_flex": {"start": 0, "stop": 60, "unit": "deg"}}})
-    (s,) = run_pipeline(parse_case(raw), PlanarFinger()).summaries
-    assert s.max_length_rate_m_per_s is None and s.speed_reason is Reason.NOT_TIMED
-
-
 def test_failed_pose_retained_not_zero():  # G8.2
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}})
     run = run_pipeline(parse_case(raw), PlanarFinger())
     (s,) = run.summaries
     rows = series_rows(run)
@@ -662,7 +602,7 @@ def test_series_coordinate_column_is_in_radians_for_a_radian_base():
 
 
 def test_series_failed_poses_keep_their_requested_coordinate():
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 80, "stop": 100, "step": 10, "unit": "deg"}}})
     rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
     (bad,) = [r for r in rows if r["force_N"] == ""]
     assert bad["pose_id"] == "grid-0003" and bad["PIP_flex_deg"] == 100.0  # asked for, not reached
@@ -670,7 +610,7 @@ def test_series_failed_poses_keep_their_requested_coordinate():
 
 
 def test_series_explicit_pose_lacking_the_coordinate_has_an_empty_cell_and_a_reason():
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
     raw["poses"].append({"id": "bare", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0}})
     rows = series_rows(run_pipeline(parse_case(raw), PlanarFinger()))
     (bare,) = [r for r in rows if r["pose_id"] == "bare"]
@@ -683,7 +623,7 @@ def test_series_explicit_pose_lacking_the_coordinate_has_an_empty_cell_and_a_rea
 def test_series_row_with_known_numbers_but_a_missing_coordinate_is_not_ok(monkeypatch):
     # the pose ran (so every number is known) yet lacks the varied coordinate: status names it
     import griplab.core.sweep as sweep
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
     run = run_pipeline(parse_case(raw), PlanarFinger())
     ref = run.case.poses[0]
     stripped = NamedPose(ref.id, {k: v for k, v in ref.values_rad.items() if k != "PIP_flex"},
@@ -723,7 +663,7 @@ def test_write_bundle_refuses_a_series_row_with_an_empty_cell_and_no_reason(tmp_
 
 
 def test_report_records_evaluated_poses_interpretation_and_force_frame():
-    run = run_pipeline(parse_case(sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})),
+    run = run_pipeline(parse_case(sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})),
                        PlanarFinger())
     rep = build_report(run, run_id="r1", started_utc="a", finished_utc="b", model_identity={}, environment={})
     ps = rep["pose_set"]
@@ -740,56 +680,6 @@ def test_report_records_evaluated_poses_interpretation_and_force_frame():
                          started_utc="a", finished_utc="b", model_identity={}, environment={})
     assert plain["pose_set"]["interpretation"] == "explicit"
     assert [p["id"] for p in plain["pose_set"]["evaluated_poses"]] == ["ref"]
-
-
-def test_cli_analytic_sweep_writes_series_csv(tmp_path, capsys):
-    import csv
-    from griplab import cli
-
-    case = tmp_path / "sweep.json"
-    case.write_text(json.dumps(sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 20, "step": 10, "unit": "deg"}}})))
-    assert cli.main(["run", str(case), "--out", str(tmp_path / "out"), "--backend", "analytic"]) == 0
-    (bundle,) = [p for p in (tmp_path / "out").iterdir() if not p.name.startswith(".")]
-    assert (bundle / "COMPLETE.json").is_file()
-    with open(bundle / "series.csv", newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    assert [r["pose_id"] for r in rows] == ["ref", "grid-0001", "grid-0002", "grid-0003"]
-    assert all(r["force_N"] and r["status"] == "ok" and r["source"] == "synthetic_fixture" for r in rows)
-    out = capsys.readouterr().out
-    assert "4 pose(s)" in out
-    assert "summary" in out and "synthetic_fixture" in out
-
-
-def _summary_line(tmp_path, capsys, raw):
-    from griplab import cli
-
-    case = tmp_path / "c.json"
-    case.write_text(json.dumps(raw))
-    cli.main(["run", str(case), "--out", str(tmp_path / "out"), "--backend", "analytic"])
-    return [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("summary ")]
-
-
-def test_cli_summary_says_unknown_not_no_push_when_no_force_was_solved(tmp_path, capsys):  # CP4 M2
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
-    raw["load"] = None  # no load: the demand and so every force is unknown
-    (line,) = _summary_line(tmp_path, capsys, raw)
-    assert "max push unknown, max pull unknown" in line
-    assert "no push" not in line and "no pull" not in line
-
-
-def test_cli_summary_keeps_no_push_no_pull_for_a_real_zero(tmp_path, capsys):  # CP4 M2
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
-    raw["load"]["force"] = [0.0, 0.0, 0.0]  # a solved force of exactly 0 is "no push / no pull"
-    (line,) = _summary_line(tmp_path, capsys, raw)
-    assert "max push no push, max pull no pull" in line
-
-
-def test_cli_summary_says_failures_are_for_this_candidate(tmp_path, capsys):  # CP4 M3
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
-    make_endpoints_coincident(raw)  # a candidate error at every pose
-    (line,) = _summary_line(tmp_path, capsys, raw)
-    assert "4 poses, 4 failed for this candidate;" in line
-    assert "4 poses, 4 failed;" not in line
 
 
 # ------------------------------------------------------------------ real model
@@ -866,7 +756,7 @@ def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm):
 
 
 def _small_run(solver="single"):
-    raw = sweep_raw(GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}}})
     raw["scope"]["solver"] = solver
     return run_pipeline(parse_case(raw), PlanarFinger())
 

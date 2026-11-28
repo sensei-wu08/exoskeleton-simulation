@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from fixtures.seeds import COORDS3, MCP_DORSAL, seed_candidate
+from fixtures.seeds import COORDS3, MCP_DORSAL, PIP_DORSAL
 
 from griplab.core.actuator import actuator_geometry
 from griplab.core.case import Tolerances
@@ -34,10 +34,10 @@ def pose(first_case):
 
 @pytest.fixture
 def actuated(lm):
-    return build_actuated_model(lm, seed_candidate)
+    return build_actuated_model(lm, PIP_DORSAL)
 
 
-def _provenance(lm, cand=seed_candidate):
+def _provenance(lm, cand=PIP_DORSAL):
     return {
         "source_model_path": str(lm.path),
         "source_model_sha256": lm.sha256,
@@ -57,7 +57,7 @@ def test_installed_actuator_sign_and_scaling(lm, actuated, fresh_backend, pose):
     raw_zero = raw_inverse_dynamics_at_control(m, s, pose, 0.0, COORDS3)  # raw, not a difference
     b = fresh_backend
     b.set_pose(pose)
-    g = actuator_geometry(b, seed_candidate, COORDS3, ["PIP_flex"], Tolerances(), "ref")
+    g = actuator_geometry(b, PIP_DORSAL, COORDS3, ["PIP_flex"], Tolerances(), "ref")
     R = np.array(g.transmission_m_per_rad)
     assert R[1] == pytest.approx(0.0036351, abs=2e-7)  # pip-dorsal R_PIP at the first-case pose
     # finite-difference/solver noise varies with the numpy build; 1e-9 is the transmission noise floor (see docs/reproducibility-notes.md)
@@ -78,7 +78,7 @@ def test_push_sign_is_plus_one_on_pip_dorsal(actuated, fresh_backend, pose):
     m, s = actuated
     tau = component_generalized_forces(m, s, pose, +1.0, COORDS3)
     fresh_backend.set_pose(pose)
-    g = actuator_geometry(fresh_backend, seed_candidate, COORDS3, ["PIP_flex"], Tolerances(), "ref")
+    g = actuator_geometry(fresh_backend, PIP_DORSAL, COORDS3, ["PIP_flex"], Tolerances(), "ref")
     assert g.transmission_m_per_rad[1] > 0
     assert tau[1] > 0
     assert P2P_PUSH_SIGN == +1
@@ -113,7 +113,7 @@ def test_disabled_forces_and_single_actuator(actuated):
 def test_source_model_unchanged_and_no_duplicate(lm, tmp_path, pose):
     before = sha256_of_file(lm.path)
     n_forces = lm.model.getForceSet().getSize()
-    m, s = build_actuated_model(lm, seed_candidate)
+    m, s = build_actuated_model(lm, PIP_DORSAL)
     component_generalized_forces(m, s, pose, 1.0, COORDS3)
     export_preview(m, tmp_path / "prev", _provenance(lm))
     assert sha256_of_file(lm.path) == before == lm.sha256
@@ -166,7 +166,7 @@ def test_preview_requires_provenance(tmp_path, lm, actuated):
 
 def test_bad_inputs_are_griplab_errors(lm, actuated, pose):
     bad = dataclasses.replace(
-        seed_candidate, a=dataclasses.replace(seed_candidate.a, body="nope")
+        PIP_DORSAL, a=dataclasses.replace(PIP_DORSAL.a, body="nope")
     )
     with pytest.raises(GripLabError) as ei:
         build_actuated_model(lm, bad)
@@ -228,7 +228,7 @@ def test_unknown_pose_key_rejected(actuated, pose):
 
 def test_same_body_rejected(lm):
     cand = dataclasses.replace(
-        seed_candidate, b=dataclasses.replace(seed_candidate.b, body="Iphalanx1")
+        PIP_DORSAL, b=dataclasses.replace(PIP_DORSAL.b, body="Iphalanx1")
     )
     with pytest.raises(GripLabError) as ei:
         build_actuated_model(lm, cand)
@@ -237,8 +237,8 @@ def test_same_body_rejected(lm):
 
 @pytest.mark.parametrize("end", ["a", "b"])
 def test_ground_endpoint_unsupported(lm, end):
-    att = getattr(seed_candidate, end)
-    cand = dataclasses.replace(seed_candidate, **{end: dataclasses.replace(att, body="ground")})
+    att = getattr(PIP_DORSAL, end)
+    cand = dataclasses.replace(PIP_DORSAL, **{end: dataclasses.replace(att, body="ground")})
     with pytest.raises(GripLabError) as ei:
         build_actuated_model(lm, cand)
     assert ei.value.reason is Reason.UNSUPPORTED_SCOPE

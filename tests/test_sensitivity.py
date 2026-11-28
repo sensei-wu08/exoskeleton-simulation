@@ -62,7 +62,9 @@ def test_sensitivity_rejects_a_bad_factor_before_running():
 
 def test_sensitivity_result_is_plain_data():
     s = sampling_sensitivity(parse_case(planar_sweep_raw()), PlanarFinger, factor=2)
-    json.dumps(s.changes, default=str)  # the changes block is JSON-friendly
+    # plain JSON data: no enum, no NaN, nothing that needs default=str (tuples become lists)
+    text = json.dumps(s.changes, allow_nan=False)
+    assert set(json.loads(text)) == set(s.changes) == {"planar-1"}
 
 
 def test_refined_case_resolves_a_relative_model_path_like_the_coarse_case(tmp_path):

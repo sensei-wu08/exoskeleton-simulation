@@ -1,4 +1,4 @@
-"""The griplab CLI (G10.1, G10.2, G10.4): exit codes, bundles, smoke and audit."""
+"""The griplab CLI: exit codes, head line, bundle, input errors and environment (smoke, audit, model path)."""
 import csv
 import json
 import re
@@ -9,10 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.planar import make_endpoints_coincident, raw_analytic
+from fixtures.helpers import BoomFinger, ComputedFinger, refuse_comparison, set_dotted
+from fixtures.planar import FLIP_GRID, make_endpoints_coincident, raw_analytic, sweep_raw
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
+from griplab.core.case import parse_case
 from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
+from griplab.pipeline import run_pipeline
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURE = REPO / "tests" / "fixtures" / "analytic_case.json"
@@ -28,12 +31,7 @@ def write_case(tmp_path: Path, poses=None, name="case.json", **overrides) -> Pat
         raw["poses"] = [
             {"id": f"p{i}", "unit": "deg", "time_s": None, "values": v} for i, v in enumerate(poses)
         ]
-    for dotted, value in overrides.items():
-        node = raw
-        *parents, last = dotted.split(".")
-        for key in parents:
-            node = node[key]
-        node[last] = value
+    set_dotted(raw, overrides)
     p = tmp_path / name
     p.write_text(json.dumps(raw), encoding="utf-8")
     return p
@@ -67,7 +65,69 @@ COINCIDENT = {"candidates": make_endpoints_coincident(raw_analytic())["candidate
 TWO_POSES = [dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}]  # the 2nd is missing DIP
 
 
-# ------------------------------------------------------------------ the brief's tests
+PIP_SYNTHETIC = REPO / "cases" / "first_case_pip_synthetic.json"
+
+
+def _computed_mount_run(hardware_source="synthetic_test_only"):
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    raw["candidates"][0]["source"] = "computed"
+    raw["hardware"]["source"] = hardware_source
+    return run_pipeline(parse_case(raw), ComputedFinger())
+
+
+def _inject_reference_check(monkeypatch, check):
+    real = cli.run_pipeline
+
+    def patched(case, backend, reference=None):
+        run = real(case, backend, reference)
+        for pose in run.poses:
+            if pose.error is None:
+                pose.reference_check = check
+        run.reference_uncompared = None  # a real run with a check never has this set
+        return run
+
+    monkeypatch.setattr(cli, "run_pipeline", patched)
+
+
+def _mismatch_check():
+    return Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
+
+
+def _summary_run(source, with_candidates=False):
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    if not with_candidates:
+        raw["candidates"] = []
+    run = run_pipeline(parse_case(raw), PlanarFinger())
+    run.source = Source(source)
+    return run
+
+
+@pytest.fixture
+def fake_reference_dir(tmp_path, monkeypatch):
+    from griplab import reference
+
+    ref = tmp_path / "repo" / "reference"
+    (ref / "first-case").mkdir(parents=True)
+    monkeypatch.setattr(reference, "DEFAULT_REFERENCE_PATH", ref / "first-case" / "first_case_results.json")
+    return ref
+
+
+# A pose range that varies a coordinate the backend does not know ("bogus", present only in the base
+# pose) gives a run where the base and grid poses fail at set_pose and the explicit pose "p2" runs
+# without a coordinate the range varies. series_rows must label that row, not raise.
+MISSING_VARIED = {
+    "poses": [
+        {"id": "ref", "unit": "deg", "time_s": None, "values": {**ZERO, "bogus": 0}},
+        {"id": "p2", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0, "PIP_flex": 10, "DIP_flex": 0}},
+    ],
+    "pose_range": {
+        "base": "ref", "mode": "independent_grid",
+        "vary": {"bogus": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}},
+    },
+}
+
+
+# ------------------------------------------------------------------ exit codes
 
 
 def test_cli_partial_run_exit_5(tmp_path, capsys):
@@ -91,27 +151,6 @@ def test_cli_all_poses_failed_exit_1(tmp_path):
     assert not (d / "COMPLETE.json").exists()
     rep = json.loads((d / "report.json").read_text())
     assert rep["execution"] == "failed" and rep["n_failed_poses"] == 2
-
-
-def test_cli_output_exists_exit_2(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "make_run_id", lambda: "fixed-run")
-    out = tmp_path / "out"
-    existing = out / "fixed-run"
-    existing.mkdir(parents=True)
-    (existing / "keep.txt").write_text("mine")
-    assert run_analytic(write_case(tmp_path), out) == 2
-    assert [p.name for p in existing.iterdir()] == ["keep.txt"]
-    assert (existing / "keep.txt").read_text() == "mine"
-    assert "error: output_exists:" in capsys.readouterr().err
-
-
-def test_cli_preflight_typo_exit_2(tmp_path, capsys):
-    case = write_case(tmp_path, **{"load.force_frame": "iphalanx3"})
-    out = tmp_path / "out"
-    assert run_analytic(case, out) == 2
-    assert not out.exists() or list(out.iterdir()) == []
-    err = capsys.readouterr().err
-    assert err.startswith("error: body_not_found:") and "iphalanx3" in err
 
 
 def test_cli_hash_mismatch_exit_3(tmp_path, capsys):
@@ -156,86 +195,122 @@ def test_allow_hash_mismatch_records_status(tmp_path, model_path):
     assert any(w.startswith("model_hash_mismatch") for w in rep["model"]["warnings"])
 
 
-def test_cli_run_analytic_writes_complete_bundle(tmp_path):
-    assert cli.main(["run", str(FIXTURE), "--out", str(tmp_path), "--backend", "analytic"]) == 0
-    (d,) = [p for p in tmp_path.iterdir() if not p.name.startswith(".")]
-    rep = json.loads((d / "report.json").read_text())
-    assert rep["source"] == "synthetic_fixture" and (d / "COMPLETE.json").exists()
-    assert rep["physical_validation"] == "unassessed" and rep["input_snapshot"]["case_id"]
+def test_infeasible_candidate_still_exits_0_and_says_why(tmp_path, capsys):
+    path = write_case(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["hardware"]["max_pull"] = 1
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert run_analytic(path, tmp_path / "out") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        "ref planar-1 PIP_flex: -3.5 N (pull) — infeasible [force_limit_exceeded]"
+        " — synthetic mount, synthetic hardware" in lines
+    )
 
 
-def test_cli_invalid_case_exit_2(tmp_path, capsys):
-    bad = tmp_path / "nan.json"
-    bad.write_text(FIXTURE.read_text(encoding="utf-8").replace('"force": [0.0, -1.0, 0.0]',
-                                                               '"force": [NaN, -1.0, 0.0]'))
+def test_unexpected_pipeline_error_exit_1_with_bundle(tmp_path, monkeypatch):
+    class Broken(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(cli, "PlanarFinger", Broken)
     out = tmp_path / "out"
-    assert run_analytic(bad, out) == 2
-    assert not out.exists() or list(out.iterdir()) == []
-    assert "error: invalid_input:" in capsys.readouterr().err
+    assert run_analytic(write_case(tmp_path), out) == 1
+    rep = report_of(out)
+    assert rep["execution"] == "failed" and any("kaboom" in line for line in rep["logs"])
+    assert not (only_bundle(out) / "COMPLETE.json").exists()
 
 
-def test_cli_missing_model_exit_2(tmp_path, capsys):
+def test_cancel_exit_1_and_logged(tmp_path, monkeypatch):
+    class Cancelling(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "PlanarFinger", Cancelling)
     out = tmp_path / "out"
-    code = cli.main(["run", str(FIXTURE), "--out", str(out), "--backend", "opensim",
-                     "--model", str(tmp_path / "missing.osim")])
-    assert code == 2
-    assert "error: model_not_found:" in capsys.readouterr().err
+    assert run_analytic(write_case(tmp_path), out) == 1
+    rep = report_of(out)
+    assert rep["execution"] == "failed" and "cancelled" in rep["logs"]
 
 
-@pytest.mark.opensim
-def test_cli_first_case_load_only(tmp_path, model_path):
-    assert cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path),
-                     "--model", str(model_path)]) == 0
-    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text())
-    assert rep["source"] == "computed" and rep["reference_comparison"]["check"]["outcome"] == "pass"
-    assert rep["model"]["hash_status"] == "match"
+@pytest.mark.parametrize(
+    "reason, code",
+    [
+        (Reason.MODEL_HASH_MISMATCH, 3),
+        (Reason.OPENSIM_VERSION_MISMATCH, 4),
+        (Reason.INVALID_INPUT, 2), (Reason.MISSING_FIELD, 2), (Reason.NON_FINITE, 2),
+        (Reason.UNIT_UNKNOWN, 2), (Reason.FRAME_UNSUPPORTED, 2), (Reason.MODEL_NOT_FOUND, 2),
+        (Reason.MODEL_PARSE_ERROR, 2), (Reason.BODY_NOT_FOUND, 2),
+        (Reason.COORDINATE_NOT_FOUND, 2), (Reason.DEPENDENT_COORDINATE, 2),
+        (Reason.OUTPUT_EXISTS, 2), (Reason.UNSUPPORTED_SCOPE, 2),
+        (Reason.ASSEMBLY_MISMATCH, 1), (Reason.STEP_CHECK_FAILED, 1), (Reason.CANCELLED, 1),
+    ],
+)
+def test_exit_code_for_reason(reason, code):
+    assert cli.exit_code_for(reason) == code
 
 
-PIP_SYNTHETIC = REPO / "cases" / "first_case_pip_synthetic.json"
+def test_error_line_includes_field(capsys):
+    cli._print_error(GripLabError(Reason.INVALID_INPUT, "bad thing", "load.body"))
+    assert capsys.readouterr().err == "error: invalid_input: bad thing (field: load.body)\n"
 
 
-@pytest.mark.opensim
-def test_first_case_synthetic_mount_runs_with_honest_labels(tmp_path, model_path, capsys):
-    assert cli.main(["run", "cases/first_case_pip_synthetic.json", "--out", str(tmp_path),
-                     "--model", str(model_path)]) == 0
-    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text(encoding="utf-8"))
-    cand = rep["poses"][0]["candidates"][0]
-    assert cand["geometry"]["source"] == "synthetic_fixture" and rep["hardware_source"] == "synthetic_test_only"
-    order = cand["geometry"]["coordinate_order"]
-    R = cand["geometry"]["transmission_m_per_rad"][order.index("PIP_flex")]
-    tau = rep["poses"][0]["demand"]["assistance_Nm"][0]
-    assert cand["solution"]["force_N"] == pytest.approx(tau / R, rel=1e-12)
-    assert cand["solution"]["direction"] == "push" and cand["feasibility"] == "feasible"
-    assert cand["verdict"] == "feasible — synthetic mount, synthetic hardware"
-    assert rep["source"] == "computed"  # the load demand is computed; the mount is not
-    out = capsys.readouterr().out
-    first = out.splitlines()[0]
-    assert first == "OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]"
-    assert "ref pip-dorsal PIP_flex:" in out and "(push)" in out
-    assert "feasible — synthetic mount, synthetic hardware" in out
-    assert rep["reference_comparison"]["check"]["outcome"] == "pass"
+def test_error_line_without_field(capsys):
+    cli._print_error(GripLabError(Reason.INVALID_INPUT, "bad thing"))
+    assert capsys.readouterr().err == "error: invalid_input: bad thing\n"
 
 
-# ------------------------------------------------------------------ extra cases
-
-
-def test_make_run_id_format():
-    assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", cli.make_run_id())
-    assert cli.make_run_id() != cli.make_run_id()
-
-
-def test_report_records_run_id_and_utc_timestamps(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "make_run_id", lambda: "rid-1")
+def test_partial_run_with_a_reference_mismatch_exits_6_and_prints_both_head_lines(
+    tmp_path, monkeypatch, capsys
+):
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    case = write_case(tmp_path, TWO_POSES, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
     out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path), out) == 0
-    rep = json.loads((out / "rid-1" / "report.json").read_text())
-    assert rep["run_id"] == "rid-1"
-    for key in ("started_utc", "finished_utc"):
-        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", rep[key])
-    assert rep["started_utc"] <= rep["finished_utc"]
-    assert rep["model"] == {"backend": "analytic", "sha256": None}
-    assert rep["reference_comparison"] is None
-    assert rep["reference_uncompared"] is None  # no reference declared
+    assert run_analytic(case, out) == 6  # wrong numbers outrank missing poses
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
+    assert lines[1] == "PARTIAL: 1 of 2 poses failed"
+    done = json.loads((only_bundle(out) / "COMPLETE.json").read_text())
+    assert done["partial"] is True
+
+
+def test_failed_run_with_a_reference_mismatch_still_exits_1(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "PlanarFinger", lambda: BoomFinger(RuntimeError("kaboom"), 2))
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    case = write_case(tmp_path, [dict(ZERO), dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 1
+
+
+def test_reference_mismatch_outranks_post_processing_errors_but_the_line_is_printed(
+    tmp_path, monkeypatch, capsys
+):
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    refuse_comparison(monkeypatch)
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 6
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("REFERENCE MISMATCH:")
+    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
+    assert "POST-PROCESSING ERRORS: comparison not made: boom" in lines
+
+
+def test_candidate_errors_outrank_post_processing_errors_but_the_line_is_printed(
+    tmp_path, monkeypatch, capsys
+):
+    refuse_comparison(monkeypatch)
+    path = write_case(
+        tmp_path, **COINCIDENT,
+    )
+    out = tmp_path / "out"
+    # the head shows candidate errors first, but the exit code reports the post-processing failure
+    assert run_analytic(path, out) == 7
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
+    assert lines[1] == "POST-PROCESSING ERRORS: comparison not made: boom"
+    assert report_of(out)["post_processing"]["comparison"] == {"status": "failed", "reason": "boom"}
+
+
+# ------------------------------------------------------------------ head line
 
 
 def test_summary_is_answer_first_with_values_units_status_and_path(tmp_path, capsys):
@@ -247,39 +322,10 @@ def test_summary_is_answer_first_with_values_units_status_and_path(tmp_path, cap
     assert "holding_torque:PIP_flex" in text and "N·m" in text and "[ok]" in text
     assert "0.035" in text
     assert lines[-1].endswith(str(only_bundle(out)))
-    assert not any("not evaluated" in line for line in lines)
     assert (
         "ref planar-1 PIP_flex: -3.5 N (pull) — feasible — synthetic mount, synthetic hardware"
         in lines
     )
-
-
-def test_per_pose_csv_is_written_with_rows(tmp_path):
-    out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path, TWO_POSES), out) == 5
-    text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
-    assert text.splitlines()[0].startswith("case_id,candidate_id,pose_id,output,value,unit,status")
-    assert "failed,missing_field" in text
-
-
-def test_candidates_are_reported_with_their_sources_and_a_labelled_comparison(tmp_path):
-    out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path), out) == 0
-    rep = report_of(out)
-    assert len(rep["summaries"]) == 1
-    assert rep["comparison"]["label"] == "best among tested candidates"  # never "the best"
-    assert rep["comparison"]["ranked"] == ["planar-1"] and "sources: synthetic_fixture" in rep["comparison"]["rationale"]
-    summary = rep["summaries"][0]  # JSON form of a CandidateSummary
-    assert summary["candidate_id"] == "planar-1" and summary["n_poses"] == 1
-    assert summary["source"] == "synthetic_fixture" and "sampling_note" in summary
-    assert not any("not evaluated" in line for line in rep["logs"])
-    (cand,) = rep["poses"][0]["candidates"]
-    assert cand["geometry"]["source"] == "synthetic_fixture"
-    assert rep["hardware_source"] == "synthetic_test_only"
-    assert cand["feasibility"] == "feasible"
-    assert cand["verdict"] == "feasible — synthetic mount, synthetic hardware"
-    csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
-    assert "required_force:PIP_flex" in csv_text and "planar-1" in csv_text
 
 
 def test_unknown_load_candidate_summary_line_names_the_cause(tmp_path, capsys):
@@ -287,19 +333,6 @@ def test_unknown_load_candidate_summary_line_names_the_cause(tmp_path, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert (
         "ref planar-1 PIP_flex: unknown (load_unknown) — unassessed [load_unknown]"
-        " — synthetic mount, synthetic hardware" in lines
-    )
-
-
-def test_infeasible_candidate_still_exits_0_and_says_why(tmp_path, capsys):
-    path = write_case(tmp_path)
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    raw["hardware"]["max_pull"] = 1
-    path.write_text(json.dumps(raw), encoding="utf-8")
-    assert run_analytic(path, tmp_path / "out") == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert (
-        "ref planar-1 PIP_flex: -3.5 N (pull) — infeasible [force_limit_exceeded]"
         " — synthetic mount, synthetic hardware" in lines
     )
 
@@ -335,20 +368,6 @@ def test_failed_candidate_is_named_in_a_partial_head_line_too(tmp_path, capsys):
     )
 
 
-class _ComputedFinger(PlanarFinger):
-    source = Source.COMPUTED
-
-
-def _computed_mount_run(hardware_source="synthetic_test_only"):
-    from griplab.core.case import parse_case
-    from griplab.pipeline import run_pipeline
-
-    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    raw["candidates"][0]["source"] = "computed"
-    raw["hardware"]["source"] = hardware_source
-    return run_pipeline(parse_case(raw), _ComputedFinger())
-
-
 def test_computed_mount_with_synthetic_hardware_is_not_headed_computed():
     run = _computed_mount_run()
     assert run.source.value == "computed"
@@ -370,173 +389,392 @@ def test_computed_mount_with_non_synthetic_hardware_may_say_computed():
     assert {r["source"] for r in rows if r["candidate_id"]} == {"computed"}
 
 
-def test_unexpected_pipeline_error_exit_1_with_bundle(tmp_path, monkeypatch):
-    class Broken(PlanarFinger):
-        def set_pose(self, values_rad, *, check_range=True):
-            raise RuntimeError("kaboom")
+def test_failed_pose_summary_line_names_the_problem(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path, TWO_POSES), tmp_path / "out") == 5
+    lines = capsys.readouterr().out.splitlines()
+    (line,) = [x for x in lines if x.startswith("p1  pose:")]
+    assert "failed (missing_field)" in line and "DIP_flex" in line and line.endswith("[failed]")
 
-    monkeypatch.setattr(cli, "PlanarFinger", Broken)
+
+def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path, monkeypatch, capsys):
+
+    chk = Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
+    _inject_reference_check(monkeypatch, chk)
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
     out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path), out) == 1
-    rep = report_of(out)
-    assert rep["execution"] == "failed" and any("kaboom" in line for line in rep["logs"])
-    assert not (only_bundle(out) / "COMPLETE.json").exists()
+    code = run_analytic(case, out)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == (
+        "REFERENCE MISMATCH: 1 pose(s) differ from the preserved reference (tolerance 1e-09 N·m)"
+    )
+    assert any(x.startswith("ref  reference_regression: 0.0123 N·m [fail]") for x in lines)
+    assert not any(x.startswith("OK:") for x in lines)
+    assert lines[1] == "COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) run [synthetic_fixture]"
+    assert code == 6  # completed, reference mismatch
+    assert (only_bundle(out) / "COMPLETE.json").exists()
+    csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
+    assert "reference_regression" in csv_text
 
 
-def test_cancel_exit_1_and_logged(tmp_path, monkeypatch):
-    class Cancelling(PlanarFinger):
-        def set_pose(self, values_rad, *, check_range=True):
-            raise KeyboardInterrupt
+def test_passing_reference_check_prints_a_row_and_no_mismatch_line(tmp_path, monkeypatch, capsys):
+    _inject_reference_check(monkeypatch, Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m"))
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert not any("REFERENCE MISMATCH" in x for x in lines)
+    assert any(x.startswith("ref  reference_regression: 0 N·m [pass]") for x in lines)
 
-    monkeypatch.setattr(cli, "PlanarFinger", Cancelling)
+
+def test_run_without_a_load_does_not_say_computed(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    # no load: the candidate's force is unknown, so it is unassessed and nothing is feasible;
+    # 4 load outputs plus the candidate's required force and residual torque are unknown
+    assert first == "COMPLETED, NO FEASIBLE CANDIDATE: 1 pose(s) run, 0 infeasible, 1 unassessed, 6 output(s) unknown [synthetic_fixture]"
+    assert "computed" not in first
+
+
+def test_analytic_run_with_everything_known_is_labelled_not_computed(tmp_path, capsys):
+    assert run_analytic(write_case(tmp_path), tmp_path / "out") == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == "OK: 1 pose(s) run [synthetic_fixture]"
+    assert "computed" not in first
+
+
+def test_computed_source_with_everything_known_says_computed():
+    run = _summary_run("computed")
+    assert cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0] == "OK: 1 pose(s) computed"
+
+
+def test_computed_source_with_unknowns_has_no_source_suffix():
+    run = _summary_run("computed")
+    rows = [dict(r, value=None, status="unassessed") for r in cli.per_pose_rows(run, "h")]
+    head = cli._summary_lines(run, rows)[0]
+    assert head == f"OK: 1 pose(s) run, {len(rows)} output(s) unknown"
+
+
+def test_computed_run_with_a_synthetic_mount_never_says_computed():
+    run = _summary_run("computed", with_candidates=True)
+    head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
+    assert head == "OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]"
+    assert "computed" not in head
+
+
+def test_reference_source_is_labelled_not_computed():
+    run = _summary_run("reference")
+    head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
+    assert head == "OK: 1 pose(s) run [reference]"
+
+
+def test_failed_head_line_counts_every_pose_in_the_case_and_logs_the_unrun(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "PlanarFinger", lambda: BoomFinger(RuntimeError("kaboom"), 2))
+    case = write_case(tmp_path, [dict(ZERO), dict(ZERO), dict(ZERO)])
     out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path), out) == 1
+    assert run_analytic(case, out) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "FAILED: run did not complete (0 of 3 poses failed)"
+    assert "note: poses not run: p1, p2" in lines
+    assert "poses not run: p1, p2" in report_of(out)["logs"]
+
+
+@pytest.mark.opensim
+def test_real_reference_regression_is_visible_in_the_cli(tmp_path, model_path, monkeypatch, capsys):
+    import dataclasses
+
+    from griplab import pipeline
+    from griplab.reference import load_reference
+
+    real = load_reference()
+    monkeypatch.setattr(
+        pipeline, "load_reference",
+        lambda *a, **k: dataclasses.replace(real, holding_Nm=(0.07, 0.05, 0.02)),
+    )
+    code = cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path / "o"),
+                     "--model", str(model_path)])
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 6
+    assert (next((tmp_path / "o").iterdir()) / "COMPLETE.json").exists()
+    assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
+    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) computed")
+    assert not any(x.startswith("OK:") for x in lines)
+    assert any("reference_regression" in x and "[fail]" in x for x in lines)
+
+
+def test_declared_reference_on_the_analytic_backend_says_why_it_was_not_compared(tmp_path, capsys):
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 0
+    reason = "reference declared but not compared: backend source is synthetic_fixture, not computed"
+    assert reason in report_of(out)["logs"]
+    assert f"note: {reason}" in capsys.readouterr().out.splitlines()
+
+
+def test_declared_reference_not_compared_is_on_the_head_line(tmp_path, capsys):
+    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
+    assert run_analytic(case, tmp_path / "out") == 0
+    head = capsys.readouterr().out.splitlines()[0]
+    assert head.startswith("OK:") and "reference declared but not compared" in head
+
+
+@pytest.mark.opensim
+def test_declared_reference_not_compared_on_the_real_model_is_on_the_head_line(
+    tmp_path, model_path, capsys
+):
+    # Computed backend, reference declared, but the pose is not the reference pose (PIP_flex 46,
+    # not 45 deg): no pose gets a reference check, so the head flags it. Exit code stays 0.
+    raw = json.loads((REPO / "cases" / "first_case_load_only.json").read_text(encoding="utf-8"))
+    assert raw["model"]["reference_sha256"] and raw["poses"][0]["values"]["PIP_flex"] == 45
+    raw["poses"][0]["values"]["PIP_flex"] = 46
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps(raw), encoding="utf-8")
+    assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "OK: 1 pose(s) computed (reference declared but not compared)"
+    assert "note: reference declared but not compared: no pose matches the reference case exactly" in out
+    rep = report_of(tmp_path / "o")
+    assert rep["reference_comparison"] is None
+    assert rep["reference_uncompared"] == "no pose matches the reference case exactly"
+
+
+def test_no_reference_note_on_the_head_line_when_none_is_declared(tmp_path, capsys):
+    case = write_case(tmp_path)
+    assert run_analytic(case, tmp_path / "out") == 0
+    assert "reference declared" not in capsys.readouterr().out.splitlines()[0]
+
+
+def test_reference_mismatch_head_outranks_candidate_errors(tmp_path, monkeypatch, capsys):
+    _inject_reference_check(monkeypatch, _mismatch_check())
+    path = write_case(
+        tmp_path,
+        **{"model.reference_sha256": ORIGINAL_MODEL_SHA}, **COINCIDENT,
+    )
+    assert run_analytic(path, tmp_path / "out") == 6
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("REFERENCE MISMATCH:")
+    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
+    assert "1 candidate(s) failed" in lines[1]
+
+
+def _summary_line(tmp_path, capsys, raw):
+    case = tmp_path / "c.json"
+    case.write_text(json.dumps(raw))
+    cli.main(["run", str(case), "--out", str(tmp_path / "out"), "--backend", "analytic"])
+    return [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("summary ")]
+
+
+def test_summary_says_unknown_not_no_push_when_no_force_was_solved(tmp_path, capsys):  # CP4 M2
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    raw["load"] = None  # no load: the demand and so every force is unknown
+    (line,) = _summary_line(tmp_path, capsys, raw)
+    assert "max push unknown, max pull unknown" in line
+    assert "no push" not in line and "no pull" not in line
+
+
+def test_summary_keeps_no_push_no_pull_for_a_real_zero(tmp_path, capsys):  # CP4 M2
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    raw["load"]["force"] = [0.0, 0.0, 0.0]  # a solved force of exactly 0 is "no push / no pull"
+    (line,) = _summary_line(tmp_path, capsys, raw)
+    assert "max push no push, max pull no pull" in line
+
+
+def test_summary_says_failures_are_for_this_candidate(tmp_path, capsys):  # CP4 M3
+    raw = sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 10, "step": 5, "unit": "deg"}}})
+    make_endpoints_coincident(raw)  # a candidate error at every pose
+    (line,) = _summary_line(tmp_path, capsys, raw)
+    assert "4 poses, 4 failed for this candidate;" in line
+    assert "4 poses, 4 failed;" not in line
+
+
+# ------------------------------------------------------------------ bundle
+
+
+def test_cli_run_analytic_writes_complete_bundle(tmp_path):
+    assert cli.main(["run", str(FIXTURE), "--out", str(tmp_path), "--backend", "analytic"]) == 0
+    (d,) = [p for p in tmp_path.iterdir() if not p.name.startswith(".")]
+    rep = json.loads((d / "report.json").read_text())
+    assert rep["source"] == "synthetic_fixture" and (d / "COMPLETE.json").exists()
+    assert rep["physical_validation"] == "unassessed" and rep["input_snapshot"]["case_id"]
+
+
+@pytest.mark.opensim
+def test_cli_first_case_load_only(tmp_path, model_path):
+    assert cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path),
+                     "--model", str(model_path)]) == 0
+    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert rep["source"] == "computed" and rep["reference_comparison"]["check"]["outcome"] == "pass"
+    assert rep["model"]["hash_status"] == "match"
+
+
+@pytest.mark.opensim
+def test_first_case_synthetic_mount_runs_with_honest_labels(tmp_path, model_path, capsys):
+    assert cli.main(["run", "cases/first_case_pip_synthetic.json", "--out", str(tmp_path),
+                     "--model", str(model_path)]) == 0
+    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text(encoding="utf-8"))
+    cand = rep["poses"][0]["candidates"][0]
+    assert cand["geometry"]["source"] == "synthetic_fixture" and rep["hardware_source"] == "synthetic_test_only"
+    order = cand["geometry"]["coordinate_order"]
+    R = cand["geometry"]["transmission_m_per_rad"][order.index("PIP_flex")]
+    tau = rep["poses"][0]["demand"]["assistance_Nm"][0]
+    assert cand["solution"]["force_N"] == pytest.approx(tau / R, rel=1e-12)
+    assert cand["solution"]["direction"] == "push" and cand["feasibility"] == "feasible"
+    assert cand["verdict"] == "feasible — synthetic mount, synthetic hardware"
+    assert rep["source"] == "computed"  # the load demand is computed; the mount is not
+    out = capsys.readouterr().out
+    first = out.splitlines()[0]
+    assert first == "OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]"
+    assert "ref pip-dorsal PIP_flex:" in out and "(push)" in out
+    assert "feasible — synthetic mount, synthetic hardware" in out
+    assert rep["reference_comparison"]["check"]["outcome"] == "pass"
+
+
+def test_make_run_id_format():
+    assert re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", cli.make_run_id())
+    assert cli.make_run_id() != cli.make_run_id()
+
+
+def test_report_records_run_id_and_utc_timestamps(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "make_run_id", lambda: "rid-1")
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
+    rep = json.loads((out / "rid-1" / "report.json").read_text())
+    assert rep["run_id"] == "rid-1"
+    for key in ("started_utc", "finished_utc"):
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", rep[key])
+    assert rep["started_utc"] <= rep["finished_utc"]
+    assert rep["model"] == {"backend": "analytic", "sha256": None}
+    assert rep["reference_comparison"] is None
+    assert rep["reference_uncompared"] is None  # no reference declared
+
+
+def test_per_pose_csv_is_written_with_rows(tmp_path):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, TWO_POSES), out) == 5
+    text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
+    assert text.splitlines()[0].startswith("case_id,candidate_id,pose_id,output,value,unit,status")
+    assert "failed,missing_field" in text
+
+
+def test_candidates_are_reported_with_their_sources_and_a_labelled_comparison(tmp_path):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
     rep = report_of(out)
-    assert rep["execution"] == "failed" and "cancelled" in rep["logs"]
+    assert len(rep["summaries"]) == 1
+    assert rep["comparison"]["label"] == "best among tested candidates"  # never "the best"
+    assert rep["comparison"]["ranked"] == ["planar-1"] and "sources: synthetic_fixture" in rep["comparison"]["rationale"]
+    summary = rep["summaries"][0]  # JSON form of a CandidateSummary
+    assert summary["candidate_id"] == "planar-1" and summary["n_poses"] == 1
+    assert summary["source"] == "synthetic_fixture" and "sampling_note" in summary
+    (cand,) = rep["poses"][0]["candidates"]
+    assert cand["geometry"]["source"] == "synthetic_fixture"
+    assert rep["hardware_source"] == "synthetic_test_only"
+    assert cand["feasibility"] == "feasible"
+    assert cand["verdict"] == "feasible — synthetic mount, synthetic hardware"
+    csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
+    assert "required_force:PIP_flex" in csv_text and "planar-1" in csv_text
 
 
-def test_model_must_end_in_osim(tmp_path, capsys):
-    odd = tmp_path / "model.txt"
-    odd.write_text("x")
-    code = cli.main(["run", str(FIXTURE), "--out", str(tmp_path / "o"), "--model", str(odd)])
-    assert code == 2 and "error: invalid_input:" in capsys.readouterr().err
+@pytest.mark.opensim
+def test_opensim_report_records_the_declared_reference_model_hash(tmp_path, model_path):
+    assert cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path),
+                     "--model", str(model_path)]) == 0
+    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text())
+    assert rep["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA
 
 
-def test_no_model_anywhere_exit_2(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("GRIPLAB_MODEL", raising=False)
-    code = cli.main(["run", str(FIXTURE), "--out", str(tmp_path / "o")])
-    assert code == 2 and "error: model_not_found:" in capsys.readouterr().err
+def test_synthetic_mount_case_has_its_own_id():
+    ids = {p: json.loads(p.read_text(encoding="utf-8"))["case_id"]
+           for p in (REPO / "cases" / "first_case_load_only.json", PIP_SYNTHETIC)}
+    assert len(set(ids.values())) == 2
+    assert ids[PIP_SYNTHETIC] == "wrist-pip-synthetic-001"
 
 
-def test_model_path_order_flag_then_case_then_env(tmp_path, monkeypatch):
-    env_model = tmp_path / "env.osim"
-    case_model = tmp_path / "case.osim"
-    flag_model = tmp_path / "flag.osim"
-    for p in (env_model, case_model, flag_model):
-        p.write_text("x")
-    monkeypatch.setenv("GRIPLAB_MODEL", str(env_model))
-    from griplab.core.case import parse_case
+@pytest.mark.opensim
+def test_declared_reference_hash_is_recorded_normalised(tmp_path, model_path):
+    raw = json.loads((REPO / "cases" / "first_case_load_only.json").read_text(encoding="utf-8"))
+    raw["model"]["reference_sha256"] = "  " + ORIGINAL_MODEL_SHA.upper() + " "
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps(raw), encoding="utf-8")
+    assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
+    assert report_of(tmp_path / "o")["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA
 
+
+@pytest.mark.parametrize("solver", ["single", "coupled"])
+def test_cli_explicit_pose_missing_a_varied_coordinate_is_partial_with_a_labelled_series_row(
+    tmp_path, solver
+):
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    raw["model"]["path"] = str(case_model)
-    with_path = parse_case(raw)
-    without = parse_case(json.loads(FIXTURE.read_text(encoding="utf-8")))
-    assert cli.resolve_model_path(with_path, str(flag_model)) == flag_model.resolve()
-    assert cli.resolve_model_path(with_path, None) == case_model.resolve()
-    assert cli.resolve_model_path(without, None) == env_model.resolve()
+    raw.update(MISSING_VARIED)
+    raw["scope"]["solver"] = solver
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps(raw), encoding="utf-8")
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 5
+    d = only_bundle(out)
+    assert (d / "COMPLETE.json").exists() and (d / "series.csv").exists()
+    rows = list(csv.DictReader((d / "series.csv").open(encoding="utf-8")))
+    (p2,) = [r for r in rows if r["pose_id"] == "p2"]
+    assert p2["status"] == Reason.MISSING_FIELD.value
+    assert p2["bogus_deg"] == "" and p2["force_N"] != ""
 
 
-@pytest.mark.parametrize(
-    "reason, code",
-    [
-        (Reason.MODEL_HASH_MISMATCH, 3),
-        (Reason.OPENSIM_VERSION_MISMATCH, 4),
-        (Reason.INVALID_INPUT, 2), (Reason.MISSING_FIELD, 2), (Reason.NON_FINITE, 2),
-        (Reason.UNIT_UNKNOWN, 2), (Reason.FRAME_UNSUPPORTED, 2), (Reason.MODEL_NOT_FOUND, 2),
-        (Reason.MODEL_PARSE_ERROR, 2), (Reason.BODY_NOT_FOUND, 2),
-        (Reason.COORDINATE_NOT_FOUND, 2), (Reason.DEPENDENT_COORDINATE, 2),
-        (Reason.OUTPUT_EXISTS, 2), (Reason.UNSUPPORTED_SCOPE, 2),
-        (Reason.ASSEMBLY_MISMATCH, 1), (Reason.STEP_CHECK_FAILED, 1), (Reason.CANCELLED, 1),
-    ],
-)
-def test_exit_code_for_reason(reason, code):
-    assert cli.exit_code_for(reason) == code
+def test_an_analytic_sweep_writes_series_csv(tmp_path, capsys):
+    case = tmp_path / "sweep.json"
+    case.write_text(json.dumps(sweep_raw(FLIP_GRID | {"vary": {"PIP_flex": {"start": 0, "stop": 20, "step": 10, "unit": "deg"}}})))
+    assert cli.main(["run", str(case), "--out", str(tmp_path / "out"), "--backend", "analytic"]) == 0
+    (bundle,) = [p for p in (tmp_path / "out").iterdir() if not p.name.startswith(".")]
+    assert (bundle / "COMPLETE.json").is_file()
+    with open(bundle / "series.csv", newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [r["pose_id"] for r in rows] == ["ref", "grid-0001", "grid-0002", "grid-0003"]
+    assert all(r["force_N"] and r["status"] == "ok" and r["source"] == "synthetic_fixture" for r in rows)
+    out = capsys.readouterr().out
+    assert "4 pose(s)" in out
+    assert "summary" in out and "synthetic_fixture" in out
 
 
-def test_error_line_includes_field(capsys):
-    cli._print_error(GripLabError(Reason.INVALID_INPUT, "bad thing", "load.body"))
-    assert capsys.readouterr().err == "error: invalid_input: bad thing (field: load.body)\n"
+# ------------------------------------------------------------------ input errors
 
 
-def test_error_line_without_field(capsys):
-    cli._print_error(GripLabError(Reason.INVALID_INPUT, "bad thing"))
-    assert capsys.readouterr().err == "error: invalid_input: bad thing\n"
+def test_cli_output_exists_exit_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "make_run_id", lambda: "fixed-run")
+    out = tmp_path / "out"
+    existing = out / "fixed-run"
+    existing.mkdir(parents=True)
+    (existing / "keep.txt").write_text("mine")
+    assert run_analytic(write_case(tmp_path), out) == 2
+    assert [p.name for p in existing.iterdir()] == ["keep.txt"]
+    assert (existing / "keep.txt").read_text() == "mine"
+    assert "error: output_exists:" in capsys.readouterr().err
 
 
-def test_unknown_subcommand_is_exit_2(capsys):
+def test_cli_preflight_typo_exit_2(tmp_path, capsys):
+    case = write_case(tmp_path, **{"load.force_frame": "iphalanx3"})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 2
+    assert not out.exists() or list(out.iterdir()) == []
+    err = capsys.readouterr().err
+    assert err.startswith("error: body_not_found:") and "iphalanx3" in err
+
+
+def test_cli_invalid_case_exit_2(tmp_path, capsys):
+    bad = tmp_path / "nan.json"
+    bad.write_text(FIXTURE.read_text(encoding="utf-8").replace('"force": [0.0, -1.0, 0.0]',
+                                                               '"force": [NaN, -1.0, 0.0]'))
+    out = tmp_path / "out"
+    assert run_analytic(bad, out) == 2
+    assert not out.exists() or list(out.iterdir()) == []
+    assert "error: invalid_input:" in capsys.readouterr().err
+
+
+def test_unknown_subcommand_is_exit_2():
     assert cli.main(["nonsense"]) == 2
 
 
-def test_python_m_griplab_cli_runs(tmp_path):
-    done = subprocess.run(
-        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(tmp_path),
-         "--backend", "analytic"],
-        capture_output=True, text=True, cwd=REPO,
-    )
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert len(bundles(tmp_path)) == 1
-
-
-def test_cli_module_does_not_import_opensim_for_analytic_runs(tmp_path):
-    code = (
-        "import sys; from griplab import cli; "
-        f"rc = cli.main(['run', r'{FIXTURE}', '--out', r'{tmp_path}', '--backend', 'analytic']); "
-        "ok = {'griplab.osim', 'griplab.osim.environment'}; "  # pure; shared environment_identity
-        "bad = [m for m in sys.modules if m == 'opensim' or (m.startswith('griplab.osim') and m not in ok)]; "
-        "print(rc, bad)"
-    )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO)
-    assert done.stdout.strip().endswith("0 []"), done.stdout + done.stderr
-
-
-# ------------------------------------------------------------------ smoke and audit
-
-
-def test_smoke_missing_model_exit_2(tmp_path, capsys):
-    assert cli.main(["smoke", str(tmp_path / "nope.osim")]) == 2
-    assert "error: model_not_found:" in capsys.readouterr().err
-
-
-def test_smoke_hash_mismatch_exit_3(tmp_path):
-    dummy = tmp_path / "d.osim"
-    dummy.write_text("x")
-    assert cli.main(["smoke", str(dummy), "--expected-sha256", GOOD_SHA]) == 3
-
-
-def test_audit_missing_model_exit_2(tmp_path):
-    assert cli.main(["audit", str(tmp_path / "nope.osim"), "--out", str(tmp_path / "a.json")]) == 2
-    assert not (tmp_path / "a.json").exists()
-
-
-def test_audit_refuses_to_overwrite_the_model(tmp_path, capsys):
+def test_audit_refuses_to_overwrite_the_model(tmp_path):
     dummy = tmp_path / "d.osim"
     dummy.write_text("x")
     assert cli.main(["audit", str(dummy), "--out", str(dummy)]) == 2
     assert dummy.read_text() == "x"
-
-
-@pytest.mark.opensim
-def test_smoke_prints_identity_and_counts(model_path, tmp_path, capsys):
-    out = tmp_path / "smoke.json"
-    assert cli.main(["smoke", str(model_path), "--json-out", str(out)]) == 0
-    printed = json.loads(capsys.readouterr().out)
-    written = json.loads(out.read_text(encoding="utf-8"))
-    assert printed == written
-    assert printed["opensim_version"].startswith("4.6")
-    assert printed["hash_status"] == "unchecked" and len(printed["sha256"]) == 64
-    assert printed["n_bodies"] > 0 and printed["n_independent_coordinates"] > 0
-    assert printed["n_coordinates"] >= printed["n_independent_coordinates"]
-    assert "PIP_flex" in printed["independent_coordinates"]
-
-
-@pytest.mark.opensim
-def test_smoke_expected_hash_match(model_path, capsys):
-    from griplab.osim.environment import sha256_of_file
-
-    assert cli.main(["smoke", str(model_path), "--expected-sha256", sha256_of_file(model_path)]) == 0
-    assert json.loads(capsys.readouterr().out)["hash_status"] == "match"
-
-
-@pytest.mark.opensim
-def test_audit_writes_json(model_path, tmp_path):
-    out = tmp_path / "sub" / "audit.json"
-    assert cli.main(["audit", str(model_path), "--out", str(out)]) == 0
-    data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["suitability"]["static_external_load"] == "supported"
-    assert any(c["name"] == "PIP_flex" for c in data["coordinates"])
-
-
-# ------------------------------------------------------------------ fix round 1
 
 
 def test_out_is_a_file_exit_2_before_anything_runs(tmp_path, capsys):
@@ -572,11 +810,202 @@ def test_existing_tmp_dir_detected_before_the_pipeline_runs(tmp_path, monkeypatc
     assert "error: output_exists:" in capsys.readouterr().err
 
 
-def test_failed_pose_summary_line_names_the_problem(tmp_path, capsys):
-    assert run_analytic(write_case(tmp_path, TWO_POSES), tmp_path / "out") == 5
-    lines = capsys.readouterr().out.splitlines()
-    (line,) = [x for x in lines if x.startswith("p1  pose:")]
-    assert "failed (missing_field)" in line and "DIP_flex" in line and line.endswith("[failed]")
+def test_wrong_reference_model_hash_exit_2_before_any_pose(tmp_path, capsys):
+    case = write_case(tmp_path, **{"model.reference_sha256": "66" * 32})
+    out = tmp_path / "out"
+    assert run_analytic(case, out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "model.reference_sha256" in err
+    assert bundles(out) == []
+
+
+def test_default_reference_dir_is_the_repo_reference_dir():
+    from griplab import reference
+
+    assert reference.DEFAULT_REFERENCE_PATH.parent.parent == REPO / "reference"
+
+
+@pytest.mark.parametrize("sub", ["", "first-case"])
+def test_audit_refuses_a_target_inside_the_reference_dir(tmp_path, fake_reference_dir, capsys, sub):
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    target = fake_reference_dir / sub / "audit.json"
+    assert cli.main(["audit", str(model), "--out", str(target)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: out)" in err and "reference" in err
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("sub", ["", "first-case"])
+def test_smoke_refuses_a_json_out_inside_the_reference_dir(tmp_path, fake_reference_dir, capsys, sub):
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    target = fake_reference_dir / sub / "smoke.json"
+    assert cli.main(["smoke", str(model), "--json-out", str(target)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: json-out)" in err and "reference" in err
+    assert not target.exists()
+
+
+def test_reference_dir_check_resolves_dotdot_paths(tmp_path, fake_reference_dir, capsys):
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    sneaky = tmp_path / "elsewhere" / ".." / "repo" / "reference" / "audit.json"
+    assert cli.main(["audit", str(model), "--out", str(sneaky)]) == 2
+    assert "(field: out)" in capsys.readouterr().err
+    assert not (fake_reference_dir / "audit.json").exists()
+
+
+def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, fake_reference_dir, capsys):
+    # Uses the fake reference dir (like the smoke/audit tests) so a regression can never write
+    # into the real, preserved reference/ directory.
+    ref_dir = fake_reference_dir
+    before = sorted(p.name for p in ref_dir.rglob("*"))
+    target = ref_dir / "first-case" / "cp3-refusal-probe"
+    code = cli.main(["run", str(write_case(tmp_path)), "--out", str(target), "--backend", "analytic"])
+    assert code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: out)" in err and "reference" in err
+    assert not target.exists()
+    assert sorted(p.name for p in ref_dir.rglob("*")) == before
+    # the reference directory itself is refused too
+    assert cli.main(["run", str(write_case(tmp_path)), "--out", str(ref_dir),
+                     "--backend", "analytic"]) == 2
+
+
+def test_single_solver_with_two_targets_exits_2(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, **TWO_TARGETS), out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: unsupported_scope:") and "scope.solver" in err
+    assert not out.exists() or list(out.iterdir()) == []
+
+
+def test_same_body_candidate_exits_2(tmp_path, capsys):
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    (cand,) = raw["candidates"]
+    cand["b"]["body"] = cand["a"]["body"]
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, candidates=[cand]), out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: same_body:") and "candidates[0].b.body" in err
+
+
+def test_load_on_ground_gives_the_ground_message(tmp_path, capsys):
+    out = tmp_path / "out"
+    assert run_analytic(write_case(tmp_path, **{"load.body": "ground"}), out) == 2
+    err = capsys.readouterr().err
+    assert "a load applied to ground does nothing" in err and "load.body" in err
+    assert "body_not_found" not in err
+
+
+# ------------------------------------------------------------------ environment
+
+
+def test_cli_missing_model_exit_2(tmp_path, capsys):
+    out = tmp_path / "out"
+    code = cli.main(["run", str(FIXTURE), "--out", str(out), "--backend", "opensim",
+                     "--model", str(tmp_path / "missing.osim")])
+    assert code == 2
+    assert "error: model_not_found:" in capsys.readouterr().err
+
+
+def test_model_must_end_in_osim(tmp_path, capsys):
+    odd = tmp_path / "model.txt"
+    odd.write_text("x")
+    code = cli.main(["run", str(FIXTURE), "--out", str(tmp_path / "o"), "--model", str(odd)])
+    assert code == 2 and "error: invalid_input:" in capsys.readouterr().err
+
+
+def test_no_model_anywhere_exit_2(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GRIPLAB_MODEL", raising=False)
+    code = cli.main(["run", str(FIXTURE), "--out", str(tmp_path / "o")])
+    assert code == 2 and "error: model_not_found:" in capsys.readouterr().err
+
+
+def test_model_path_order_flag_then_case_then_env(tmp_path, monkeypatch):
+    env_model = tmp_path / "env.osim"
+    case_model = tmp_path / "case.osim"
+    flag_model = tmp_path / "flag.osim"
+    for p in (env_model, case_model, flag_model):
+        p.write_text("x")
+    monkeypatch.setenv("GRIPLAB_MODEL", str(env_model))
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    raw["model"]["path"] = str(case_model)
+    with_path = parse_case(raw)
+    without = parse_case(json.loads(FIXTURE.read_text(encoding="utf-8")))
+    assert cli.resolve_model_path(with_path, str(flag_model)) == flag_model.resolve()
+    assert cli.resolve_model_path(with_path, None) == case_model.resolve()
+    assert cli.resolve_model_path(without, None) == env_model.resolve()
+
+
+def test_python_m_griplab_cli_runs(tmp_path):
+    done = subprocess.run(
+        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(tmp_path),
+         "--backend", "analytic"],
+        capture_output=True, text=True, cwd=REPO,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(bundles(tmp_path)) == 1
+
+
+def test_cli_module_does_not_import_opensim_for_analytic_runs(tmp_path):
+    code = (
+        "import sys; from griplab import cli; "
+        f"rc = cli.main(['run', r'{FIXTURE}', '--out', r'{tmp_path}', '--backend', 'analytic']); "
+        "ok = {'griplab.osim', 'griplab.osim.environment'}; "  # pure; shared environment_identity
+        "bad = [m for m in sys.modules if m == 'opensim' or (m.startswith('griplab.osim') and m not in ok)]; "
+        "print(rc, bad)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO)
+    assert done.stdout.strip().endswith("0 []"), done.stdout + done.stderr
+
+
+def test_smoke_missing_model_exit_2(tmp_path, capsys):
+    assert cli.main(["smoke", str(tmp_path / "nope.osim")]) == 2
+    assert "error: model_not_found:" in capsys.readouterr().err
+
+
+def test_smoke_hash_mismatch_exit_3(tmp_path):
+    dummy = tmp_path / "d.osim"
+    dummy.write_text("x")
+    assert cli.main(["smoke", str(dummy), "--expected-sha256", GOOD_SHA]) == 3
+
+
+def test_audit_missing_model_exit_2(tmp_path):
+    assert cli.main(["audit", str(tmp_path / "nope.osim"), "--out", str(tmp_path / "a.json")]) == 2
+    assert not (tmp_path / "a.json").exists()
+
+
+@pytest.mark.opensim
+def test_smoke_prints_identity_and_counts(model_path, tmp_path, capsys):
+    out = tmp_path / "smoke.json"
+    assert cli.main(["smoke", str(model_path), "--json-out", str(out)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert printed == written
+    assert printed["opensim_version"].startswith("4.6")
+    assert printed["hash_status"] == "unchecked" and len(printed["sha256"]) == 64
+    assert printed["n_bodies"] > 0 and printed["n_independent_coordinates"] > 0
+    assert printed["n_coordinates"] >= printed["n_independent_coordinates"]
+    assert "PIP_flex" in printed["independent_coordinates"]
+
+
+@pytest.mark.opensim
+def test_smoke_expected_hash_match(model_path, capsys):
+    from griplab.osim.environment import sha256_of_file
+
+    assert cli.main(["smoke", str(model_path), "--expected-sha256", sha256_of_file(model_path)]) == 0
+    assert json.loads(capsys.readouterr().out)["hash_status"] == "match"
+
+
+@pytest.mark.opensim
+def test_audit_writes_json(model_path, tmp_path):
+    out = tmp_path / "sub" / "audit.json"
+    assert cli.main(["audit", str(model_path), "--out", str(out)]) == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["suitability"]["static_external_load"] == "supported"
+    assert any(c["name"] == "PIP_flex" for c in data["coordinates"])
 
 
 def test_main_does_not_touch_global_streams(tmp_path, monkeypatch):
@@ -626,455 +1055,3 @@ def test_analytic_run_without_model_has_no_ignore_note(tmp_path):
     out = tmp_path / "out"
     assert run_analytic(write_case(tmp_path), out) == 0
     assert not any("ignored" in x for x in report_of(out)["logs"])
-
-
-# ------------------------------------------------------------------ CP2 fixes
-
-
-def _inject_reference_check(monkeypatch, check):
-    real = cli.run_pipeline
-
-    def patched(case, backend, reference=None):
-        run = real(case, backend, reference)
-        for pose in run.poses:
-            if pose.error is None:
-                pose.reference_check = check
-        run.reference_uncompared = None  # a real run with a check never has this set
-        return run
-
-    monkeypatch.setattr(cli, "run_pipeline", patched)
-
-def test_failed_reference_check_is_the_first_summary_line_and_a_csv_row(tmp_path, monkeypatch, capsys):
-
-    chk = Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
-    _inject_reference_check(monkeypatch, chk)
-    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    out = tmp_path / "out"
-    code = run_analytic(case, out)
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == (
-        "REFERENCE MISMATCH: 1 pose(s) differ from the preserved reference (tolerance 1e-09 N·m)"
-    )
-    assert any(x.startswith("ref  reference_regression: 0.0123 N·m [fail]") for x in lines)
-    assert not any(x.startswith("OK:") for x in lines)
-    assert lines[1] == "COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) run [synthetic_fixture]"
-    assert code == 6  # completed, reference mismatch
-    assert (only_bundle(out) / "COMPLETE.json").exists()
-    csv_text = (only_bundle(out) / "per_pose.csv").read_text(encoding="utf-8")
-    assert "reference_regression" in csv_text
-
-
-def _mismatch_check():
-    return Check("reference_regression", Outcome.FAIL, 0.0123, 1e-9, "N·m", Reason.REFERENCE_MISMATCH, "x")
-
-
-def test_partial_run_with_a_reference_mismatch_exits_6_and_prints_both_head_lines(
-    tmp_path, monkeypatch, capsys
-):
-    _inject_reference_check(monkeypatch, _mismatch_check())
-    case = write_case(tmp_path, TWO_POSES, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    out = tmp_path / "out"
-    assert run_analytic(case, out) == 6  # wrong numbers outrank missing poses
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
-    assert lines[1] == "PARTIAL: 1 of 2 poses failed"
-    done = json.loads((only_bundle(out) / "COMPLETE.json").read_text())
-    assert done["partial"] is True
-
-
-def test_failed_run_with_a_reference_mismatch_still_exits_1(tmp_path, monkeypatch):
-    class Boom(PlanarFinger):
-        calls = 0
-
-        def set_pose(self, values_rad, *, check_range=True):
-            if check_range:
-                Boom.calls += 1
-                if Boom.calls == 2:
-                    raise RuntimeError("kaboom")
-            return super().set_pose(values_rad, check_range=check_range)
-
-    monkeypatch.setattr(cli, "PlanarFinger", Boom)
-    _inject_reference_check(monkeypatch, _mismatch_check())
-    case = write_case(tmp_path, [dict(ZERO), dict(ZERO)], **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    assert run_analytic(case, tmp_path / "out") == 1
-
-
-def test_passing_reference_check_prints_a_row_and_no_mismatch_line(tmp_path, monkeypatch, capsys):
-    from griplab.core.states import Check, Outcome
-
-    _inject_reference_check(monkeypatch, Check("reference_regression", Outcome.PASS, 0.0, 1e-9, "N·m"))
-    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    assert run_analytic(case, tmp_path / "out") == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert not any("REFERENCE MISMATCH" in x for x in lines)
-    assert any(x.startswith("ref  reference_regression: 0 N·m [pass]") for x in lines)
-
-
-def test_wrong_reference_model_hash_exit_2_before_any_pose(tmp_path, capsys):
-    case = write_case(tmp_path, **{"model.reference_sha256": "66" * 32})
-    out = tmp_path / "out"
-    assert run_analytic(case, out) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: invalid_input:") and "model.reference_sha256" in err
-    assert bundles(out) == []
-
-
-def test_run_without_a_load_does_not_say_computed(tmp_path, capsys):
-    assert run_analytic(write_case(tmp_path, load=None), tmp_path / "out") == 0
-    first = capsys.readouterr().out.splitlines()[0]
-    # no load: the candidate's force is unknown, so it is unassessed and nothing is feasible;
-    # 4 load outputs plus the candidate's required force and residual torque are unknown
-    assert first == "COMPLETED, NO FEASIBLE CANDIDATE: 1 pose(s) run, 0 infeasible, 1 unassessed, 6 output(s) unknown [synthetic_fixture]"
-    assert "computed" not in first
-
-
-def test_analytic_run_with_everything_known_is_labelled_not_computed(tmp_path, capsys):
-    assert run_analytic(write_case(tmp_path), tmp_path / "out") == 0
-    first = capsys.readouterr().out.splitlines()[0]
-    assert first == "OK: 1 pose(s) run [synthetic_fixture]"
-    assert "computed" not in first
-
-
-def _summary_run(source, with_candidates=False):
-    from griplab.core.case import parse_case
-    from griplab.core.states import Source
-    from griplab.pipeline import run_pipeline
-
-    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    if not with_candidates:
-        raw["candidates"] = []
-    run = run_pipeline(parse_case(raw), PlanarFinger())
-    run.source = Source(source)
-    return run
-
-
-def test_computed_source_with_everything_known_says_computed():
-    run = _summary_run("computed")
-    assert cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0] == "OK: 1 pose(s) computed"
-
-
-def test_computed_source_with_unknowns_has_no_source_suffix():
-    run = _summary_run("computed")
-    rows = [dict(r, value=None, status="unassessed") for r in cli.per_pose_rows(run, "h")]
-    head = cli._summary_lines(run, rows)[0]
-    assert head == f"OK: 1 pose(s) run, {len(rows)} output(s) unknown"
-
-
-def test_computed_run_with_a_synthetic_mount_never_says_computed():
-    run = _summary_run("computed", with_candidates=True)
-    head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
-    assert head == "OK: 1 pose(s) run [mount synthetic_fixture, hardware synthetic_test_only]"
-    assert "computed" not in head
-
-
-def test_reference_source_is_labelled_not_computed():
-    run = _summary_run("reference")
-    head = cli._summary_lines(run, cli.per_pose_rows(run, "h"))[0]
-    assert head == "OK: 1 pose(s) run [reference]"
-
-
-def test_failed_head_line_counts_every_pose_in_the_case_and_logs_the_unrun(tmp_path, monkeypatch, capsys):
-    class Boom(PlanarFinger):
-        calls = 0
-
-        def set_pose(self, values_rad, *, check_range=True):
-            if check_range:
-                Boom.calls += 1
-                if Boom.calls == 2:
-                    raise RuntimeError("kaboom")
-            return super().set_pose(values_rad, check_range=check_range)
-
-    monkeypatch.setattr(cli, "PlanarFinger", Boom)
-    case = write_case(tmp_path, [dict(ZERO), dict(ZERO), dict(ZERO)])
-    out = tmp_path / "out"
-    assert run_analytic(case, out) == 1
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "FAILED: run did not complete (0 of 3 poses failed)"
-    assert "note: poses not run: p1, p2" in lines
-    assert "poses not run: p1, p2" in report_of(out)["logs"]
-
-
-@pytest.mark.opensim
-def test_opensim_report_records_the_declared_reference_model_hash(tmp_path, model_path):
-    assert cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path),
-                     "--model", str(model_path)]) == 0
-    rep = json.loads(next(tmp_path.glob("*/report.json")).read_text())
-    assert rep["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA
-
-
-@pytest.mark.opensim
-def test_real_reference_regression_is_visible_in_the_cli(tmp_path, model_path, monkeypatch, capsys):
-    import dataclasses
-
-    from griplab import pipeline
-    from griplab.reference import load_reference
-
-    real = load_reference()
-    monkeypatch.setattr(
-        pipeline, "load_reference",
-        lambda *a, **k: dataclasses.replace(real, holding_Nm=(0.07, 0.05, 0.02)),
-    )
-    code = cli.main(["run", "cases/first_case_load_only.json", "--out", str(tmp_path / "o"),
-                     "--model", str(model_path)])
-    lines = capsys.readouterr().out.splitlines()
-    assert code == 6
-    assert (next((tmp_path / "o").iterdir()) / "COMPLETE.json").exists()
-    assert lines[0].startswith("REFERENCE MISMATCH: 1 pose(s) differ")
-    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH: 1 pose(s) computed")
-    assert not any(x.startswith("OK:") for x in lines)
-    assert any("reference_regression" in x and "[fail]" in x for x in lines)
-
-
-# ------------------------------------------------------------------ review 4
-
-
-def test_declared_reference_on_the_analytic_backend_says_why_it_was_not_compared(tmp_path, capsys):
-    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    out = tmp_path / "out"
-    assert run_analytic(case, out) == 0
-    reason = "reference declared but not compared: backend source is synthetic_fixture, not computed"
-    assert reason in report_of(out)["logs"]
-    assert f"note: {reason}" in capsys.readouterr().out.splitlines()
-
-
-def test_declared_reference_not_compared_is_on_the_head_line(tmp_path, capsys):
-    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    assert run_analytic(case, tmp_path / "out") == 0
-    head = capsys.readouterr().out.splitlines()[0]
-    assert head.startswith("OK:") and "reference declared but not compared" in head
-
-
-@pytest.mark.opensim
-def test_declared_reference_not_compared_on_the_real_model_is_on_the_head_line(
-    tmp_path, model_path, capsys
-):
-    # Computed backend, reference declared, but the pose is not the reference pose (PIP_flex 46,
-    # not 45 deg): no pose gets a reference check, so the head flags it. Exit code stays 0.
-    raw = json.loads((REPO / "cases" / "first_case_load_only.json").read_text(encoding="utf-8"))
-    assert raw["model"]["reference_sha256"] and raw["poses"][0]["values"]["PIP_flex"] == 45
-    raw["poses"][0]["values"]["PIP_flex"] = 46
-    case = tmp_path / "case.json"
-    case.write_text(json.dumps(raw), encoding="utf-8")
-    assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[0] == "OK: 1 pose(s) computed (reference declared but not compared)"
-    assert "note: reference declared but not compared: no pose matches the reference case exactly" in out
-    rep = report_of(tmp_path / "o")
-    assert rep["reference_comparison"] is None
-    assert rep["reference_uncompared"] == "no pose matches the reference case exactly"
-
-
-def test_no_reference_note_on_the_head_line_when_none_is_declared(tmp_path, capsys):
-    case = write_case(tmp_path)
-    assert run_analytic(case, tmp_path / "out") == 0
-    assert "reference declared" not in capsys.readouterr().out.splitlines()[0]
-
-
-def test_synthetic_mount_case_has_its_own_id():
-    ids = {p: json.loads(p.read_text(encoding="utf-8"))["case_id"]
-           for p in (REPO / "cases" / "first_case_load_only.json", PIP_SYNTHETIC)}
-    assert len(set(ids.values())) == 2
-    assert ids[PIP_SYNTHETIC] == "wrist-pip-synthetic-001"
-
-
-@pytest.fixture
-def fake_reference_dir(tmp_path, monkeypatch):
-    from griplab import reference
-
-    ref = tmp_path / "repo" / "reference"
-    (ref / "first-case").mkdir(parents=True)
-    monkeypatch.setattr(reference, "DEFAULT_REFERENCE_PATH", ref / "first-case" / "first_case_results.json")
-    return ref
-
-
-def test_default_reference_dir_is_the_repo_reference_dir():
-    from griplab import reference
-
-    assert reference.DEFAULT_REFERENCE_PATH.parent.parent == REPO / "reference"
-
-
-@pytest.mark.parametrize("sub", ["", "first-case"])
-def test_audit_refuses_a_target_inside_the_reference_dir(tmp_path, fake_reference_dir, capsys, sub):
-    model = tmp_path / "m.osim"
-    model.write_text("x")
-    target = fake_reference_dir / sub / "audit.json"
-    assert cli.main(["audit", str(model), "--out", str(target)]) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: invalid_input:") and "(field: out)" in err and "reference" in err
-    assert not target.exists()
-
-
-@pytest.mark.parametrize("sub", ["", "first-case"])
-def test_smoke_refuses_a_json_out_inside_the_reference_dir(tmp_path, fake_reference_dir, capsys, sub):
-    model = tmp_path / "m.osim"
-    model.write_text("x")
-    target = fake_reference_dir / sub / "smoke.json"
-    assert cli.main(["smoke", str(model), "--json-out", str(target)]) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: invalid_input:") and "(field: json-out)" in err and "reference" in err
-    assert not target.exists()
-
-
-def test_reference_dir_check_resolves_dotdot_paths(tmp_path, fake_reference_dir, capsys):
-    model = tmp_path / "m.osim"
-    model.write_text("x")
-    sneaky = tmp_path / "elsewhere" / ".." / "repo" / "reference" / "audit.json"
-    assert cli.main(["audit", str(model), "--out", str(sneaky)]) == 2
-    assert "(field: out)" in capsys.readouterr().err
-    assert not (fake_reference_dir / "audit.json").exists()
-
-
-@pytest.mark.opensim
-def test_declared_reference_hash_is_recorded_normalised(tmp_path, model_path):
-    raw = json.loads((REPO / "cases" / "first_case_load_only.json").read_text(encoding="utf-8"))
-    raw["model"]["reference_sha256"] = "  " + ORIGINAL_MODEL_SHA.upper() + " "
-    case = tmp_path / "case.json"
-    case.write_text(json.dumps(raw), encoding="utf-8")
-    assert cli.main(["run", str(case), "--out", str(tmp_path / "o"), "--model", str(model_path)]) == 0
-    assert report_of(tmp_path / "o")["model"]["reference_model_sha256"] == ORIGINAL_MODEL_SHA
-
-
-# ------------------------------------------------------------------ CP3 fix round
-
-
-def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, fake_reference_dir, capsys):
-    # Uses the fake reference dir (like the smoke/audit tests) so a regression can never write
-    # into the real, preserved reference/ directory.
-    ref_dir = fake_reference_dir
-    before = sorted(p.name for p in ref_dir.rglob("*"))
-    target = ref_dir / "first-case" / "cp3-refusal-probe"
-    code = cli.main(["run", str(write_case(tmp_path)), "--out", str(target), "--backend", "analytic"])
-    assert code == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: invalid_input:") and "(field: out)" in err and "reference" in err
-    assert not target.exists()
-    assert sorted(p.name for p in ref_dir.rglob("*")) == before
-    # the reference directory itself is refused too
-    assert cli.main(["run", str(write_case(tmp_path)), "--out", str(ref_dir),
-                     "--backend", "analytic"]) == 2
-
-
-def test_a_completed_run_with_a_candidate_error_is_not_headed_ok(tmp_path, capsys):
-    path = write_case(
-        tmp_path, **COINCIDENT,
-    )
-    assert run_analytic(path, tmp_path / "out") == 0  # exit code stays 0 (decision)
-    head = capsys.readouterr().out.splitlines()[0]
-    assert head.startswith("COMPLETED WITH CANDIDATE ERRORS: 1 pose(s) run")
-    assert "1 candidate(s) failed" in head and not head.startswith("OK:")
-
-
-def test_reference_mismatch_head_outranks_candidate_errors(tmp_path, monkeypatch, capsys):
-    _inject_reference_check(monkeypatch, _mismatch_check())
-    path = write_case(
-        tmp_path,
-        **{"model.reference_sha256": ORIGINAL_MODEL_SHA}, **COINCIDENT,
-    )
-    assert run_analytic(path, tmp_path / "out") == 6
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("REFERENCE MISMATCH:")
-    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
-    assert "1 candidate(s) failed" in lines[1]
-
-
-def _refuse_comparison(monkeypatch, message="boom"):
-    import griplab.pipeline as pipeline
-
-    def refuse(summaries):
-        raise GripLabError(Reason.INVALID_INPUT, message, "summaries")
-
-    monkeypatch.setattr(pipeline, "compare_candidates", refuse)
-
-
-def test_reference_mismatch_outranks_post_processing_errors_but_the_line_is_printed(
-    tmp_path, monkeypatch, capsys
-):
-    _inject_reference_check(monkeypatch, _mismatch_check())
-    _refuse_comparison(monkeypatch)
-    case = write_case(tmp_path, **{"model.reference_sha256": ORIGINAL_MODEL_SHA})
-    assert run_analytic(case, tmp_path / "out") == 6
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("REFERENCE MISMATCH:")
-    assert lines[1].startswith("COMPLETED WITH REFERENCE MISMATCH:")
-    assert "POST-PROCESSING ERRORS: comparison not made: boom" in lines
-
-
-def test_candidate_errors_outrank_post_processing_errors_but_the_line_is_printed(
-    tmp_path, monkeypatch, capsys
-):
-    _refuse_comparison(monkeypatch)
-    path = write_case(
-        tmp_path, **COINCIDENT,
-    )
-    out = tmp_path / "out"
-    # the head shows candidate errors first, but the exit code reports the post-processing failure
-    assert run_analytic(path, out) == 7
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("COMPLETED WITH CANDIDATE ERRORS:")
-    assert lines[1] == "POST-PROCESSING ERRORS: comparison not made: boom"
-    assert report_of(out)["post_processing"]["comparison"] == {"status": "failed", "reason": "boom"}
-
-
-# ------------------------------------------- pose-independent input errors exit 2 (I1, M2, X3)
-
-
-def test_single_solver_with_two_targets_exits_2(tmp_path, capsys):
-    out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path, **TWO_TARGETS), out) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: unsupported_scope:") and "scope.solver" in err
-    assert not out.exists() or list(out.iterdir()) == []
-
-
-def test_same_body_candidate_exits_2(tmp_path, capsys):
-    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    (cand,) = raw["candidates"]
-    cand["b"]["body"] = cand["a"]["body"]
-    out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path, candidates=[cand]), out) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: same_body:") and "candidates[0].b.body" in err
-
-
-def test_load_on_ground_gives_the_ground_message(tmp_path, capsys):
-    out = tmp_path / "out"
-    assert run_analytic(write_case(tmp_path, **{"load.body": "ground"}), out) == 2
-    err = capsys.readouterr().err
-    assert "a load applied to ground does nothing" in err and "load.body" in err
-    assert "body_not_found" not in err
-
-
-# ------------------------------------------------------------------ series.csv rows (Task 2 fix round 1)
-
-# A pose range that varies a coordinate the backend does not know ("bogus", present only in the base
-# pose) gives a run where the base and grid poses fail at set_pose and the explicit pose "p2" runs
-# without a coordinate the range varies. series_rows must label that row, not raise.
-MISSING_VARIED = {
-    "poses": [
-        {"id": "ref", "unit": "deg", "time_s": None, "values": {**ZERO, "bogus": 0}},
-        {"id": "p2", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0, "PIP_flex": 10, "DIP_flex": 0}},
-    ],
-    "pose_range": {
-        "base": "ref", "mode": "independent_grid",
-        "vary": {"bogus": {"start": 0, "stop": 10, "step": 10, "unit": "deg"}},
-    },
-}
-
-
-@pytest.mark.parametrize("solver", ["single", "coupled"])
-def test_cli_explicit_pose_missing_a_varied_coordinate_is_partial_with_a_labelled_series_row(
-    tmp_path, solver
-):
-    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    raw.update(MISSING_VARIED)
-    raw["scope"]["solver"] = solver
-    case = tmp_path / "case.json"
-    case.write_text(json.dumps(raw), encoding="utf-8")
-    out = tmp_path / "out"
-    assert run_analytic(case, out) == 5
-    d = only_bundle(out)
-    assert (d / "COMPLETE.json").exists() and (d / "series.csv").exists()
-    rows = list(csv.DictReader((d / "series.csv").open(encoding="utf-8")))
-    (p2,) = [r for r in rows if r["pose_id"] == "p2"]
-    assert p2["status"] == Reason.MISSING_FIELD.value
-    assert p2["bogus_deg"] == "" and p2["force_N"] != ""

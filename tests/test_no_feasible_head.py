@@ -16,6 +16,7 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 from griplab.pipeline import per_pose_rows, run_pipeline
+from fixtures.helpers import run_cli_analytic
 from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_analytic
 
 NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
@@ -32,12 +33,8 @@ def _hw(**changes):
 
 
 def _run(tmp_path, raw, name, capsys):
-    case = tmp_path / f"{name}.json"
-    case.write_text(json.dumps(raw))
-    out = tmp_path / f"out-{name}"
-    code = cli.main(["run", str(case), "--out", str(out), "--backend", "analytic"])
-    lines = capsys.readouterr().out.splitlines()
-    (bundle,) = [p for p in out.iterdir() if not p.name.startswith(".")]
+    code, lines = run_cli_analytic(tmp_path, raw, name, capsys)
+    (bundle,) = [p for p in (tmp_path / f"out-{name}").iterdir() if not p.name.startswith(".")]
     return code, lines, json.loads((bundle / "report.json").read_text(encoding="utf-8"))
 
 

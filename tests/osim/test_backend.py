@@ -150,8 +150,10 @@ def test_dependent_coordinate_as_target_rejected(backend, first_case):
 
 
 def test_range_boundaries_accepted(backend, first_case):   # stored limits are rounded; 1e-6 rad slack
-    backend.set_pose(dict(first_case.poses[0].values_rad, PIP_flex=math.radians(-5)))
-    backend.set_pose(dict(first_case.poses[0].values_rad, deviation=math.radians(35)))
+    for name, bound_deg in (("PIP_flex", -5), ("deviation", 35)):
+        asked = dict(first_case.poses[0].values_rad, **{name: math.radians(bound_deg)})
+        got = backend.set_pose(asked)
+        assert got[name] == pytest.approx(math.radians(bound_deg), abs=1e-9)
 
 
 # --- protocol details (mirroring the analytic backend) -------------------------------------------

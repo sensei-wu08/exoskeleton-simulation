@@ -8,12 +8,12 @@ Geometry used below (planar finger at MCP 0, PIP 30, DIP 20 deg, probed once):
 import copy
 import csv
 import json
-import math
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from fixtures.helpers import ComputedFinger
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
@@ -22,7 +22,7 @@ from griplab.core.case import load_case, parse_case
 from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
 from griplab.pipeline import per_pose_rows, run_pipeline
 from griplab.core.sweep import series_rows
-from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256, to_jsonable
+from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256
 
 REPO = Path(__file__).resolve().parent.parent
 POSE = {"MCP2_flex": 0, "PIP_flex": 30, "DIP_flex": 20}
@@ -291,29 +291,25 @@ def test_single_joint_runs_keep_their_zero_leverage_warnings():
 # ------------------------------------------------------------------ Ruling 3: source labels
 
 
-class _ComputedFinger(PlanarFinger):
-    source = Source.COMPUTED
-
-
 def test_coupled_source_is_the_weakest_of_the_mounts_and_the_hardware():
     run = run_pipeline(coupled_analytic_case(), PlanarFinger())
     assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
     # a computed backend with synthetic mounts: still synthetic
-    run = run_pipeline(coupled_analytic_case(), _ComputedFinger())
+    run = run_pipeline(coupled_analytic_case(), ComputedFinger())
     assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
     # computed mounts with synthetic hardware: synthetic (the ratings are invented)
     raw = coupled_raw()
     for c in raw["candidates"]:
         c["source"] = "computed"
-    run = run_of(raw, _ComputedFinger())
+    run = run_of(raw, ComputedFinger())
     assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
     # computed mounts with real (non-synthetic) hardware: computed
     raw["hardware"]["source"] = "vendor datasheet"
-    run = run_of(raw, _ComputedFinger())
+    run = run_of(raw, ComputedFinger())
     assert coupled_of(run).source is Source.COMPUTED
     # one synthetic mount among computed ones weakens the set
     raw["candidates"][0]["source"] = "synthetic_fixture"
-    run = run_of(raw, _ComputedFinger())
+    run = run_of(raw, ComputedFinger())
     assert coupled_of(run).source is Source.SYNTHETIC_FIXTURE
 
 

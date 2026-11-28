@@ -53,5 +53,3 @@ DIP_DORSAL = _seed(
 MCP_DORSAL = _seed(
     "mcp-dorsal", "metacarpal2", (-0.014, -0.050, 0.045), "Iphalanx1", (-0.010, -0.015, 0.008)
 )
-
-seed_candidate = PIP_DORSAL

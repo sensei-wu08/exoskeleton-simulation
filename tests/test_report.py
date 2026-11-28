@@ -224,7 +224,7 @@ def test_build_report_copies_partial_and_failed_count():
 
 
 def test_report_is_strict_json_serialisable(rep):
-    json.dumps(rep, allow_nan=False)
+    assert json.loads(json.dumps(rep, allow_nan=False)) == rep
 
 
 def test_snapshot_and_hash(rep):

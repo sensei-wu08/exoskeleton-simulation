@@ -1,0 +1,60 @@
+"""Test helpers shared by more than one test module (one copy each)."""
+import json
+
+from griplab import cli
+from griplab.core.analytic import PlanarFinger
+from griplab.core.states import GripLabError, Reason, Source
+
+
+class ComputedFinger(PlanarFinger):
+    """The analytic finger, but labelled as a computed backend (tests the source labels)."""
+
+    source = Source.COMPUTED
+
+
+class BoomFinger(PlanarFinger):
+    """Raises `exc` on the `on_call`-th pipeline pose call (1-based).
+
+    Only calls with check_range=True count: those are the pipeline's own pose calls, not
+    the finite-difference ones.
+    """
+
+    def __init__(self, exc, on_call):
+        super().__init__()
+        self._exc, self._on_call, self._calls = exc, on_call, 0
+
+    def set_pose(self, values_rad, *, check_range=True):
+        if check_range:
+            self._calls += 1
+            if self._calls == self._on_call:
+                raise self._exc
+        return super().set_pose(values_rad, check_range=check_range)
+
+
+def set_dotted(raw: dict, overrides: dict) -> dict:
+    """Set raw["a"]["b"] = value for each {"a.b": value}; returns raw."""
+    for dotted, value in overrides.items():
+        node = raw
+        *parents, last = dotted.split(".")
+        for key in parents:
+            node = node[key]
+        node[last] = value
+    return raw
+
+
+def refuse_comparison(monkeypatch, message="boom"):
+    """Make the pipeline's candidate comparison raise INVALID_INPUT(message)."""
+    import griplab.pipeline as pipeline
+
+    def refuse(summaries):
+        raise GripLabError(Reason.INVALID_INPUT, message, "summaries")
+
+    monkeypatch.setattr(pipeline, "compare_candidates", refuse)
+
+
+def run_cli_analytic(tmp_path, raw, name, capsys):
+    """Write `raw` as a case, run the CLI on the analytic backend, return (exit code, stdout lines)."""
+    case = tmp_path / f"{name}.json"
+    case.write_text(json.dumps(raw))
+    code = cli.main(["run", str(case), "--out", str(tmp_path / f"out-{name}"), "--backend", "analytic"])
+    return code, capsys.readouterr().out.splitlines()
