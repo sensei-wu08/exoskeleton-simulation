@@ -41,7 +41,6 @@ from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
-from griplab.results import POST_PROCESSING_STEPS
 from griplab.pipeline import (
     COUPLED_ROW_PREFIX,
     DASH,
@@ -62,6 +61,7 @@ from griplab.report import (
     to_jsonable,
     write_bundle,
 )
+from griplab.results import POST_PROCESSING_STEPS
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this

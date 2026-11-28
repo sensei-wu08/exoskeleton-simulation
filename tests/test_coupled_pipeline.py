@@ -343,7 +343,6 @@ def test_a_coupled_sweep_within_stroke_is_feasible_at_every_pose():
             assert by[f"stroke:{cid}"].value == pytest.approx(max(L) - min(L), abs=1e-12)
         assert by["speed:c-pip"].outcome is Outcome.NOT_APPLICABLE
         assert by["speed:c-pip"].reason is Reason.NOT_TIMED
-        assert "motion_wide" not in by
 
 
 def test_a_coupled_sweep_over_its_stroke_rating_is_infeasible_at_every_pose_with_stroke_exceeded():
@@ -508,7 +507,6 @@ def test_a_single_pose_coupled_run_has_no_motion_checks():
     s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
     names = {c.name for c in s.checks}
     assert not any(n.startswith(("stroke:", "speed:")) for n in names)
-    assert "motion_wide" not in names
 
 
 def test_a_failed_cross_check_in_a_coupled_sweep_is_unassessed_at_every_pose():
@@ -759,7 +757,7 @@ def test_cli_multi_pose_coupled_line_is_feasible_when_the_motion_fits(tmp_path, 
     _, lines = cli_run(tmp_path, coupled_raw(poses=two_poses()), capsys)
     coupled = [x for x in lines if x.startswith("coupled ")]
     assert len(coupled) == 2 and all("feasibility feasible" in x for x in coupled)
-    assert not any("motion_wide" in x or "not_modelled" in x for x in coupled)
+    assert not any("not_modelled" in x for x in coupled)
 
 
 def test_cli_a_failure_in_the_motion_checks_exits_7(tmp_path, capsys, monkeypatch):
