@@ -162,13 +162,34 @@ is still a sample.
 `pip-dorsal`, `dip-dorsal`). It uses the first-case pose, load and demand coordinates, so the
 preserved-reference check runs and passes.
 
-- **Exact.** If the force limits allow it, the answer with the smallest total force (`sum |f|`) is
-  used, status `exact`. When there are more actuators than joints, or the matrix is rank deficient,
-  the split of force between actuators is not unique; only the residual and the total force are
-  guaranteed, and the diagnostics (`over_actuated`, `non_unique`, ...) say so.
-- **Approximate.** If the limits make an exact answer impossible, a bounded least-squares fit is
-  used, status `approximate`. It is always `infeasible`, and every joint's residual is shown.
-  Nothing is clamped and then called a success.
+- **Exact.** A set is `exact` only when every joint is met within the residual tolerance
+  (`residual_Nm`, default 1e-6 N·m) with every actuator inside its force limits. The solver tries
+  two linear programs in turn, each giving the answer with the smallest total force (`sum |f|`):
+  - objective `min_total_force_L1`: every joint's torque is met as an equation;
+  - objective `min_total_force_L1_within_tolerance`: used only when the first has no answer.
+    Each joint only has to come within a band just inside the residual tolerance (0.999 ×
+    `residual_Nm`).
+
+  When there are more actuators than joints, or the matrix is rank deficient, the split of force
+  between actuators is not unique; only the residual and the total force are guaranteed, and the
+  diagnostics (`over_actuated`, `non_unique`, ...) say so. When every actuator's force is fixed
+  (lower limit equal to upper), the objective is `fixed_actuators`, and the set is `exact` if those
+  forces meet every joint within the tolerance.
+- **Approximate.** If no answer meets every joint within the tolerance inside the limits, a bounded
+  least-squares fit is used, status `approximate`, objective `bounded_least_squares`. It is always
+  `infeasible`, and every joint's residual is shown. Nothing is clamped and then called a success.
+- **Met within tolerance: what to know.**
+  - *Slightly lower force.* The `min_total_force_L1_within_tolerance` answer minimises force inside
+    the band, so it can leave each joint short by up to the band. The force is lower than the
+    exact equation would give by at most `residual_Nm / |R|` (about 1e-4 N at 0.01 m/rad). The
+    objective label says so, and the residuals are shown.
+  - *Rating edge.* A force over its rating by less than the tolerance is reported as met, just
+    under the rating (for example 20.00004 N needed from a 20 N actuator gives 19.99994 N and a
+    residual of 9.99e-7 N·m). The single-joint solver calls the same numbers infeasible, because
+    it checks the force itself against the rating.
+  - *Sub-threshold rows.* A joint whose leverage from every actuator is below `near_zero_R` is
+    ignored by the solver, but its residual is printed from the true matrix. Its
+    `coupled_residual_torque` row can therefore read `ok` while the set is `approximate`.
 - **Unassessed.** An unknown demand (no load, or a missing human contribution) or a candidate whose
   geometry failed gives forces `null` with the reason. The set is never solved on the surviving
   candidates alone.

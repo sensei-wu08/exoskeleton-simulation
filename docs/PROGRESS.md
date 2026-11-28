@@ -118,7 +118,7 @@ Michael said yes to the three open decisions from S8.
   - If any candidate's geometry fails the set is not solved on the survivors (a subset is a different problem); every actuator's force is `null` and the failing one is named.
   - On a multi-pose coupled run every result carries an `unassessed` `motion_wide` check (stroke and speed are not checked), so no pose reads `feasible`.
   - Zero leverage is judged per actuator against all targets and per row of the matrix, not per target per actuator (the old warning was a false alarm for a diagonal set). One near-zero rule everywhere: `|R| < 1e-6 m/rad` is no leverage.
-  - A dead target row with a tiny demand stays `approximate` (only an accepted exact solve is `exact`): honest and pessimistic in a degenerate case. Parked.
+  - A dead target row with a tiny demand: no longer parked (decided 2026-11-28). A set that meets every row within `residual_Nm` inside its bounds is now `exact`; when only the banded program meets it, the objective is `min_total_force_L1_within_tolerance`. A demand beyond the tolerance stays `approximate`.
   - In an approximate result an actuator sitting on a bound has its direction and force-limit checks `unassessed` (the required force is not known); series rows carry `approximate_bounded_fit_not_required_force`.
   - Coupled sweeps report per-actuator direction changes between exactly solved poses (a warning with the sampling note). Sampling sensitivity refuses a coupled case.
   - Commit trailers name the implementer's model (Sonnet).

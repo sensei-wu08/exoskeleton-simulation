@@ -277,6 +277,71 @@ def test_near_zero_boundary_matches_the_single_joint_rule():
         assert (coupled_geometry(g, C2, T) is g) is unchanged
 
 
+# ------------------------------------------------------------------ met within residual_Nm: every row inside the tolerance is exact
+
+
+BAND_OBJECTIVE = "min_total_force_L1_within_tolerance"
+
+
+def test_dead_row_with_a_demand_inside_the_residual_tolerance_is_exact():
+    s = solve([[0.01, 0.0], [0.0, 0.0]], [0.02, 5e-7])
+    assert s.status == "exact" and s.objective == BAND_OBJECTIVE
+    assert max(abs(r) for r in s.residual_Nm) <= T.residual_Nm
+    assert Reason.APPROXIMATE_ONLY not in s.diagnostics
+
+
+def test_unreachable_by_less_than_the_residual_tolerance_is_exact():
+    s = solve([[0.01], [0.01]], [0.02, 0.0200005], [(-20.0, 20.0)])
+    assert s.status == "exact"
+    assert max(abs(r) for r in s.residual_Nm) <= T.residual_Nm
+
+
+@pytest.mark.parametrize("tau", [-5e-7, -9e-7])
+def test_push_only_tiny_pull_demand_matches_the_single_joint_solver(tau):
+    from griplab.core.solver1d import solve_single_joint
+
+    s = solve([[0.01]], [tau], [(0.0, 20.0)], coords=("PIP_flex",))
+    assert s.status == "exact"
+    assert s.forces_N == pytest.approx((0.0,), abs=1e-9)
+    one = solve_single_joint(tau, 0.01, "push", T, "PIP_flex", "ideal")
+    assert one.feasibility is Feasibility.FEASIBLE
+    assert one.force_N == pytest.approx(0.0, abs=1e-9)
+
+
+def test_a_miss_just_beyond_the_tolerance_stays_approximate():
+    # the best single force leaves 1.5e-6 N·m on each row, over the 1e-6 tolerance
+    s = solve([[0.01], [0.01]], [0.02, 0.020003], [(-20.0, 20.0)])
+    assert s.status == "approximate" and Reason.APPROXIMATE_ONLY in s.diagnostics
+
+
+def test_a_force_over_its_rating_by_more_than_the_tolerance_stays_approximate():
+    s = solve([[0.01]], [0.2000012], [(-20.0, 20.0)], coords=("PIP_flex",))
+    assert s.status == "approximate" and Reason.APPROXIMATE_ONLY in s.diagnostics
+
+
+def test_a_force_over_its_rating_by_less_than_the_tolerance_is_exact_within_tolerance():
+    # Deliberate: 20.00004 N is needed from a 20 N actuator, and the shortfall at 20 N is inside
+    # residual_Nm, so the set is met within tolerance just under the rating. The single-joint
+    # solver checks the force against the rating and calls the same numbers infeasible.
+    s = solve([[0.01]], [0.2000004], [(-20.0, 20.0)], coords=("PIP_flex",))
+    assert s.status == "exact" and s.objective == BAND_OBJECTIVE
+    assert s.forces_N[0] <= 20.0
+    assert abs(s.residual_Nm[0]) <= T.residual_Nm
+
+
+def test_a_dead_row_demand_beyond_the_tolerance_stays_approximate():
+    s = solve([[0.01, 0.0], [0.0, 0.0]], [0.02, 2e-6])
+    assert s.status == "approximate" and Reason.APPROXIMATE_ONLY in s.diagnostics
+
+
+def test_evaluate_coupled_calls_an_in_tolerance_set_feasible():
+    s = evaluated(
+        [[0.01, 0.0], [0.0, 0.0]], [0.02, 5e-7],
+        [geo("a"), geo("b", r=(0.0, 0.0))], [cand("a"), cand("b")],
+    )
+    assert s.status == "exact" and s.feasibility is Feasibility.FEASIBLE
+
+
 def test_a_failed_solve_has_its_own_reason_everywhere(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("highs exploded")
