@@ -146,7 +146,7 @@ The first line (the head) gives the outcome:
 | 4 | OpenSim version mismatch |
 | 5 | Completed, but some poses failed (partial) |
 | 6 | Completed, but the preserved-reference check failed |
-| 7 | Completed, but the per-candidate summaries or the candidate comparison could not be made |
+| 7 | Completed, but the per-candidate summaries, the candidate comparison or a coupled sweep's motion checks could not be made |
 
 If more than one code applies, the run exits with the first of them in this order: 1, 6, 5, 7, 0.
 Each run writes a new folder `<out>/<run_id>/`, never overwriting:

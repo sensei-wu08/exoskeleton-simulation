@@ -293,7 +293,7 @@ def test_a_coupled_sweep_within_its_ratings_gets_the_ok_head(tmp_path, capsys):
     code, lines, rep = _run(tmp_path, _coupled(poses=two_poses()), "csweep", capsys)
     assert code == 0
     assert lines[0] == "OK: 2 pose(s) run [synthetic_fixture]"
-    assert rep["feasible_candidates"]
+    assert rep["feasible_candidates"] == ["c-pip", "c-both"]
 
 
 def test_a_coupled_sweep_over_its_stroke_gets_the_no_feasible_head(tmp_path, capsys):
@@ -305,6 +305,8 @@ def test_a_coupled_sweep_over_its_stroke_gets_the_no_feasible_head(tmp_path, cap
     assert code == 0
     assert lines[0] == COUPLED_NO_FEASIBLE.format(n=2, k=2, j=0) + " [synthetic_fixture]"
     assert rep["feasible_candidates"] == []
+    coupled = [x for x in lines if x.startswith("coupled ")]
+    assert len(coupled) == 2 and all("stroke_exceeded" in x for x in coupled)
 
 
 def test_coupled_sweep_of_approximate_poses_counts_them_as_infeasible(tmp_path, capsys):

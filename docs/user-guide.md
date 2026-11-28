@@ -240,7 +240,9 @@ preserved-reference check runs and passes.
   path, its speed) is checked over the whole sweep, by the single-joint rules, and shown on every
   pose as `stroke:<id>` and `speed:<id>`. An unknown length at any pose (a failed pose, or one
   never reached) leaves `stroke:<id>` `unassessed` on every pose, so no pose reads `feasible`.
-  Speed is `not_applicable` when the poses carry no times. A pose is `feasible` only if its own
+  Speed is checked only on a timed coordinated path; there an unknown length at a path pose
+  leaves `speed:<id>` `unassessed`. Anywhere else it is `not_applicable` (`not_timed`, or
+  `single_pose` for one pose). A pose is `feasible` only if its own
   rows are met and every actuator's motion checks pass. A single-pose coupled run has no motion
   checks. If the motion checks cannot be built, every pose gets one `unassessed` `motion_checks`
   check (`internal_inconsistency`) and the run exits 7 (see `post_processing` below). Where
@@ -271,11 +273,11 @@ Each run writes a new folder `<out>/<run_id>/`. An existing folder is never over
 - per-pose demand;
 - per candidate: geometry, solution, checks and verdict;
 - the per-candidate summaries and the comparison;
-- `post_processing`: whether the summaries and the comparison were made. Each is
+- `post_processing`: whether the summaries and the comparison (and, for a coupled sweep, the motion
+  checks) were made. Each is
   `{"status": "ok" | "failed" | "not_applicable", "reason": ...}`. A third entry,
   `motion_checks`, appears only when a coupled sweep's stroke and speed checks could not be made
-  (`{"status": "failed", "reason": ...}`); `reason` is the failure's
-  message, else `null`, except that `not_applicable` may carry the reason it does not apply: a
+  (`{"status": "failed", "reason": ...}`); `reason` is the failure's message, else `null`, except that `not_applicable` may carry the reason it does not apply: a
   coupled run says "coupled solver: candidates are solved together, not compared", and a case with
   no candidates has nothing to summarise (reason `null`);
 - `feasible_candidates`: the ids of the candidates found feasible, possibly an empty list. A
@@ -375,8 +377,8 @@ result you most likely wanted (which candidate is best across the motion) is mis
 reads, for example, `COMPLETED WITH POST-PROCESSING ERRORS: 20 pose(s) run, summaries not made
 [synthetic_fixture]`. Instead of `summaries not made` it can read `comparison not made`, or both;
 no summaries also means no comparison. A coupled sweep can read `motion_checks not made`: its
-poses are then `unassessed`, each with a `motion_checks` check. `report.json` records it under `post_processing`, and the
-log keeps its `note:` line.
+poses are then `unassessed`, each with a `motion_checks` check. `report.json` records it under
+`post_processing`, and the log keeps its `note:` line.
 
 ## Sensitivity report
 
