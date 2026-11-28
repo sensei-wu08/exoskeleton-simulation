@@ -13,14 +13,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.helpers import ComputedFinger
+from fixtures.helpers import ComputedFinger, SkewedJacobianFinger
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import load_case, parse_case
 from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
-from griplab.pipeline import per_pose_rows, run_pipeline
+from griplab.pipeline import coupled_reasons, per_pose_rows, run_pipeline
 from griplab.core.sweep import series_rows
 from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256
 
@@ -347,6 +347,32 @@ def test_an_unassessed_multi_pose_result_gets_the_motion_wide_check_too():
 def test_a_single_pose_coupled_run_has_no_motion_wide_check():
     s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
     assert "motion_wide" not in {c.name for c in s.checks}
+
+
+def test_a_failed_cross_check_in_a_coupled_sweep_is_unassessed_at_every_pose():
+    run = run_of(coupled_raw(poses=two_poses()), SkewedJacobianFinger())
+    assert len(run.poses) == 2
+    for pose in run.poses:
+        assert pose.error is None
+        by = {c.name: c for c in pose.coupled.checks}
+        for cr in pose.candidates:
+            assert cr.geometry.cross_check.outcome is Outcome.FAIL
+            row = by[f"transmission_vs_dLdq:{cr.candidate_id}"]
+            assert row.outcome is Outcome.UNASSESSED and row.reason is Reason.STEP_CHECK_FAILED
+        assert pose.coupled.feasibility is Feasibility.UNASSESSED
+
+
+def test_an_infeasible_coupled_set_on_an_untrusted_transmission_names_the_failed_cross_check():
+    tight = {**raw_analytic()["hardware"], "max_push": 1, "max_pull": 1}
+    raw = coupled_raw()
+    raw["hardware"] = tight
+    run = run_of(raw, SkewedJacobianFinger())
+    s = coupled_of(run)
+    assert s.feasibility is Feasibility.INFEASIBLE
+    reasons = coupled_reasons(s)
+    assert Reason.STEP_CHECK_FAILED in reasons
+    rows = [r for r in per_pose_rows(run, "h") if r["output"] == "coupled_force"]
+    assert rows and all("step_check_failed" in r["reason"] for r in rows)
 
 
 def test_a_motion_wide_check_never_hides_an_infeasible_verdict():

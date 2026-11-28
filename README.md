@@ -164,9 +164,9 @@ See: [result bundle](docs/user-guide.md#result-bundle), [comparison](docs/user-g
 ## Your own case
 
 1. Copy a case from `cases/` and edit its `poses`, `load`, `candidates` and `hardware`.
-2. Check it with `--backend analytic`; exit 2 means a field is wrong. A copied case also stops with
-   exit 1, `coordinate_not_found`, naming a model coordinate the test finger lacks (such as
-   `elbow_flexion`): expected. If the message says `did you mean …`, it is a typo in your file.
+2. Check it with `--backend analytic`. Exit 2 with `coordinate_not_found` naming a model coordinate
+   the test finger lacks (such as `elbow_flexion`) is expected; any other exit 2 means a field is
+   wrong. If the message says `did you mean …`, it is a typo in your file.
 3. Run it on the model: `griplab run my_case.json --out results`.
 
 Every field: [case file](docs/user-guide.md#case-file). Many poses:
@@ -200,7 +200,7 @@ The build ran in stages (M0–M3, then V for verification), each closed by a rev
 | V | Sensitivity report, reproduction, physical review, bench, traceability | Done, `cp-5` |
 
 Last verified 2026-11-28: `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the
-local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1339 passed, 0 skipped, 0 failed. This is the
+local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1378 passed, 0 skipped, 0 failed. This is the
 count `pytest --collect-only -q --require-opensim` reports at the commit; `docs/reproduce.md`
 compares against that count, not against this line. OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`),
 Python 3.12, numpy 2.4.6, scipy 1.18.1, Windows 11.

@@ -65,6 +65,27 @@ def rating(hw: Hardware | None, attr: str) -> float | None:
     return value
 
 
+_UNTRUSTED_TRANSMISSION = "the transmission is not trusted, so the candidate is not judged on it"
+
+
+def cross_check_for_feasibility(check: Check) -> Check:
+    """The R-versus-dL/dq cross-check as it enters a candidate's verdict.
+
+    A FAIL means griplab does not trust its own transmission R, not that the mount cannot work,
+    so it becomes UNASSESSED: the verdict can then move only from infeasible to unassessed, never
+    to feasible. The name, value, threshold, unit and reason are kept, and the message says why.
+    Any other outcome is returned unchanged. The measured check (``geometry.cross_check``) is
+    left as it is, so the geometry record still shows the raw FAIL.
+    """
+    if check.outcome is not Outcome.FAIL:
+        return check
+    message = (
+        _UNTRUSTED_TRANSMISSION if check.message is None
+        else f"{check.message}; {_UNTRUSTED_TRANSMISSION}"
+    )
+    return dataclasses.replace(check, outcome=Outcome.UNASSESSED, message=message)
+
+
 def without_hardware(check: Check, hw: Hardware | None) -> Check:
     """Name the real cause when the case has no hardware profile at all.
 

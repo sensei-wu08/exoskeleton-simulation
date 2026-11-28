@@ -17,7 +17,9 @@ from griplab.core.states import (
 from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
 from griplab.report import PER_POSE_COLUMNS, input_sha256
 from griplab.results import RunResult
-from fixtures.helpers import BoomFinger, ComputedFinger, PoseCountingFinger, set_dotted
+from fixtures.helpers import (
+    BoomFinger, ComputedFinger, PoseCountingFinger, SkewedJacobianFinger, set_dotted,
+)
 from fixtures.planar import FLIP_GRID, make_endpoints_coincident, sweep_raw
 
 FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
@@ -200,6 +202,69 @@ def test_preflight_skips_load_checks_without_a_load():
     backend = PoseCountingFinger()
     assert preflight(analytic_case_with_poses([dict(ZERO)], load=None), backend) is None
     assert backend.set_pose_calls == 0
+
+
+def test_preflight_refuses_a_misspelt_pose_coordinate_before_any_pose_runs():
+    case = analytic_case_with_poses([{"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}, dict(ZERO)])
+    backend = PoseCountingFinger()
+    with pytest.raises(GripLabError) as e:
+        run_pipeline(case, backend)
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "poses[0].values.PIP_flx"
+    assert backend.set_pose_calls == 0
+
+
+def test_a_misspelt_base_pose_coordinate_stops_a_19_by_19_grid_once_before_any_pose_runs():
+    step = {"start": 0, "stop": 90, "step": 5, "unit": "deg"}  # 19 values each
+    raw = sweep_raw(
+        pose_range={"base": "ref", "mode": "independent_grid",
+                    "vary": {"MCP2_flex": dict(step), "DIP_flex": dict(step)}},
+        poses=[{"id": "ref", "unit": "deg", "time_s": None, "values": dict(ZERO, PIP_flx=0)}],
+    )
+    case = parse_case(raw)
+    assert len(case.poses) == 1 + 19 * 19  # exact: pose count
+    backend = PoseCountingFinger()
+    with pytest.raises(GripLabError) as e:
+        run_pipeline(case, backend)
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "poses[0].values.PIP_flx"
+    assert backend.set_pose_calls == 0
+
+
+def test_preflight_refuses_a_misspelt_coordinate_in_a_later_pose_with_its_index():
+    case = analytic_case_with_poses([dict(ZERO), dict(ZERO, DIP_flexx=0)])
+    with pytest.raises(GripLabError) as e:
+        preflight(case, PoseCountingFinger())
+    assert e.value.reason is Reason.COORDINATE_NOT_FOUND
+    assert e.value.field == "poses[1].values.DIP_flexx"
+
+
+def test_preflight_refuses_a_dependent_pose_coordinate_on_a_backend_that_knows_it():
+    class DipDependent(PlanarFinger):
+        def independent_coordinates(self):
+            return ("MCP2_flex", "PIP_flex")
+
+    case = analytic_case_with_poses(
+        [dict(ZERO)], **{"scope.demand_coordinates": ["MCP2_flex", "PIP_flex"]}
+    )
+    with pytest.raises(GripLabError) as e:
+        preflight(case, DipDependent())
+    assert e.value.reason is Reason.DEPENDENT_COORDINATE
+    assert e.value.field == "poses[0].values.DIP_flex"
+
+
+def test_preflight_leaves_an_omitted_coordinate_and_an_out_of_range_value_to_the_pose():
+    case = analytic_case_with_poses(
+        [dict(ZERO), {"MCP2_flex": 0, "PIP_flex": 0}, dict(ZERO, PIP_flex=200)]
+    )
+    backend = PoseCountingFinger()
+    assert preflight(case, backend) is None and backend.set_pose_calls == 0
+    run = run_pipeline(case, PlanarFinger())
+    assert run.execution is Execution.COMPLETED and run.partial is True
+    assert run.poses[0].error is None
+    assert run.poses[1].error is Reason.MISSING_FIELD
+    assert run.poses[2].error is Reason.INVALID_INPUT
+    assert run.n_failed_poses == 2
 
 
 # ------------------------------------------------------------------ reference
@@ -534,6 +599,39 @@ def test_no_hardware_leaves_hardware_limits_unassessed_missing_field():
     assert by["length_range"].reason is Reason.MISSING_FIELD
     assert cr.feasibility is Feasibility.UNASSESSED and Reason.MISSING_FIELD in cr.reasons
     assert cr.verdict.endswith("synthetic mount, no hardware profile")
+
+
+def test_a_failed_cross_check_leaves_the_candidate_unassessed_not_infeasible():
+    run = run_pipeline(parse_case(raw_case()), SkewedJacobianFinger())
+    cr = run.poses[0].candidates[0]
+    assert cr.error is None and cr.geometry.cross_check.outcome is Outcome.FAIL
+    by = {c.name: c for c in cr.checks}
+    row = by["transmission_vs_dLdq"]
+    assert row.outcome is Outcome.UNASSESSED and row.reason is Reason.STEP_CHECK_FAILED
+    assert cr.feasibility is Feasibility.UNASSESSED
+    assert Reason.STEP_CHECK_FAILED in cr.reasons
+
+
+def test_an_infeasible_verdict_on_an_untrusted_transmission_names_the_failed_cross_check():
+    raw = raw_case()
+    raw["hardware"]["max_push"] = raw["hardware"]["max_pull"] = 1
+    run = run_pipeline(parse_case(raw), SkewedJacobianFinger())
+    cr = run.poses[0].candidates[0]
+    assert cr.feasibility is Feasibility.INFEASIBLE
+    assert cr.reasons == (Reason.FORCE_LIMIT_EXCEEDED, Reason.STEP_CHECK_FAILED)
+    assert "infeasible [force_limit_exceeded, step_check_failed]" in cr.verdict
+    by = {r["output"]: r for r in per_pose_rows(run, "h") if r["candidate_id"]}
+    row = by["required_force:PIP_flex"]
+    assert row["status"] == "infeasible"
+    assert row["reason"] == "force_limit_exceeded, step_check_failed"
+
+
+def test_an_infeasible_verdict_on_a_trusted_transmission_adds_no_cross_check_reason():
+    raw = raw_case()
+    raw["hardware"]["max_push"] = raw["hardware"]["max_pull"] = 1
+    cr = run_pipeline(parse_case(raw), PlanarFinger()).poses[0].candidates[0]
+    assert cr.feasibility is Feasibility.INFEASIBLE
+    assert cr.reasons == (Reason.FORCE_LIMIT_EXCEEDED,)
 
 
 def test_forbidden_direction_is_infeasible_at_the_full_force():

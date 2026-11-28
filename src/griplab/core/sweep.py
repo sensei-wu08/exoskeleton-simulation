@@ -309,9 +309,9 @@ def _unsolved_reason(r: CandidateResult) -> Reason:
     if r.solution is not None and r.solution.reason is not None:
         return r.solution.reason
     # No error and no solution reason: the result record lacks the solution (or geometry) it should
-    # carry. The pipeline never builds one, but series_rows runs outside the post-processing guard,
-    # so this is a labelled null (the record is what is missing), never an exception.
-    return Reason.MISSING_FIELD
+    # carry. The pipeline never builds one, so only a griplab bug reaches this; series_rows runs
+    # outside the post-processing guard, so it is a labelled null, never an exception.
+    return Reason.INTERNAL_INCONSISTENCY
 
 
 def solved_direction(r: CandidateResult) -> str | None:
@@ -547,9 +547,14 @@ def candidate_results(run: RunResult, candidate) -> list[CandidateResult]:
             out.append(_placeholder(candidate, run.source, pose_id, pose.error, pose.message or ""))
         else:
             found = next((c for c in pose.candidates if c.candidate_id == candidate.id), None)
-            # A pose that ran evaluates every candidate, so a missing result is not expected; if it
-            # happens the row is a labelled null (series_rows is outside the post-processing guard).
-            out.append(found or _placeholder(candidate, run.source, pose_id, Reason.MISSING_FIELD, "no result"))
+            # A pose that ran evaluates every candidate, so a missing result is a griplab bug; the
+            # row is then a labelled null (series_rows is outside the post-processing guard).
+            out.append(
+                found
+                or _placeholder(
+                    candidate, run.source, pose_id, Reason.INTERNAL_INCONSISTENCY, "no result"
+                )
+            )
     return out
 
 
@@ -631,6 +636,9 @@ def series_rows(run: RunResult) -> list[dict]:
             elif force is None or residual is None or length is None:
                 status = _unsolved_reason(cr).value
             elif any(v is None for v in coords.values()):
+                # An explicit pose that lacks a coordinate the range varies: the pose record really
+                # lacks that field. No CLI run reaches this: preflight checks the pose names, and a
+                # pose that runs has every independent coordinate, the varied ones among them.
                 status = Reason.MISSING_FIELD.value
             else:
                 status = STATUS_OK
@@ -684,8 +692,8 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 status = pose.error.value
             elif cr is not None and cr.error is not None:
                 status = cr.error.value
-            elif sol is None:  # a coupled run solves every pose that has candidates: the solution is missing
-                status = Reason.MISSING_FIELD.value
+            elif sol is None:  # a coupled run solves every pose that has candidates: a griplab bug
+                status = Reason.INTERNAL_INCONSISTENCY.value
             elif any(c.error is not None for c in pose.candidates):
                 # a healthy actuator of a set that was not solved: the failing actuator is named
                 # in its own row and in the report, not repeated here
@@ -695,7 +703,9 @@ def _coupled_series_rows(run: RunResult) -> list[dict]:
                 # (the same fallback as multijoint.evaluate_coupled)
                 status = (sol.diagnostics[0] if sol.diagnostics else Reason.NOT_MODELLED).value
             elif any(v is None for v in coords.values()):
-                # an explicit pose that ran but lacks a coordinate the range varies (as in series_rows)
+                # an explicit pose that ran but lacks a coordinate the range varies; as in
+                # series_rows, no CLI run reaches this, because a pose that runs has every
+                # independent coordinate
                 status = Reason.MISSING_FIELD.value
             elif sol.status == STATUS_APPROXIMATE:
                 # the force is the bounded fit, not what the joints need: never the exact-row status

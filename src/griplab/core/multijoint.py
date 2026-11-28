@@ -4,8 +4,19 @@ Several target joints and several actuators are solved at once: ``R f = tau`` wi
 (joints x actuators) transmission matrix, ``f`` the axial forces (positive is push) and ``tau``
 the assistance torques. The residual is ``tau - R f``, as everywhere else in griplab.
 
-* Exact attempt: minimise the total force ``sum |f|`` (an L1 linear program, HiGHS) subject to
-  ``R f = tau`` and each actuator's force bounds. If it is solvable, the status is ``exact``.
+A set is ``exact`` only when every row is met within ``residual_Nm`` on the true matrix with
+every actuator inside its bounds, by the equality program, the banded program or fixed forces.
+When every actuator is fixed (lower bound equal to upper) nothing is solved: the objective is
+``fixed_actuators`` and the set is ``exact`` if those forces meet every row, else ``approximate``.
+Otherwise the solver tries, in order:
+
+* Equality program: minimise the total force ``sum |f|`` (an L1 linear program, HiGHS) subject
+  to ``R f = tau`` and each actuator's force bounds. Accepted as ``exact``
+  (``min_total_force_L1``).
+* Banded program: the same objective with each row only required to lie within a band just
+  inside ``residual_Nm`` of its demand. Accepted as ``exact`` with its own objective
+  (``min_total_force_L1_within_tolerance``), because it may leave each joint short by up to the
+  band: the forces are slightly lower than the equality would give.
 * Fallback: bounded least squares (BVLS). The status is ``approximate``, the result is always
   ``INFEASIBLE``, and every joint's residual is reported (hard rule 3). Nothing is clamped and
   then called a success.
@@ -38,6 +49,7 @@ from griplab.core.feasibility import (
     check_force_limit,
     check_length_range,
     check_residual,
+    cross_check_for_feasibility,
     overall_feasibility,
     unmodelled_checks,
     without_hardware,
@@ -58,6 +70,7 @@ from griplab.core.states import (
 
 
 OBJECTIVE_L1 = "min_total_force_L1"
+OBJECTIVE_L1_BAND = "min_total_force_L1_within_tolerance"
 OBJECTIVE_LSQ = "bounded_least_squares"
 OBJECTIVE_FIXED = "fixed_actuators"
 OBJECTIVE_NONE = "not_solved"
@@ -66,6 +79,9 @@ OBJECTIVE_NONE = "not_solved"
 # bound so that a force exactly at a rating is not read as over it; anything further out is not
 # trusted and is not snapped.
 _SNAP_N = 1e-7
+# The banded program's band, as a fraction of residual_Nm. The 0.1 % margin keeps the banded answer
+# strictly inside the tolerance, so the true-matrix gate is not decided by solver round-off.
+_BAND_FRACTION = 0.999
 _LP_TOLERANCE = 1e-10  # HiGHS primal/dual feasibility tolerance (its smallest allowed value)
 
 
@@ -200,24 +216,39 @@ class _SolverFailure(Exception):
     """The numerical solver failed in a way that is neither 'solved' nor 'infeasible'."""
 
 
-def _l1_exact(R: np.ndarray, tau: np.ndarray, lo: np.ndarray, hi: np.ndarray, near_zero: float):
-    """Min sum|f| subject to R f = tau and lo <= f <= hi. The force vector, or None when the
-    program is infeasible. The rows are scaled to unit largest entry so the solver's absolute
-    tolerance is in newtons, not in N·m (R is about 1e-3 m/rad, so N·m would be 1000x looser);
-    exactness itself is decided later from the unscaled residual."""
+def _l1_exact(
+    R: np.ndarray, tau: np.ndarray, lo: np.ndarray, hi: np.ndarray, near_zero: float,
+    band: float = 0.0,
+):
+    """Min sum|f| subject to lo <= f <= hi and, with ``band == 0``, R f = tau; with ``band > 0``,
+    |R f - tau| <= band on every row instead. ``band`` is in N·m and must be >= 0 (ValueError
+    otherwise). The force vector, or None when the program is infeasible. The rows are scaled to
+    unit largest entry so the solver's absolute tolerance is in newtons, not in N·m (R is about
+    1e-3 m/rad, so N·m would be 1000x looser); the band is scaled with its row. Exactness itself
+    is decided later from the unscaled residual."""
+    if not band >= 0.0:  # also refuses NaN
+        raise ValueError(f"band must be >= 0 N·m, got {band!r}")
     m, k = R.shape
     scale = np.max(np.abs(R), axis=1)
     scale = np.where(scale >= near_zero, scale, 1.0)
     Rs, ts = R / scale[:, None], tau / scale
     c = np.concatenate([np.zeros(k), np.ones(k)])
-    A_eq = np.hstack([Rs, np.zeros((m, k))])
+    rows = np.hstack([Rs, np.zeros((m, k))])
     eye = np.eye(k)
     A_ub = np.vstack([np.hstack([eye, -eye]), np.hstack([-eye, -eye])])
+    b_ub = np.zeros(2 * k)
+    if band > 0.0:
+        # ts - band/scale <= Rs f <= ts + band/scale, written as two upper-bound rows per joint
+        A_ub = np.vstack([A_ub, rows, -rows])
+        b_ub = np.concatenate([b_ub, ts + band / scale, -(ts - band / scale)])
+        A_eq = b_eq = None
+    else:
+        A_eq, b_eq = rows, ts
     var_bounds = [
         (None if math.isinf(a) else a, None if math.isinf(b) else b) for a, b in zip(lo, hi)
     ] + [(0.0, None)] * k
     res = linprog(
-        c, A_ub=A_ub, b_ub=np.zeros(2 * k), A_eq=A_eq, b_eq=ts, bounds=var_bounds, method="highs",
+        c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq, bounds=var_bounds, method="highs",
         options={
             "primal_feasibility_tolerance": _LP_TOLERANCE,
             "dual_feasibility_tolerance": _LP_TOLERANCE,
@@ -264,21 +295,35 @@ def _solve_forces(
         return f, STATUS_EXACT if exact(f) else STATUS_APPROXIMATE, OBJECTIVE_FIXED
 
     Rf, lof, hif = R_used[:, free], lo[free], hi[free]
-    attempt = _l1_exact(Rf, tau_eff, lof, hif, near_zero)
-    if attempt is not None:
+
+    def accepted(band: float) -> np.ndarray | None:
+        attempt = _l1_exact(Rf, tau_eff, lof, hif, near_zero, band)
+        if attempt is None:
+            return None
         snapped = _snap(attempt, lof, hif)
-        if snapped is not None:
-            candidate = f.copy()
-            candidate[free] = snapped
-            if exact(candidate):
-                return candidate, STATUS_EXACT, OBJECTIVE_L1
+        if snapped is None:
+            return None
+        candidate = f.copy()
+        candidate[free] = snapped
+        return candidate if exact(candidate) else None
+
+    # The equality program first, so a set it solves always gets the same forces; the banded
+    # program only for what the equality cannot meet. Either is accepted only through the
+    # true-matrix check.
+    candidate = accepted(0.0)
+    if candidate is not None:
+        return candidate, STATUS_EXACT, OBJECTIVE_L1
+    candidate = accepted(_BAND_FRACTION * tol.residual_Nm)
+    if candidate is not None:
+        return candidate, STATUS_EXACT, OBJECTIVE_L1_BAND
     f[free] = _bounded_least_squares(Rf, tau_eff, lof, hif)
     snapped = _snap(f[free], lof, hif)
     if snapped is None:
         raise _SolverFailure("bounded least squares returned a force outside its bounds")
     f[free] = snapped
-    # No exact solution was accepted above, so this stays approximate even if the least-squares
-    # residual happens to be small: the exact attempt is the only way to 'exact'.
+    # Neither linear program met every row within residual_Nm inside the bounds, so this stays
+    # approximate even if the least-squares residual happens to be small: only an accepted
+    # linear-program solution (or fixed forces that meet the rows) is 'exact'.
     return f, STATUS_APPROXIMATE, OBJECTIVE_LSQ
 
 
@@ -508,7 +553,10 @@ def evaluate_coupled(
             direction_check,
             force_check,
             length_check,
-            replace(geometry.cross_check, name=f"{geometry.cross_check.name}:{cand.id}"),
+            replace(
+                cross_check_for_feasibility(geometry.cross_check),
+                name=f"{geometry.cross_check.name}:{cand.id}",
+            ),
         ]
     for coord, residual in zip(sol.coordinate_order, sol.residual_Nm, strict=True):
         checks.append(

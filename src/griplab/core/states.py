@@ -76,6 +76,7 @@ class Reason(StrEnum):
     OUTPUT_EXISTS = "output_exists"
     REFERENCE_MISMATCH = "reference_mismatch"
     CANCELLED = "cancelled"
+    INTERNAL_INCONSISTENCY = "internal_inconsistency"
 
 
 @dataclass(frozen=True)

@@ -32,6 +32,7 @@ from griplab.core.feasibility import (
     check_force_limit,
     check_length_range,
     check_residual,
+    cross_check_for_feasibility,
     overall_feasibility,
     unmodelled_checks,
     without_hardware,
@@ -91,13 +92,41 @@ def _check_candidate_body(backend: KinematicsBackend, name: str, field: str) -> 
     raise GripLabError(err.reason, err.message, field)
 
 
+def _check_pose_coordinate_names(case: Case, backend: KinematicsBackend) -> None:
+    """Every coordinate a pose names must be a known, independent coordinate.
+
+    Only the names: an omitted coordinate or an out-of-range value belongs to one pose and stays a
+    per-pose failure, so the good poses of a partial sweep are kept. ``case.poses`` already holds
+    the expanded sweep poses, and a varied coordinate must be one the base pose lists, so a bad
+    name always shows first in an explicit pose.
+    """
+    independent = set(backend.independent_coordinates())
+    for i, pose in enumerate(case.poses):
+        for name in pose.values_rad:
+            if name in independent:
+                continue
+            field = f"poses[{i}].values.{name}"
+            try:
+                backend.coordinate_range(name)  # raises COORDINATE_NOT_FOUND for an unknown name
+            except GripLabError as exc:
+                raise GripLabError(exc.reason, exc.message, field) from None
+            # known to the model but not independent
+            raise GripLabError(
+                Reason.DEPENDENT_COORDINATE,
+                f"{name!r} is a dependent (constrained) coordinate; a pose sets only independent "
+                "coordinates",
+                field,
+            )
+
+
 def preflight(case: Case, backend: KinematicsBackend) -> None:
     """Check every name in the case against the backend before any pose runs.
 
     Raises GripLabError (BODY_NOT_FOUND, COORDINATE_NOT_FOUND, DEPENDENT_COORDINATE or, for a
     load on ground, INVALID_INPUT), so a typo fails once, up front, instead of failing every
     pose one by one. The load and demand-coordinate checks are the demand module's own
-    (``validate_load_inputs``, ``validate_demand_coordinates``), so each has one message.
+    (``validate_load_inputs``, ``validate_demand_coordinates``), so each has one message. The
+    coordinate names in every pose are checked too (field ``poses[i].values.<name>``).
     """
     if case.load is not None:
         validate_load_inputs(backend, case.load)
@@ -105,6 +134,7 @@ def preflight(case: Case, backend: KinematicsBackend) -> None:
         _check_candidate_body(backend, cand.a.body, f"candidates[{i}].a.body")
         _check_candidate_body(backend, cand.b.body, f"candidates[{i}].b.body")
     validate_demand_coordinates(backend, tuple(case.scope.demand_coordinates))
+    _check_pose_coordinate_names(case, backend)
 
 
 # ------------------------------------------------------------------ reference
@@ -348,11 +378,30 @@ def feasibility_source(mount: Source, hw: Hardware | None) -> Source:
     return Source.SYNTHETIC_FIXTURE if hardware_is_synthetic(hw) else mount
 
 
+_CROSS_CHECK = "transmission_vs_dLdq"
+
+
+def _check_reasons(checks) -> tuple[Reason, ...]:
+    """The modelled checks' reasons. An infeasible verdict lists its fail reasons, then the reason
+    of any ``unassessed`` R-versus-dL/dq cross-check (single joint ``transmission_vs_dLdq``,
+    coupled ``transmission_vs_dLdq:<id>``): the failing force was computed from a leverage griplab
+    does not trust, and the verdict line and ``per_pose.csv`` must say so."""
+    feasibility, reasons = overall_feasibility(checks)
+    if feasibility is not Feasibility.INFEASIBLE:
+        return reasons
+    seen = dict.fromkeys(reasons)
+    for c in checks:
+        is_cross_check = c.name == _CROSS_CHECK or c.name.startswith(f"{_CROSS_CHECK}:")
+        if is_cross_check and c.outcome is Outcome.UNASSESSED and c.reason is not None:
+            seen.setdefault(c.reason)
+    return tuple(seen)
+
+
 def candidate_reasons(cr: CandidateResult) -> tuple[Reason, ...]:
     """The reasons behind a candidate's feasibility: its error, else the modelled checks'."""
     if cr.error is not None:
         return (cr.error,)
-    return overall_feasibility(cr.checks)[1]
+    return _check_reasons(cr.checks)
 
 
 def candidate_verdict(
@@ -452,7 +501,7 @@ def _evaluate_candidate(
             check_residual(
                 target, sol.residual_Nm, case.tolerances.residual_Nm, unknown_reason=upstream
             ),
-            geometry.cross_check,
+            cross_check_for_feasibility(geometry.cross_check),
         ]
         checks = [without_hardware(c, hw) if c.name in _HARDWARE_CHECKS else c for c in checks]
         cr.checks = [*checks, *unmodelled_checks()]
@@ -580,11 +629,12 @@ def _motion_wide_check() -> Check:
 
 
 def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:
-    """The reasons behind a coupled feasibility: the checks' (fail reasons, else unassessed ones),
-    then what makes the result approximate or unassessed. De-duplicated, first-seen order."""
+    """The reasons behind a coupled feasibility: the checks' (fail reasons, then a failed
+    cross-check's; else unassessed ones), then what makes the result approximate or unassessed.
+    De-duplicated, first-seen order."""
     reasons: dict[Reason, None] = {}
     if sol.checks:
-        for r in overall_feasibility(sol.checks)[1]:
+        for r in _check_reasons(sol.checks):
             reasons.setdefault(r)
     for r in sol.diagnostics:
         # A target row nobody reaches stays visible even when the result is exact (its demand

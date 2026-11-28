@@ -48,11 +48,34 @@ What griplab aims to do:
     griplab run <case.json> --out DIR [--model PATH] [--backend opensim|analytic]
 
 `python -m griplab.cli ...` works the same way. `--backend analytic` uses a small planar test finger
-instead of OpenSim; it is useful for checking a case file without the model. Exit 2 means a field
-is wrong. A case copied from `cases/` also stops with exit 1, `coordinate_not_found`, naming a
-model coordinate the test finger lacks (it has only MCP2/PIP/DIP), such as `elbow_flexion`: that
-is expected. If the message says `did you mean …`, the coordinate name in your file is misspelt
+instead of OpenSim; it is useful for checking a case file without the model. A case copied from
+`cases/` stops with exit 2, `coordinate_not_found`, naming a model coordinate the test finger lacks
+(it has only MCP2/PIP/DIP), such as `elbow_flexion`: that is expected. Any other exit 2 means a
+field is wrong. If the message says `did you mean …`, the coordinate name in your file is misspelt
 (see [Your own case](../README.md#your-own-case)).
+
+Every coordinate name in every pose is checked before any pose runs: an unknown name
+(`coordinate_not_found`) or a dependent one (`dependent_coordinate`) stops the run with exit 2,
+naming the field `poses[i].values.<name>`. An omitted coordinate or an out-of-range value fails
+only that pose (exit 5, or 1 if every pose fails), so the other poses of a sweep are kept.
+
+`smoke --json-out` and `audit --out` write one file, overwritten if it exists. `run --out` is a
+folder, made with its parents if it does not exist; an `--out` that cannot be made (for example a
+path under an existing file) is exit 2 before any pose runs. The folder is made once the case file
+has loaded, so a bad case file leaves nothing behind. A run that stops later but before its bundle
+is written (exit 2, 3 or 4, such as a misspelt pose coordinate or a model hash mismatch) removes the
+folders it made for `--out`, deepest first and only while they are empty. A folder that already
+existed is left in place.
+
+No `--out` or `--json-out` may point into `reference/`. `smoke --json-out` and `audit --out` may
+not point at the model file either. `run --out` at the model file is refused too, because it exists
+and is not a folder. The `reference/` and model-file checks compare the file system's own identity
+of the place, not only the spelling, so on Windows `\\?\C:\…` and `\\localhost\C$\…` forms of
+the same place are refused as well.
+
+A model with a locked independent coordinate cannot evaluate candidates: each one fails with
+`unsupported_scope`, naming the coordinate. The holding torque is still computed. The wrist model
+has no locked coordinate.
 
 The two sweep cases, with the model path from `GRIPLAB_MODEL`:
 
@@ -162,13 +185,34 @@ is still a sample.
 `pip-dorsal`, `dip-dorsal`). It uses the first-case pose, load and demand coordinates, so the
 preserved-reference check runs and passes.
 
-- **Exact.** If the force limits allow it, the answer with the smallest total force (`sum |f|`) is
-  used, status `exact`. When there are more actuators than joints, or the matrix is rank deficient,
-  the split of force between actuators is not unique; only the residual and the total force are
-  guaranteed, and the diagnostics (`over_actuated`, `non_unique`, ...) say so.
-- **Approximate.** If the limits make an exact answer impossible, a bounded least-squares fit is
-  used, status `approximate`. It is always `infeasible`, and every joint's residual is shown.
-  Nothing is clamped and then called a success.
+- **Exact.** A set is `exact` only when every joint is met within the residual tolerance
+  (`residual_Nm`, default 1e-6 N·m) with every actuator inside its force limits. The solver tries
+  two linear programs in turn, each giving the answer with the smallest total force (`sum |f|`):
+  - objective `min_total_force_L1`: every joint's torque is met as an equation;
+  - objective `min_total_force_L1_within_tolerance`: used only when the first has no answer.
+    Each joint only has to come within a band just inside the residual tolerance (0.999 ×
+    `residual_Nm`).
+
+  When there are more actuators than joints, or the matrix is rank deficient, the split of force
+  between actuators is not unique; only the residual and the total force are guaranteed, and the
+  diagnostics (`over_actuated`, `non_unique`, ...) say so. When every actuator's force is fixed
+  (lower limit equal to upper), the objective is `fixed_actuators`, and the set is `exact` if those
+  forces meet every joint within the tolerance.
+- **Approximate.** If no answer meets every joint within the tolerance inside the limits, a bounded
+  least-squares fit is used, status `approximate`, objective `bounded_least_squares`. It is always
+  `infeasible`, and every joint's residual is shown. Nothing is clamped and then called a success.
+- **Met within tolerance: what to know.**
+  - *Slightly lower force.* The `min_total_force_L1_within_tolerance` answer minimises force inside
+    the band, so it can leave each joint short by up to the band. The force is lower than the
+    exact equation would give by at most `residual_Nm / |R|` (about 1e-4 N at 0.01 m/rad). The
+    objective label says so, and the residuals are shown.
+  - *Rating edge.* A force over its rating by less than the tolerance is reported as met, just
+    under the rating (for example 20.00004 N needed from a 20 N actuator gives 19.99994 N and a
+    residual of 9.99e-7 N·m). The single-joint solver calls the same numbers infeasible, because
+    it checks the force itself against the rating.
+  - *Sub-threshold rows.* A joint whose leverage from every actuator is below `near_zero_R` is
+    ignored by the solver, but its residual is printed from the true matrix. Its
+    `coupled_residual_torque` row can therefore read `ok` while the set is `approximate`.
 - **Unassessed.** An unknown demand (no load, or a missing human contribution) or a candidate whose
   geometry failed gives forces `null` with the reason. The set is never solved on the surviving
   candidates alone.
@@ -274,6 +318,25 @@ leverage per coordinate. Each row has a status, reason and source. A coupled run
 
 Every value carries a **source**: `computed`, `reference` or `synthetic_fixture`. A result judged
 against synthetic hardware is labelled synthetic, even if the mount geometry was computed.
+
+**The leverage cross-check (`transmission_vs_dLdq`).** Each candidate's leverage R is checked
+against an independent finite-difference dL/dq. When the two disagree, griplab does not trust its
+own R, and that says nothing about whether the mount can work. So the row in the candidate's checks
+(or the coupled set's, named `transmission_vs_dLdq:<id>`) is `unassessed` with reason
+`step_check_failed`, and its message says the transmission is not trusted. On its own it makes the
+verdict `unassessed`, never `infeasible` and never `feasible`. The measured result in the
+candidate's `geometry.cross_check` stays `fail`, so the geometry record still shows it. Known limit:
+if another check on the same candidate fails (for example the force limit), the verdict is still
+`infeasible`, even though that force came from the untrusted R. The warning is the reason
+`step_check_failed`, listed after the fail reasons: in the brackets of the console line
+(`infeasible [force_limit_exceeded, step_check_failed]`), in the `reason` column of the
+`required_force:<coord>` row (coupled: every `coupled_force` row) in `per_pose.csv`, and in
+`report.json` as the `unassessed` cross-check row and `geometry.cross_check`.
+
+**Reason `internal_inconsistency`.** A griplab bug: please report it. It marks a cell of
+`series.csv` (or a placeholder candidate result) that only an inconsistency in griplab's own run
+records can reach, such as a pose that ran but holds no result for a candidate. Your input is not
+the cause. The run still completes and writes its bundle, with that cell empty.
 
 ## Head-line rules
 

@@ -10,6 +10,7 @@ from griplab.core.feasibility import (
     check_residual,
     check_speed,
     check_stroke,
+    cross_check_for_feasibility,
     overall_feasibility,
     unmodelled_checks,
     without_hardware,
@@ -612,3 +613,27 @@ def test_without_hardware_leaves_every_other_result_alone():
         check_force_limit(0.0, None, unknown_reason=Reason.LOAD_UNKNOWN),  # a real zero passes
     ):
         assert without_hardware(c, None) is c
+
+
+# ---- the R-versus-dL/dq cross-check in the verdict ----------------------------------------
+
+
+def test_cross_check_for_feasibility_maps_fail_to_unassessed():
+    failed = Check(
+        "transmission_vs_dLdq", Outcome.FAIL, 2.5e-4, 1.2e-6, "m/rad",
+        Reason.STEP_CHECK_FAILED, "R and dL/dq differ",
+    )
+    c = cross_check_for_feasibility(failed)
+    assert c.outcome is Outcome.UNASSESSED
+    # exact: copied through unchanged
+    assert (c.name, c.value, c.threshold, c.unit, c.reason) == (
+        "transmission_vs_dLdq", 2.5e-4, 1.2e-6, "m/rad", Reason.STEP_CHECK_FAILED,
+    )
+    note = "the transmission is not trusted, so the candidate is not judged on it"
+    assert c.message == f"R and dL/dq differ; {note}"
+    assert cross_check_for_feasibility(replace(failed, message=None)).message == note
+    for other in (
+        replace(failed, outcome=Outcome.PASS, reason=None),
+        replace(failed, outcome=Outcome.UNASSESSED),
+    ):
+        assert cross_check_for_feasibility(other) is other

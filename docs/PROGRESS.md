@@ -1,5 +1,14 @@
 # griplab progress
 
+## 2026-11-28 - Review fixes of 2026-11-28 (branch `fix/review-2026-11-28`, one PR)
+A review of the codebase on 2026-11-28 found a few remaining problems. No default tolerance and no shipped-case number changed.
+- **Coupled solver accepts a set within `residual_Nm` (I1).** A dead target row with a tiny demand is no longer parked. A set that meets every row within `residual_Nm` inside its bounds is now `exact`; when only the banded program meets it, the objective is `min_total_force_L1_within_tolerance`. A demand beyond the tolerance stays `approximate`.
+- **A failed R-versus-dL/dq cross-check is `unassessed`, not `infeasible` (M4).** The cross-check still feeds `overall_feasibility`, as the design spec lists it; only its failed outcome changes. The row stored in a candidate's (or coupled set's) checks is `unassessed` with reason `step_check_failed`, so a candidate whose only problem is an untrusted R is `unassessed`. `geometry.cross_check` keeps the measured `fail`.
+- **Internal-inconsistency nulls get their own reason (M7); closes the 2026-11-27 "Potential problem" entry.** `Reason.INTERNAL_INCONSISTENCY` (`internal_inconsistency`) now labels the three internal-only sites: the tail of `_unsolved_reason`, `candidate_results` "no result" and a coupled series row with no solution. The user guide documents it as a griplab bug to report. The coupled explicit-pose site (and its single-joint twin in `series_rows`) keeps `missing_field`, because the pose record really lacks the field. Contrary to that entry's "exception", no valid case reaches it any more: preflight now checks pose coordinate names up front, and a pose that runs has every independent coordinate, the varied ones among them. `_worst_force_check` with no results also keeps `missing_field`: what is missing there is the caller's poses.
+- **Pose coordinate names checked up front (M2); output guard and `--out` (M1, M5, M6); locked coordinate documented (M3).** A misspelt or dependent coordinate name in any pose now stops the run once with exit 2, naming `poses[i].values.<name>`, before any pose runs. An omitted coordinate or an out-of-range value still fails only its pose (exit 5, or 1 if every pose fails). The output guard compares the file system's identity of `reference/` and the model, so `\\?\` and `\\localhost\<drive>$` spellings are refused on Windows. An `--out` that cannot be made is exit 2 before any pose runs; `smoke --json-out` and `audit --out` say they overwrite.
+- **Branch-review follow-ups.** An `infeasible` verdict that rests on a failed cross-check again names it: `candidate_reasons` and `coupled_reasons` list the `unassessed` cross-check's `step_check_failed` after the fail reasons, so the console line and `per_pose.csv` say the leverage is untrusted (the verdict itself is unchanged). A run that stops before its bundle is written now removes the `--out` folders it made (only empty ones, deepest first); a folder that already existed is kept. The output guard has an unskipped hard-link test, so Linux CI exercises the file-identity check. Traceability cites the within-tolerance coupled tests, and the branch's lines over 100 characters are wrapped.
+- Tests: 1378 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1265 passed, 113 skipped. All 5 shipped cases give `per_pose.csv` and `series.csv` identical to `main` (cf203f7). CI: see PR.
+
 ## 2026-11-28 - Whole-codebase review fixes, Tasks 1-8 (branch `fix/codebase-review`, one PR)
 A whole-codebase review (2026-11-26) found a set of problems, mostly small. This branch fixes them in eight tasks, each reviewed on its own. No default tolerance and no computed number changed. The one exception to "no output changed" is labels, reasons and message text that the findings named.
 - **Task 1 (I1, M2, X2, X3).** Input errors that do not depend on the pose now fail up front with exit 2: a single-joint solver with more than one target coordinate, and a candidate whose two attachment points are on the same body.
@@ -21,7 +30,7 @@ A whole-codebase review (2026-11-26) found a set of problems, mostly small. This
 - Tests: 1339 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1227 passed, 112 skipped. CI: see PR.
 
 ## 2026-11-27 - Potential problem logged: generic reason on internal-inconsistency nulls (branch `fix/codebase-review`)
-Logged at Michael's request. Not a known bug, and not fixed.
+Logged at Michael's request. Not a known bug. **Closed 2026-11-28** (see the top entry).
 - **Where.** `src/griplab/core/sweep.py`, four fallbacks that only an internal inconsistency in griplab's own run records can reach:
   - the tail of `_unsolved_reason`;
   - `candidate_results` "no result";
@@ -118,7 +127,7 @@ Michael said yes to the three open decisions from S8.
   - If any candidate's geometry fails the set is not solved on the survivors (a subset is a different problem); every actuator's force is `null` and the failing one is named.
   - On a multi-pose coupled run every result carries an `unassessed` `motion_wide` check (stroke and speed are not checked), so no pose reads `feasible`.
   - Zero leverage is judged per actuator against all targets and per row of the matrix, not per target per actuator (the old warning was a false alarm for a diagonal set). One near-zero rule everywhere: `|R| < 1e-6 m/rad` is no leverage.
-  - A dead target row with a tiny demand stays `approximate` (only an accepted exact solve is `exact`): honest and pessimistic in a degenerate case. Parked.
+  - A dead target row with a tiny demand stays `approximate` (only an accepted exact solve is `exact`): honest and pessimistic in a degenerate case. Parked. (Un-parked on 2026-11-28: see the top entry.)
   - In an approximate result an actuator sitting on a bound has its direction and force-limit checks `unassessed` (the required force is not known); series rows carry `approximate_bounded_fit_not_required_force`.
   - Coupled sweeps report per-actuator direction changes between exactly solved poses (a warning with the sampling note). Sampling sensitivity refuses a coupled case.
   - Commit trailers name the implementer's model (Sonnet).

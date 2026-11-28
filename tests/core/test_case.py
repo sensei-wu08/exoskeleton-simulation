@@ -847,7 +847,7 @@ def test_hardware_valid_speed_unit_with_null_speed_accepted():
     assert parse_case(d).hardware.speed_m_per_s is None
 
 
-# ------------------------------------------- pose-independent candidate/scope errors (I1, M2)
+# ------------------------------------------- pose-independent candidate/scope errors
 
 
 def test_single_solver_with_two_targets_and_candidates_is_rejected_at_parse():

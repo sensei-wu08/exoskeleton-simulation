@@ -761,27 +761,27 @@ def _small_run(solver="single"):
     return run_pipeline(parse_case(raw), PlanarFinger())
 
 
-def test_unsolved_reason_of_a_result_with_no_error_and_no_solution_reason_is_missing_field():
+def test_unsolved_reason_with_no_error_and_no_solution_reason_is_internal_inconsistency():
     from griplab.core.sweep import _unsolved_reason
     assert _unsolved_reason(failed("a", Reason.LOAD_UNKNOWN)) is Reason.LOAD_UNKNOWN
-    assert _unsolved_reason(CandidateResult("c", "a")) is Reason.MISSING_FIELD
+    assert _unsolved_reason(CandidateResult("c", "a")) is Reason.INTERNAL_INCONSISTENCY
 
 
-def test_series_row_of_a_pose_with_no_candidate_result_is_missing_field():
+def test_series_row_of_a_pose_with_no_candidate_result_is_internal_inconsistency():
     run = _small_run()
     run.poses[0].candidates = []
     rows = series_rows(run)
-    assert rows[0]["status"] == Reason.MISSING_FIELD.value
+    assert rows[0]["status"] == Reason.INTERNAL_INCONSISTENCY.value
     assert rows[0]["force_N"] == "" and rows[0]["length_m"] == ""
     assert rows[1]["status"] == "ok"
 
 
-def test_coupled_series_row_without_a_solution_is_missing_field():
+def test_coupled_series_row_without_a_solution_is_internal_inconsistency():
     run = _small_run("coupled")
     run.poses[0].coupled = None
     rows = series_rows(run)
-    assert rows[0]["status"] == Reason.MISSING_FIELD.value and rows[0]["force_N"] == ""
-    assert rows[1]["status"] != Reason.MISSING_FIELD.value
+    assert rows[0]["status"] == Reason.INTERNAL_INCONSISTENCY.value and rows[0]["force_N"] == ""
+    assert rows[1]["status"] != Reason.INTERNAL_INCONSISTENCY.value
 
 
 def test_coupled_series_row_of_an_unsolved_set_with_no_diagnostics_is_not_modelled():

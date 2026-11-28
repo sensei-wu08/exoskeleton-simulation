@@ -109,7 +109,7 @@ $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backen
    - Placeholder attachment points (`mcp-dorsal`, `pip-dorsal` and `dip-dorsal`) stay labelled as placeholders until real mounting data (G0.2) exists.
 3. **Never clamp and succeed.**
    - Single joint: a force over a limit, or in the wrong direction, is reported at its required value as `infeasible`.
-   - Coupled (G9): a bounded least-squares fallback is labelled `approximate` and `infeasible`, with every residual shown. It is never `exact` or `feasible`.
+   - Coupled (G9): a result is `exact` only when every row is met within `residual_Nm` on the true matrix with every actuator inside its bounds, by the equality program, the banded program or fixed forces; the bounded least-squares fallback is always `approximate` and `infeasible`.
 4. **Unknown limits are `unassessed`, never `pass`.** Feasibility covers modelled checks only. `physical_validation` is always `unassessed`.
 5. **Never treat a dependent coordinate as independent.** Never default an omitted pose coordinate to 0.
 6. **Never modify `reference/` or the source model file.** Never commit `.osim` or `.vtp` files. `results/` is scratch output from runs: keep it in `.gitignore` (Task 1) and never commit it.
