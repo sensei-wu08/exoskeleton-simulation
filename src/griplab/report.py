@@ -25,7 +25,7 @@ from griplab.core.parsing import as_float
 from griplab.core.states import Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import STATUS_OK, pose_set_record
 from griplab.reference import ReferenceRecord
-from griplab.results import RunResult
+from griplab.results import MOTION_CHECKS_STEP, RunResult
 
 # 0.2: ``unmodelled_checks`` now lists the six physical-review checks (0.1 held the scope
 # exclusions, which moved to ``scope_exclusions``); ``reference_uncompared`` was added.
@@ -114,7 +114,8 @@ def input_sha256(raw: dict) -> str:
 
 
 def post_processing_record(run: RunResult) -> dict:
-    """Did the summaries and the comparison get made? A script can check this field.
+    """Did the summaries and the comparison (and a coupled sweep's motion checks) get made? A
+    script can check this field.
 
     Each step is ``{"status": "ok" | "failed" | "not_applicable", "reason": str | None}``. For
     ``failed`` the reason is the failure's message (never empty). ``not_applicable`` means there
@@ -133,6 +134,11 @@ def post_processing_record(run: RunResult) -> dict:
             record[step] = {"status": "not_applicable", "reason": None}
         else:
             record[step] = {"status": "ok", "reason": None}
+    # A coupled sweep's motion checks are attached to the poses, not a separate output: the step
+    # is listed only when it failed (the poses then carry an unassessed motion_checks check).
+    if MOTION_CHECKS_STEP in run.post_processing:
+        reason = run.post_processing[MOTION_CHECKS_STEP] or "unknown failure"
+        record[MOTION_CHECKS_STEP] = {"status": "failed", "reason": reason}
     return record
 
 

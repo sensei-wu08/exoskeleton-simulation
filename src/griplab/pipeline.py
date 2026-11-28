@@ -71,7 +71,7 @@ from griplab.reference import (
     original_model_sha256,
     reference_applies,
 )
-from griplab.results import CandidateResult, PoseResult, RunResult
+from griplab.results import MOTION_CHECKS_STEP as MOTION_CHECKS, CandidateResult, PoseResult, RunResult
 
 TORQUE_UNIT = "N·m"
 STATUS_UNASSESSED = "unassessed"
@@ -79,7 +79,6 @@ STATUS_FAILED = "failed"
 
 COUPLED_CANDIDATE_NOTE = "solved as a coupled set; see coupled"
 COUPLED_NOT_COMPARED = "coupled solver: candidates are solved together, not compared"
-MOTION_CHECKS = "motion_checks"
 
 
 # ------------------------------------------------------------------ preflight
@@ -628,26 +627,39 @@ def _add_coupled_motion_checks(run: RunResult) -> None:
     built once over the whole run (``core.sweep.coupled_motion_checks``), and recompute each
     pose's feasibility with them. A single pose has no motion and gets none.
 
-    Any exception in the helper never loses the run and never lets a pose read as feasible: each
-    pose gets one ``motion_checks`` check, UNASSESSED with INTERNAL_INCONSISTENCY, and the log
-    names the error.
+    Any exception while building or attaching them never loses the run and never lets a pose read
+    as feasible. The checks go on every pose or on none. Then each pose gets one ``motion_checks``
+    check, UNASSESSED with INTERNAL_INCONSISTENCY, the log names the error, and
+    ``post_processing["motion_checks"]`` records it, so the CLI exits 7.
     """
-    if len(run.case.poses) < 2:
-        return
+    solved = [p for p in run.poses if p.coupled is not None]
     try:
-        extra = coupled_motion_checks(run)
+        extra = coupled_motion_checks(run)  # () for a single pose: with_checks then changes nothing
+        updated = [with_checks(p.coupled, extra) for p in solved]
     except Exception as exc:
         what = f"{type(exc).__name__}: {exc}"
-        extra = (
-            Check(
-                MOTION_CHECKS, Outcome.UNASSESSED, None, None, None, Reason.INTERNAL_INCONSISTENCY,
-                f"stroke and speed could not be checked: {what}",
-            ),
-        )
         run.logs.append(f"coupled motion checks not made: {what}")
-    for pose in run.poses:
-        if pose.coupled is not None:
-            pose.coupled = with_checks(pose.coupled, extra)
+        run.post_processing[MOTION_CHECKS] = what
+        fallback = Check(
+            MOTION_CHECKS, Outcome.UNASSESSED, None, None, None, Reason.INTERNAL_INCONSISTENCY,
+            f"stroke and speed could not be checked: {what}",
+        )
+        updated = [_with_fallback_check(p.coupled, fallback) for p in solved]
+    for pose, sol in zip(solved, updated, strict=True):
+        pose.coupled = sol
+
+
+def _with_fallback_check(sol: CoupledSolution, check: Check) -> CoupledSolution:
+    """``with_checks(sol, [check])``; if even that fails, the check is appended by hand and a
+    feasible verdict drops to UNASSESSED (an infeasible one stays infeasible)."""
+    try:
+        return with_checks(sol, [check])
+    except Exception:
+        keep = sol.feasibility is Feasibility.INFEASIBLE
+        return dataclasses.replace(
+            sol, checks=(*sol.checks, check),
+            feasibility=Feasibility.INFEASIBLE if keep else Feasibility.UNASSESSED,
+        )
 
 
 def coupled_reasons(sol: CoupledSolution) -> tuple[Reason, ...]:

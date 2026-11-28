@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.helpers import ComputedFinger, SkewedJacobianFinger
+from fixtures.helpers import BoomFinger, ComputedFinger, SkewedJacobianFinger
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
@@ -456,6 +456,52 @@ def test_a_failure_in_the_motion_checks_keeps_the_run_and_no_pose_is_feasible(mo
         assert "ValueError: boom" in check.message
         assert pose.coupled.feasibility is not Feasibility.FEASIBLE
     assert any("coupled motion checks not made: ValueError: boom" in line for line in run.logs)
+    assert run.post_processing["motion_checks"] == "ValueError: boom"
+
+
+def test_a_failure_while_attaching_the_motion_checks_takes_the_same_fallback(monkeypatch):
+    import griplab.pipeline as pipeline
+
+    real = pipeline.with_checks
+    calls = []
+
+    def flaky(sol, extra):
+        calls.append(extra)
+        if len(calls) == 1:  # the first attach fails; the fallback check is applied after it
+            raise RuntimeError("attach failed")
+        return real(sol, extra)
+
+    monkeypatch.setattr(pipeline, "with_checks", flaky)
+    run = run_of(coupled_raw(poses=two_poses()))
+    assert run.execution is Execution.COMPLETED and len(run.poses) == 2
+    for pose in run.poses:
+        by = by_name(pose.coupled)
+        assert by["motion_checks"].outcome is Outcome.UNASSESSED
+        assert by["motion_checks"].reason is Reason.INTERNAL_INCONSISTENCY
+        assert not any(n.startswith(("stroke:", "speed:")) for n in by)  # all or nothing
+        assert pose.coupled.feasibility is not Feasibility.FEASIBLE
+    assert run.post_processing["motion_checks"] == "RuntimeError: attach failed"
+    assert any("coupled motion checks not made: RuntimeError: attach failed" in line for line in run.logs)
+
+
+def test_an_unreached_pose_leaves_every_run_pose_s_stroke_check_unassessed():
+    poses = two_poses() + [{"id": "p3", "unit": "deg", "time_s": None, "values": {**POSE, "PIP_flex": 40}}]
+    run = run_of(coupled_raw(poses=poses), BoomFinger(KeyboardInterrupt(), 2))  # cancel at the 2nd pose
+    assert run.execution is Execution.FAILED and Reason.CANCELLED.value in run.logs
+    assert [p.pose_id for p in run.poses] == ["ref"]
+    for pose in run.poses:
+        by = by_name(pose.coupled)
+        for cid in ("c-pip", "c-both"):
+            assert by[f"stroke:{cid}"].outcome is Outcome.UNASSESSED
+            assert by[f"stroke:{cid}"].reason is Reason.CANCELLED
+        assert pose.coupled.feasibility is not Feasibility.FEASIBLE
+
+
+def test_a_single_pose_coupled_solution_is_unchanged_by_no_motion_checks():
+    from griplab.core.multijoint import with_checks
+
+    s = coupled_of(run_pipeline(coupled_analytic_case(), PlanarFinger()))
+    assert with_checks(s, ()) == s
 
 
 def test_a_single_pose_coupled_run_has_no_motion_checks():
@@ -714,6 +760,21 @@ def test_cli_multi_pose_coupled_line_is_feasible_when_the_motion_fits(tmp_path, 
     coupled = [x for x in lines if x.startswith("coupled ")]
     assert len(coupled) == 2 and all("feasibility feasible" in x for x in coupled)
     assert not any("motion_wide" in x or "not_modelled" in x for x in coupled)
+
+
+def test_cli_a_failure_in_the_motion_checks_exits_7(tmp_path, capsys, monkeypatch):
+    import griplab.pipeline as pipeline
+
+    def boom(run):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(pipeline, "coupled_motion_checks", boom)
+    code, lines = cli_run(tmp_path, coupled_raw(poses=two_poses()), capsys)
+    assert code == cli.EXIT_POST_PROCESSING == 7
+    assert lines[0].startswith("COMPLETED WITH POST-PROCESSING ERRORS:")
+    assert "motion_checks not made" in lines[0]
+    report = json.loads((bundle_of(tmp_path) / "report.json").read_text(encoding="utf-8"))
+    assert report["post_processing"]["motion_checks"] == {"status": "failed", "reason": "ValueError: boom"}
 
 
 def test_cli_multi_pose_coupled_line_names_stroke_exceeded(tmp_path, capsys):

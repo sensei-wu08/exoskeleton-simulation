@@ -41,6 +41,7 @@ from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
 from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
+from griplab.results import POST_PROCESSING_STEPS
 from griplab.pipeline import (
     COUPLED_ROW_PREFIX,
     DASH,
@@ -66,7 +67,8 @@ EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
 # outranks EXIT_PARTIAL (missing poses). The bundle is still written, with the mismatch recorded.
 EXIT_REFERENCE_MISMATCH = 6
-# A completed run whose summaries or candidate comparison were not made (Michael, 2026-11-26).
+# A completed run whose summaries or candidate comparison were not made (Michael, 2026-11-26),
+# or whose coupled-sweep motion checks were not made.
 # The poses and the bundle are written; the missing step is in report.json `post_processing`.
 # Below EXIT_PARTIAL: missing poses outrank a missing summary.
 EXIT_POST_PROCESSING = 7
@@ -369,8 +371,9 @@ def _no_feasible_detail(run) -> str | None:
 
 
 def _post_processing_failures(run) -> list[str]:
-    """The post-processing steps that were not made, in a fixed order (summaries, comparison)."""
-    return [step for step in ("summaries", "comparison") if step in run.post_processing]
+    """The post-processing steps that were not made, in a fixed order (summaries, comparison, and
+    a coupled sweep's motion checks)."""
+    return [step for step in POST_PROCESSING_STEPS if step in run.post_processing]
 
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
