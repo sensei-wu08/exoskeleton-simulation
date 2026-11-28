@@ -6,7 +6,7 @@ case twice, the second time with ``refine_pose_range(pose_range, factor)``, and 
 finer run saw that the coarser one missed. A finer grid is still a set of discrete samples: no
 change here does not prove that nothing lies between the poses.
 
-``run_report`` (Task 20, G11) writes the whole sensitivity report: a numerical section (derivative
+``run_report`` writes the whole sensitivity report: a numerical section (derivative
 step, pose-sampling refinement, residual and near-zero-R thresholds) and a physical-assumption
 section (attachment points, load magnitude and direction, contact point). Every number in it comes
 from a pipeline run made while the report is written. A run that fails is shown as text with its
@@ -85,7 +85,7 @@ def sampling_sensitivity(
     )
 
 
-# ====================================================================== the report (Task 20)
+# ====================================================================== the report
 
 # A reported quantity: a number, or text saying why there is none ("unknown (...)", "failed (...)").
 Q = float | str

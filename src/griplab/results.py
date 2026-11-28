@@ -1,6 +1,6 @@
-"""Run-result dataclasses shared by the pipeline (Task 11) and the report (Task 10).
+"""Run-result dataclasses shared by the pipeline and the report.
 
-Pure Python; no opensim. Types from later tasks are string annotations only.
+Pure Python; no opensim.
 """
 
 from __future__ import annotations

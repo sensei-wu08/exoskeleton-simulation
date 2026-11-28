@@ -64,7 +64,8 @@ pytest, and GitHub Actions (CI on Ubuntu and Windows, without OpenSim).
 
 You need Windows, conda, and your own copy of the OpenSim model file `wrist.osim` (not in this
 repository; give its path in `GRIPLAB_MODEL`). The commands build the environment from the base
-lockfile and add pytest and SciPy; `env/griplab-win-64.lock.txt` records the result.
+lockfile and add pytest and SciPy; `env/griplab-win-64.lock.txt` records the result. Run from a
+source checkout: a non-editable install is not supported (`reference/` is found relative to the repo).
 
     conda create -y -n griplab --file env/exo-opensim-win-64.lock.txt
     conda install -y -n griplab --freeze-installed -c opensim-org -c conda-forge pytest scipy
@@ -115,7 +116,7 @@ across the PIP joint supply? Its main sections (`...` marks fields left out here
 | `scope` | Which joints to report and which joint the actuator assists, and how the work is shared between the person and the actuator ([details](docs/user-guide.md#case-file)). |
 | `candidates` | Mounts: points A and B (body, local point), allowed direction (`push`, `pull`, `both`), source. |
 | `hardware` | Ratings (force, length, stroke, speed) with units and a source; unknown ones are `null`. |
-| `tolerances`, `pose_range` | Optional: tolerance overrides (the defaults suit normal use); a sweep of poses (not used here). |
+| `tolerances`, `pose_range` | Optional: tolerance overrides (the defaults suit normal use; `step_abs_Nm`/`step_rel` also set the R-versus-dL/dq check, in m/rad); a sweep of poses (not used here). |
 
 What `14.9092 N (push) — feasible — synthetic mount, synthetic hardware` means:
 - **`14.9092 N`**: PIP needs 0.0541966 N·m and the leverage there is 0.003635 m/rad
@@ -176,9 +177,9 @@ actuators: [coupled runs](docs/user-guide.md#coupled-runs) and
 
 ## What it does not do
 
-- **Static only.** Each pose is held still: no dynamics or power (the model's masses and inertias
-  are zero). The one speed result needs a timed sweep: the fastest actuator length change between
-  neighbouring poses, checked against the speed rating ([speed](docs/user-guide.md#speed)).
+- **Static only.** No dynamics or power (the model's masses and inertias are zero). The one speed
+  result needs a timed coordinated sweep, checked against the speed rating
+  ([speed](docs/user-guide.md#speed)); `time_s` on explicit poses is not used.
 - **External load only.** No hand weight, muscle or passive forces, or contact solving.
 - **Not checked:** collision, clearance, buckling, bracket loads, skin pressure, comfort
   (`unassessed` in every result).

@@ -81,7 +81,7 @@ A case is a JSON file (schema `griplab-case/0.1`). See `cases/` for working exam
 | `scope` | Which joints to report, which joint the actuator assists, the human contribution (torque the person supplies, N·m), the assist fraction (share of the rest the actuator takes), the solver, and what is excluded. |
 | `candidates` | Actuator mounts. Each has attachment points A and B (body and local point, with a unit), an allowed direction (`push`, `pull` or `both`) and a source. |
 | `hardware` | Actuator ratings (push/pull force, min/max length, stroke, and `speed` with a `speed_unit` of `m/s` or `mm/s`), each with units and a source. Unknown ratings are `null`, and checks against them are `unassessed`. |
-| `tolerances` | Optional overrides of the numerical defaults (the defaults were approved as final on 2026-11-26). |
+| `tolerances` | Optional overrides of the numerical defaults (the defaults were approved as final on 2026-11-26). `step_abs_Nm` and `step_rel` also set the check of the leverage `R` against the finite-difference `dL/dq`, which is in m/rad, so tightening them for torque tightens that geometry check too. |
 | `pose_range` | Optional. Expands one explicit pose (`base`) into more poses; see [Pose sweeps](#pose-sweeps). |
 
 ## Pose sweeps
@@ -121,6 +121,8 @@ On a timed coordinated path the summary has a `speed` check: the largest `|dL/dt
 - A rate with no rating is `unassessed` (`limit_unknown`), so such a candidate is not ranked.
 - Without a usable timed path it is `not_applicable` (`not_timed`, `single_pose`, or the reason a
   pose on the path failed, e.g. `missing_field`).
+- The `time_s` key on explicit poses is required (its value may be `null`) and recorded, but not used: speed needs a timed coordinated
+  path (`duration_s`), so four explicit poses with `time_s` 0, 1, 2, 3 still give `not_timed`.
 
 The rate comes from the sampled lengths only: it says nothing about dynamics.
 
