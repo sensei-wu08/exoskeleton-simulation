@@ -17,7 +17,9 @@ from griplab.core.states import (
 from griplab.pipeline import per_pose_rows, preflight, resolve_reference, run_pipeline
 from griplab.report import PER_POSE_COLUMNS, input_sha256
 from griplab.results import RunResult
-from fixtures.helpers import BoomFinger, ComputedFinger, PoseCountingFinger, set_dotted
+from fixtures.helpers import (
+    BoomFinger, ComputedFinger, PoseCountingFinger, SkewedJacobianFinger, set_dotted,
+)
 from fixtures.planar import FLIP_GRID, make_endpoints_coincident, sweep_raw
 
 FIXTURE = Path(__file__).parent / "fixtures" / "analytic_case.json"
@@ -597,16 +599,8 @@ def test_no_hardware_leaves_hardware_limits_unassessed_missing_field():
     assert cr.verdict.endswith("synthetic mount, no hardware profile")
 
 
-class _SkewedJacobianFinger(PlanarFinger):
-    """R comes from the point Jacobians, dL/dq from the positions: scaling the Jacobians by 1 %
-    makes the two disagree, so the R-versus-dL/dq cross-check fails."""
-
-    def point_jacobian(self, body, local, coordinates, step):
-        return super().point_jacobian(body, local, coordinates, step) * 1.01
-
-
 def test_a_failed_cross_check_leaves_the_candidate_unassessed_not_infeasible():
-    run = run_pipeline(parse_case(raw_case()), _SkewedJacobianFinger())
+    run = run_pipeline(parse_case(raw_case()), SkewedJacobianFinger())
     cr = run.poses[0].candidates[0]
     assert cr.error is None and cr.geometry.cross_check.outcome is Outcome.FAIL
     by = {c.name: c for c in cr.checks}

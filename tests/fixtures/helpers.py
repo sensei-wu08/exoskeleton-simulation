@@ -43,6 +43,14 @@ class PoseCountingFinger(PlanarFinger):
         return super().set_pose(values_rad, check_range=check_range)
 
 
+class SkewedJacobianFinger(PlanarFinger):
+    """R comes from the point Jacobians, dL/dq from the positions: scaling the Jacobians by 1 %
+    makes the two disagree, so every R-versus-dL/dq cross-check fails."""
+
+    def point_jacobian(self, body, local, coordinates, step):
+        return super().point_jacobian(body, local, coordinates, step) * 1.01
+
+
 def set_dotted(raw: dict, overrides: dict) -> dict:
     """Set raw["a"]["b"] = value for each {"a.b": value}; returns raw."""
     for dotted, value in overrides.items():

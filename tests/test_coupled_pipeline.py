@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.helpers import ComputedFinger
+from fixtures.helpers import ComputedFinger, SkewedJacobianFinger
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
@@ -349,15 +349,8 @@ def test_a_single_pose_coupled_run_has_no_motion_wide_check():
     assert "motion_wide" not in {c.name for c in s.checks}
 
 
-class _SkewedJacobianFinger(PlanarFinger):
-    """Point Jacobians scaled by 1 %: R and dL/dq disagree, so every cross-check fails."""
-
-    def point_jacobian(self, body, local, coordinates, step):
-        return super().point_jacobian(body, local, coordinates, step) * 1.01
-
-
 def test_a_failed_cross_check_in_a_coupled_sweep_is_unassessed_at_every_pose():
-    run = run_of(coupled_raw(poses=two_poses()), _SkewedJacobianFinger())
+    run = run_of(coupled_raw(poses=two_poses()), SkewedJacobianFinger())
     assert len(run.poses) == 2
     for pose in run.poses:
         assert pose.error is None
