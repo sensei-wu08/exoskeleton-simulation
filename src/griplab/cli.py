@@ -187,8 +187,9 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     model = _model_file(args.model)
+    # before anything is loaded: never risk the source model file
+    refuse_protected_output(Path(args.out), model, "out")
     out = Path(args.out).resolve()
-    refuse_protected_output(out, model, "out")  # before anything is loaded: never risk the source model file
     from griplab.osim.audit import audit_model
     from griplab.osim.model import load_model
 
@@ -518,11 +519,11 @@ def _remove_empty_folders(folders: list[Path]) -> None:
     any other failure stops the loop, since the parents of a folder that is not empty are not
     empty either. Never raises, so the error that stopped the run is the one reported."""
     for folder in folders:
-        if not os.path.lexists(folder):  # False too for a name the OS refuses
+        if not os.path.lexists(folder):  # False too for a name the OS refuses or cannot name
             continue
         try:
             folder.rmdir()
-        except (OSError, ValueError):  # ValueError: a path the OS cannot name (embedded NUL)
+        except OSError:
             return
 
 

@@ -200,7 +200,7 @@ The build ran in stages (M0–M3, then V for verification), each closed by a rev
 | V | Sensitivity report, reproduction, physical review, bench, traceability | Done, `cp-5` |
 
 Last verified 2026-11-28: `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the
-local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1384 passed, 0 skipped, 0 failed. This is the
+local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1386 passed, 0 skipped, 0 failed. This is the
 count `pytest --collect-only -q --require-opensim` reports at the commit; `docs/reproduce.md`
 compares against that count, not against this line. OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`),
 Python 3.12, numpy 2.4.6, scipy 1.18.1, Windows 11.

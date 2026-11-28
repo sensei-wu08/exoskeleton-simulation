@@ -836,7 +836,16 @@ def test_an_out_folder_with_a_refused_name_leaves_no_parent_behind(tmp_path, cap
 def test_an_out_path_the_os_cannot_name_is_exit_2(tmp_path, capsys):
     assert run_analytic(write_case(tmp_path), "bad\0out") == 2
     err = capsys.readouterr().err
-    assert "invalid_input" in err and "out" in err
+    assert "invalid_input" in err and "(field: out)" in err and "unexpected" not in err
+
+
+@pytest.mark.parametrize("command, flag", [("smoke", "--json-out"), ("audit", "--out")])
+def test_a_smoke_or_audit_output_the_os_cannot_name_is_exit_2(tmp_path, capsys, command, flag):
+    model = tmp_path / "m.osim"  # stand-in: the guard refuses before any model is loaded
+    model.write_text("<OpenSimDocument/>")
+    assert cli.main([command, str(model), flag, "bad\0out.json"]) == 2
+    err = capsys.readouterr().err
+    assert "invalid_input" in err and f"(field: {flag[2:]})" in err and "unexpected" not in err
 
 
 def test_an_interrupt_before_the_bundle_removes_the_out_folders_it_made(tmp_path, monkeypatch):
