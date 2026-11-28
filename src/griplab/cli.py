@@ -187,8 +187,9 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     model = _model_file(args.model)
+    # before anything is loaded: never risk the source model file
+    refuse_protected_output(Path(args.out), model, "out")
     out = Path(args.out).resolve()
-    refuse_protected_output(out, model, "out")  # before anything is loaded: never risk the source model file
     from griplab.osim.audit import audit_model
     from griplab.osim.model import load_model
 
@@ -514,9 +515,12 @@ def _missing_folders(path: Path) -> list[Path]:
 
 def _remove_empty_folders(folders: list[Path]) -> None:
     """Remove the given folders, deepest first, each only if empty (``rmdir``, never a recursive
-    delete). Stops at the first that cannot be removed, since its parents are not empty either.
-    Never raises, so the error that stopped the run is the one reported."""
+    delete). A folder that was never made (``mkdir`` made its parent, then failed) is skipped;
+    any other failure stops the loop, since the parents of a folder that is not empty are not
+    empty either. Never raises, so the error that stopped the run is the one reported."""
     for folder in folders:
+        if not os.path.lexists(folder):  # False too for a name the OS refuses or cannot name
+            continue
         try:
             folder.rmdir()
         except OSError:

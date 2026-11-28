@@ -1,5 +1,13 @@
 # griplab progress
 
+## 2026-11-28 - Loose ends after the review fixes (branch `fix/loose-ends`, one PR)
+- The `--out` folder cleanup never raises: it skips any listed folder that does not exist (including a name the OS refuses or cannot name), so the error that stopped the run is always the one reported. An output path the OS cannot name at all (an embedded NUL, possible only when `cli.main` is called from code) is now exit 2 `invalid_input` naming the option (`run --out`, `smoke --json-out`, `audit --out`), not exit 1.
+- The cleanup skips a listed folder that was never made. Before, when `mkdir` made a parent and then failed on a child whose name Windows refuses (such as `a<b`), the empty parent was left behind after exit 2.
+- Tests now pin the user guide's two exit-1 examples (an interrupt before the bundle, and a bundle write that failed and left nothing) and the refused-name case; the new tests are cited in `docs/traceability.md` (G10.7).
+- The user guide's `--out` cleanup sentence names every early stop it covers, including an exit 1 before the bundle.
+- Merged worktrees and local branches removed; the local `main` checkout is up to date.
+- Tests: 1386 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI-like run without the model: 1273 passed, 113 skipped. CI: see PR.
+
 ## 2026-11-28 - Review fixes of 2026-11-28 (branch `fix/review-2026-11-28`, one PR)
 A review of the codebase on 2026-11-28 found a few remaining problems. No default tolerance and no shipped-case number changed.
 - **Coupled solver accepts a set within `residual_Nm` (I1).** A dead target row with a tiny demand is no longer parked. A set that meets every row within `residual_Nm` inside its bounds is now `exact`; when only the banded program meets it, the objective is `min_total_force_L1_within_tolerance`. A demand beyond the tolerance stays `approximate`.

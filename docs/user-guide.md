@@ -63,9 +63,11 @@ only that pose (exit 5, or 1 if every pose fails), so the other poses of a sweep
 folder, made with its parents if it does not exist; an `--out` that cannot be made (for example a
 path under an existing file) is exit 2 before any pose runs. The folder is made once the case file
 has loaded, so a bad case file leaves nothing behind. A run that stops later but before its bundle
-is written (exit 2, 3 or 4, such as a misspelt pose coordinate or a model hash mismatch) removes the
-folders it made for `--out`, deepest first and only while they are empty. A folder that already
-existed is left in place.
+is written removes the folders it made for `--out`, deepest first and only while they are empty.
+That covers exit 2, 3 or 4 (such as a misspelt pose coordinate or a model hash mismatch) and an
+exit 1 that stops before the bundle (an interrupted model load, or a bundle write that failed and
+cleaned up after itself). A folder that already existed, or one with anything in it, is left in
+place.
 
 No `--out` or `--json-out` may point into `reference/`. `smoke --json-out` and `audit --out` may
 not point at the model file either. `run --out` at the model file is refused too, because it exists
