@@ -1,6 +1,7 @@
 """The griplab CLI: exit codes, head line, bundle, input errors and environment (smoke, audit, model path)."""
 import csv
 import json
+import os
 import re
 import subprocess
 import sys
@@ -113,9 +114,8 @@ def fake_reference_dir(tmp_path, monkeypatch):
 
 
 # A pose range that varies a coordinate the backend does not know ("bogus", present only in the base
-# pose) gives a run where the base and grid poses fail at set_pose and the explicit pose "p2" runs
-# without a coordinate the range varies. series_rows must label that row, not raise.
-MISSING_VARIED = {
+# pose). The coordinate names are checked before any pose runs, so the run stops at the base pose.
+UNKNOWN_VARIED = {
     "poses": [
         {"id": "ref", "unit": "deg", "time_s": None, "values": {**ZERO, "bogus": 0}},
         {"id": "p2", "unit": "deg", "time_s": None, "values": {"MCP2_flex": 0, "PIP_flex": 10, "DIP_flex": 0}},
@@ -699,22 +699,69 @@ def test_declared_reference_hash_is_recorded_normalised(tmp_path, model_path):
 
 
 @pytest.mark.parametrize("solver", ["single", "coupled"])
-def test_cli_explicit_pose_missing_a_varied_coordinate_is_partial_with_a_labelled_series_row(
-    tmp_path, solver
+def test_cli_pose_range_varying_an_unknown_coordinate_exits_2_naming_the_base_pose(
+    tmp_path, capsys, solver
 ):
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    raw.update(MISSING_VARIED)
+    raw.update(UNKNOWN_VARIED)
     raw["scope"]["solver"] = solver
     case = tmp_path / "case.json"
     case.write_text(json.dumps(raw), encoding="utf-8")
     out = tmp_path / "out"
-    assert run_analytic(case, out) == 5
-    d = only_bundle(out)
-    assert (d / "COMPLETE.json").exists() and (d / "series.csv").exists()
-    rows = list(csv.DictReader((d / "series.csv").open(encoding="utf-8")))
-    (p2,) = [r for r in rows if r["pose_id"] == "p2"]
-    assert p2["status"] == Reason.MISSING_FIELD.value
-    assert p2["bogus_deg"] == "" and p2["force_N"] != ""
+    assert run_analytic(case, out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: coordinate_not_found:") and "(field: poses[0].values.bogus)" in err
+    assert bundles(out) == []
+
+
+def test_cli_pose_typo_exits_2(tmp_path, capsys):
+    out = tmp_path / "out"
+    case = write_case(tmp_path, [dict(ZERO), {"MCP2_flex": 0, "PIP_flx": 0, "DIP_flex": 0}])
+    assert run_analytic(case, out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: coordinate_not_found:") and "(field: poses[1].values.PIP_flx)" in err
+    assert "unexpected" not in err
+    assert bundles(out) == []
+
+
+def test_run_refuses_an_unwritable_out_before_running(tmp_path, capsys, monkeypatch):
+    poses_set = []
+
+    class Counting(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            poses_set.append(values_rad)
+            return super().set_pose(values_rad, check_range=check_range)
+
+    monkeypatch.setattr(cli, "PlanarFinger", Counting)
+    blocker = tmp_path / "a_file"
+    blocker.write_text("x")
+    assert run_analytic(write_case(tmp_path), blocker / "sub" / "out") == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: invalid_input:") and "(field: out)" in err
+    assert poses_set == []
+    assert blocker.read_text() == "x"
+
+
+def test_run_creates_a_missing_out_folder_with_its_parents(tmp_path):
+    out = tmp_path / "new" / "deeper" / "out"
+    assert run_analytic(write_case(tmp_path), out) == 0
+    assert (only_bundle(out) / "COMPLETE.json").is_file()
+
+
+def test_bad_case_file_leaves_no_out_folder(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    out = tmp_path / "out"
+    assert run_analytic(bad, out) == 2
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("command, option", [("smoke", "--json-out"), ("audit", "--out")])
+def test_help_says_a_single_file_output_is_overwritten(command, option, capsys):
+    with pytest.raises(SystemExit):
+        cli._build_parser().parse_args([command, "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert f"{option} PATH (overwritten if it exists)" in help_text
 
 
 def test_an_analytic_sweep_writes_series_csv(tmp_path, capsys):
@@ -871,6 +918,38 @@ def test_run_refuses_an_out_dir_under_reference_before_writing(tmp_path, fake_re
     # the reference directory itself is refused too
     assert cli.main(["run", str(write_case(tmp_path)), "--out", str(ref_dir),
                      "--backend", "analytic"]) == 2
+
+
+EXTENDED_LENGTH_PREFIX = "\\\\?\\"
+
+
+def _unc_admin_share(path: Path) -> str:
+    """The loopback admin-share form (\\\\localhost\\<drive>$\\...) of an absolute local path."""
+    s = str(path.resolve())
+    return "\\\\localhost\\" + s[0] + "$" + s[2:]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="extended-length and UNC paths are Windows forms")
+@pytest.mark.parametrize("form", ["extended_reference", "extended_model", "unc_model", "unc_reference_deeper"])
+def test_guard_refuses_extended_length_and_unc_forms(tmp_path, fake_reference_dir, form):
+    from griplab.reference import refuse_protected_output
+
+    model = tmp_path / "m.osim"
+    model.write_text("x")
+    ref = fake_reference_dir.resolve()
+    if form.startswith("unc") and not os.path.exists(_unc_admin_share(ref)):
+        pytest.skip("the drive's admin share is not reachable on this machine")
+    target = {
+        "extended_reference": EXTENDED_LENGTH_PREFIX + str(ref) + "\\z",
+        "extended_model": EXTENDED_LENGTH_PREFIX + str(model.resolve()),
+        "unc_model": _unc_admin_share(model),
+        "unc_reference_deeper": _unc_admin_share(ref) + "\\new\\deeper\\file",
+    }[form]
+    with pytest.raises(GripLabError) as e:
+        refuse_protected_output(Path(target), model, "out")
+    assert e.value.reason is Reason.INVALID_INPUT and e.value.field == "out"
+    assert not (ref / "z").exists() and not (ref / "new").exists()
+    assert model.read_text() == "x"
 
 
 def test_single_solver_with_two_targets_exits_2(tmp_path, capsys):

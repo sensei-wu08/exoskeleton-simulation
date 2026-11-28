@@ -48,11 +48,26 @@ What griplab aims to do:
     griplab run <case.json> --out DIR [--model PATH] [--backend opensim|analytic]
 
 `python -m griplab.cli ...` works the same way. `--backend analytic` uses a small planar test finger
-instead of OpenSim; it is useful for checking a case file without the model. Exit 2 means a field
-is wrong. A case copied from `cases/` also stops with exit 1, `coordinate_not_found`, naming a
-model coordinate the test finger lacks (it has only MCP2/PIP/DIP), such as `elbow_flexion`: that
-is expected. If the message says `did you mean …`, the coordinate name in your file is misspelt
+instead of OpenSim; it is useful for checking a case file without the model. A case copied from
+`cases/` stops with exit 2, `coordinate_not_found`, naming a model coordinate the test finger lacks
+(it has only MCP2/PIP/DIP), such as `elbow_flexion`: that is expected. Any other exit 2 means a
+field is wrong. If the message says `did you mean …`, the coordinate name in your file is misspelt
 (see [Your own case](../README.md#your-own-case)).
+
+Every coordinate name in every pose is checked before any pose runs: an unknown name
+(`coordinate_not_found`) or a dependent one (`dependent_coordinate`) stops the run with exit 2,
+naming the field `poses[i].values.<name>`. An omitted coordinate or an out-of-range value fails
+only that pose (exit 5, or 1 if every pose fails), so the other poses of a sweep are kept.
+
+`smoke --json-out` and `audit --out` write one file, overwritten if it exists. `run --out` is a
+folder, made with its parents if it does not exist; an `--out` that cannot be made (for example a
+path under an existing file) is exit 2 before any pose runs. No `--out` or `--json-out` may point
+into `reference/` or at the model file; the check compares the folders themselves, so other
+spellings of the same place (on Windows, `\\?\C:\…` or `\\localhost\C$\…`) are refused too.
+
+A model with a locked independent coordinate cannot evaluate candidates: each one fails with
+`unsupported_scope`, naming the coordinate. The holding torque is still computed. The wrist model
+has no locked coordinate.
 
 The two sweep cases, with the model path from `GRIPLAB_MODEL`:
 

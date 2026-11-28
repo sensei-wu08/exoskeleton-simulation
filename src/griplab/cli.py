@@ -489,6 +489,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
     reference = resolve_reference(case)
     run_id = make_run_id()
     _check_output_target(out_root, run_id)
+    # Made only after the case loads, so a bad case file leaves no empty folder; an --out that
+    # cannot be made (a path under a file, no permission) stops here, before any pose runs.
+    try:
+        out_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise GripLabError(Reason.INVALID_INPUT, f"cannot create --out {out_root}: {exc}", "out") from None
     ignored_model = args.backend == "analytic" and bool(args.model or case.model.path)
     from griplab.osim.environment import environment_identity  # pure: it never imports opensim
 
@@ -562,12 +568,12 @@ def _build_parser() -> argparse.ArgumentParser:
     smoke.add_argument("model")
     smoke.add_argument("--expected-sha256", default=None, metavar="HEX")
     smoke.add_argument("--allow-hash-mismatch", action="store_true")
-    smoke.add_argument("--json-out", default=None, metavar="PATH")
+    smoke.add_argument("--json-out", default=None, metavar="PATH", help="(overwritten if it exists)")
     smoke.set_defaults(func=_cmd_smoke)
 
     audit = sub.add_parser("audit", help="write a machine-readable audit of a model")
     audit.add_argument("model")
-    audit.add_argument("--out", required=True, metavar="PATH")
+    audit.add_argument("--out", required=True, metavar="PATH", help="(overwritten if it exists)")
     audit.set_defaults(func=_cmd_audit)
 
     run = sub.add_parser("run", help="run a case and write a result bundle")
