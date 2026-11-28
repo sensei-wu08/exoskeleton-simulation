@@ -6,7 +6,7 @@
 - Outside tests, treat differences below about 1e-10 N·m between runs with different call histories as noise.
 - A result at a pose can also depend, at up to about 2e-8 relative, on the pose evaluated before it (OpenSim assembler internal state). Example: pip-dorsal at PIP 90 deg gives -13.477983747 N when evaluated alone and -13.477983765 N after the 45 deg pose.
 - Candidate order within one pose is exact: the pipeline saves the state before the candidates and restores it before each one (`save_state`/`restore_state`), so the order of candidates does not change a result.
-- Sweep and compare tests (plan Tasks 17-18) must therefore compare with tolerances, never with exact equality.
+- Sweep and compare tests (the pose sweep and the sampling comparison) must therefore compare with tolerances, never with exact equality.
 
 ## CI versus local versions
 

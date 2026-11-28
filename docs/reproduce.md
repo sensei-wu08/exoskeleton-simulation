@@ -91,8 +91,8 @@ warnings (29 on the first machine). They are display-only and do not affect the 
 
 `--require-opensim` turns every skip into a failure, so a pass means OpenSim really ran.
 Expected: **0 failed and 0 skipped**, with a passed count equal to the count that
-`python -m pytest --collect-only -q --require-opensim` reports at this commit (its last line). Keep the last line of output (for example `N passed in M s`) and the
-XML file.
+`python -m pytest --collect-only -q --require-opensim` reports at this commit. Keep the last
+line of output (for example `N passed in M s`) and the XML file.
 
 ### 6. Run the first case
 
@@ -129,7 +129,7 @@ above unless a source is given.
 | Model hash status | `match` | `report.json` > `model.hash_status` | |
 | OpenSim version | `4.6-2026-03-31-d6972f9e6` | `report.json` > `model.opensim_version` | |
 | Python / numpy / scipy | `3.12.16` / `2.4.6` / `1.18.1` | `report.json` > `code_environment` | |
-| Test result | 0 failed, 0 skipped, passed = the count `pytest --collect-only -q` reports at this commit, with 0 skipped | step 5 | |
+| Test result | 0 failed, 0 skipped, passed = the count `pytest --collect-only -q --require-opensim` reports at this commit, with 0 skipped | step 5 | |
 | Execution | `completed`, `partial: false`, 0 failed poses | `report.json` > `execution`, `partial`, `n_failed_poses` | |
 | Reference check | `reference_regression` = `pass`, value 0 N·m (limit 1e-9) | `report.json` > `reference_comparison.check`; CLI line | |
 | `input_sha256` | `5ad78eafa1de6133d8f9ec7db50f7ffde32a5ffe6c860cf9fc83ef57591c9b5f` | `report.json` > `input_sha256` | |

@@ -200,8 +200,10 @@ The build ran in stages (M0–M3, then V for verification), each closed by a rev
 | V | Sensitivity report, reproduction, physical review, bench, traceability | Done, `cp-5` |
 
 Last verified 2026-11-28: `python -m pytest -q --require-opensim` with `GRIPLAB_MODEL` set to the
-local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1339 passed, 0 skipped, 0 failed (the count `pytest --collect-only -q` reports at the commit; `docs/reproduce.md` compares against that, not against this line). OpenSim 4.6
-(`4.6-2026-03-31-d6972f9e6`), Python 3.12, numpy 2.4.6, scipy 1.18.1, Windows 11.
+local `wrist.osim` (SHA-256 `b3d33973…f6aa`): 1339 passed, 0 skipped, 0 failed. This is the
+count `pytest --collect-only -q --require-opensim` reports at the commit; `docs/reproduce.md`
+compares against that count, not against this line. OpenSim 4.6 (`4.6-2026-03-31-d6972f9e6`),
+Python 3.12, numpy 2.4.6, scipy 1.18.1, Windows 11.
 - **Reference torques** reproduced exactly: MCP 0.0738791, PIP 0.0541966, DIP 0.0230252 N·m.
 - **First mount (synthetic):** placeholder `pip-dorsal` needs +14.909 N push; feasible.
 - **Sweep (synthetic, PIP 0–90° in 5° steps):** push turns to pull at PIP 70°; peaks 98.8 N push

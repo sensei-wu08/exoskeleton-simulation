@@ -25,7 +25,7 @@ def _q(b):
     return [q.get(i) for i in range(q.size())]
 
 
-# --- reference point, coordinate rules and pose setting on the real model ----------------------------------------------------------------------------
+# --- reference point, coordinate rules, pose setting --------------------------------------------
 
 def test_reference_contact_point(backend, first_case):
     backend.set_pose(first_case.poses[0].values_rad)

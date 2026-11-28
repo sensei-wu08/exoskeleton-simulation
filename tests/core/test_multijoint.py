@@ -60,7 +60,7 @@ def forces(sol) -> np.ndarray:
     return np.array(sol.forces_N, dtype=float)
 
 
-# ------------------------------------------------------------------ the solver: exact, approximate, bounded and fixed-actuator cases
+# ------------------------------------------------------------------ the solver's cases
 
 
 def test_diagonal_exact_unique():

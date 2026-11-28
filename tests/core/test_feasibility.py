@@ -424,7 +424,7 @@ def test_overall_unknown_never_becomes_feasible_end_to_end():
     assert f is Feasibility.UNASSESSED and Reason.LIMIT_UNKNOWN in r
 
 
-# ---- every unknown carries a reason ----------------------------------------
+# ---- every unknown carries a reason ----------------------------------------------------------
 
 
 def test_unknown_reason_is_required_on_every_check():
@@ -494,7 +494,7 @@ def test_negative_hardware_value_is_rejected_even_when_value_unknown():
     assert e.value.field == "max_pull_N"
 
 
-# ---- zero ratings and limits are real values, not unknowns ------------------
+# ---- zero ratings and limits are real values, not unknowns -----------------------------------
 
 
 def test_zero_force_rating_fails_any_force_and_passes_no_force():
@@ -527,7 +527,7 @@ def test_zero_length_limits():
     assert only_min.outcome is Outcome.UNASSESSED and only_min.reason is Reason.LIMIT_UNKNOWN
 
 
-# ---- single pose is decided before unknown handling -------------------------
+# ---- single pose is decided before unknown handling ------------------------------------------
 
 
 def test_stroke_single_pose_is_not_applicable_even_when_that_length_is_unknown():
