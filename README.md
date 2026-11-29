@@ -1,10 +1,10 @@
-# griplab
+# Griplab
 
 [![CI](https://github.com/sensei-wu08/exoskeleton-simulation/actions/workflows/ci.yml/badge.svg)](https://github.com/sensei-wu08/exoskeleton-simulation/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
 ![OpenSim 4.6](https://img.shields.io/badge/OpenSim-4.6-orange)
 
-griplab works out how hard a straight (direct linear) actuator on a finger must push or pull to
+Griplab works out how hard a straight (direct linear) actuator on a finger must push or pull to
 help it hold a load. You give it a hand pose, a force on the fingertip and the actuator's two
 attachment points; it tells you the force needed and whether your actuator can supply it. It uses
 the OpenSim `Wrist_Model`, still poses (static) and external loads only. Built for the Grip Lab
