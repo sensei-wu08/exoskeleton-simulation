@@ -1,7 +1,8 @@
 """pyproject.toml: a new source file cannot quietly inherit the relaxations of the older ones."""
 import tomllib
+from pathlib import Path
 
-from griplab import REPO_ROOT
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # The modules that predate strict typing. Remove a line when its module is cleaned; never add one.
 LEGACY = {

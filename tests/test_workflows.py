@@ -1,9 +1,10 @@
 """The GitHub Actions workflows: least privilege, pinned actions and the jobs that must exist."""
 import re
+from pathlib import Path
 
 import pytest
 
-from griplab import REPO_ROOT
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 WORKFLOWS = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
 
