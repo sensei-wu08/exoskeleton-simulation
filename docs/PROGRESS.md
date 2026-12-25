@@ -9,7 +9,7 @@ The repository now carries what coding agents need to work here safely. The phys
 - **CI.** New jobs `gitleaks`, `ci-quality` and `anti-slop`, and `sandbox-check.yml` for `sandbox/**` branches. The 85% changed-line coverage rule leaves out `src/griplab/osim/`, which CI cannot run: its gate stays the local `--require-opensim` run.
 - **Test tools.** `hypothesis` and `pytest-cov` were added with pip to the local `griplab` env. The lockfile is unchanged; the README and `docs/reproduce.md` say to install `hypothesis`.
 - **Not done here.** The scripts were run on Linux only by CI. Orca Desktop's `wait-for-setup` mode is not set, and `worktree_setup.py` has not been run against the real machine-local state folder.
-- Tests: 1558 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI: see PR.
+- Tests: 1562 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI: see PR.
 
 ## 2026-11-28 - Coupled sweeps check stroke and speed (branch `feat/coupled-stroke-check`, one PR)
 A coupled sweep used to carry a placeholder `motion_wide` check that was always `unassessed`, so it could never reach a verdict. It now gets real checks. No default tolerance and no shipped-case number changed.
