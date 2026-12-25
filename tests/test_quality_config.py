@@ -37,3 +37,8 @@ def test_every_module_outside_the_legacy_list_is_checked_strictly():
     strict = {path for path in config["tool"]["pyright"]["strict"] if path.startswith("src/")}
     modules = {p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "src/griplab").rglob("*.py")}
     assert modules - LEGACY == strict, "add a new module to [tool.pyright] strict in pyproject.toml"
+
+
+def test_the_tool_caches_are_ignored():
+    ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert {".ruff_cache/", ".import_linter_cache/"} <= set(ignored)

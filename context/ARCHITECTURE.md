@@ -79,7 +79,7 @@ Physics that decides the answer. Changes always need a spec and a full `--requir
 
 Files that define the checks. Even a small change needs a spec:
 
-- `scripts/ci_anti_slop.py`, `pyproject.toml`, `tests/conftest.py`
+- `scripts/ci_anti_slop.py`, `.github/scripts/**`, `pyproject.toml`, `tests/conftest.py`
 
 ## Checks around the code
 

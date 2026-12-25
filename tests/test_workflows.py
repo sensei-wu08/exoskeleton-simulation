@@ -39,6 +39,16 @@ def test_ci_keeps_the_matrix_and_floor_and_adds_the_three_fast_jobs():
     assert "PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}" in ci
 
 
+def test_the_coverage_rule_compares_with_the_pull_requests_own_base():
+    ci = text("ci.yml")
+    assert 'base="origin/${GITHUB_BASE_REF:-main}"' in ci  # empty on a push to main
+    assert '--compare-branch="$base"' in ci
+    assert '"$base...HEAD"' in ci
+    assert "origin/main" not in ci
+    assert "while IFS= read -r file" in ci
+    assert "grep -Fq" in ci  # a dot in a file name is not a wildcard
+
+
 def test_sandbox_check_runs_the_heavy_profile_and_uploads_hidden_artifacts_for_a_day():
     sandbox = text("sandbox-check.yml")
     assert "workflow_dispatch:" in sandbox

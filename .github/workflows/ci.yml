@@ -92,16 +92,19 @@ jobs:
       # can execute it.
       - name: Changed lines of src/ are covered (at least 85%)
         run: |
+          base="origin/${GITHUB_BASE_REF:-main}" # empty on a push to main
           status=0
-          diff-cover coverage.xml --compare-branch=origin/main --fail-under=85 --exclude '**/griplab/osim/*' || status=1
+          diff-cover coverage.xml --compare-branch="$base" --fail-under=85 --exclude '**/griplab/osim/*' || status=1
           # A changed file without coverage data would make the check above pass without measuring it.
           # (Counting matched lines instead would fail a change to comments or docstrings only.)
-          for file in $(git diff --name-only --diff-filter=d origin/main...HEAD -- 'src/*.py' ':!src/griplab/osim'); do
-            if ! grep -q "filename=\"$file\"" coverage.xml; then
+          # Assigned first, so that a git error fails the step; a piped loop would also lose its status.
+          changed=$(git diff --name-only --diff-filter=d "$base...HEAD" -- 'src/*.py' ':!src/griplab/osim')
+          while IFS= read -r file; do
+            if [ -n "$file" ] && ! grep -Fq "filename=\"$file\"" coverage.xml; then
               echo "::error file=$file::changed, but coverage.xml has no data for it"
               status=1
             fi
-          done
+          done <<< "$changed"
           exit $status
 
   anti-slop:

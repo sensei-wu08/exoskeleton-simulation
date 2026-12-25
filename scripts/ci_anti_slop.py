@@ -49,6 +49,7 @@ PROTECTED = (
     "src/griplab/osim/**",
     ".github/workflows/**",
     # The files that define the checks: loosening one needs a spec too.
+    ".github/scripts/**",
     "scripts/ci_anti_slop.py",
     "pyproject.toml",
     "tests/conftest.py",
@@ -60,7 +61,11 @@ _REVERT_BRANCH = re.compile(r"revert-\d+-")
 _CRITERION = re.compile(r"\bAC-(\d+)\b")
 _CRITERION_IN_NAME = re.compile(r"(?:^|_)ac_?(\d+)(?=_|$)")
 _BARE_NOQA = re.compile(r"#\s*(?:(?:ruff|flake8)\s*:\s*)?noqa\b(?!\s*:\s*[A-Z]+\d+)", re.IGNORECASE)
-_TYPE_IGNORE = re.compile(r"#\s*(?:type|pyright)\s*:\s*ignore\b\s*(?P<codes>\[[^\]]*\w[^\]]*\])?(?P<rest>.*)")
+# The rest stops at the next ignore, so that each one on a line is judged on its own.
+_TYPE_IGNORE = re.compile(
+    r"#\s*(?:type|pyright)\s*:\s*ignore\b\s*(?P<codes>\[[^\]]*\w[^\]]*\])?"
+    r"(?P<rest>(?:(?!#\s*(?:type|pyright)\s*:\s*ignore\b).)*)"
+)
 _PYRIGHT_SETTING = re.compile(r"#\s*pyright\s*:(?!\s*ignore\b)(?!\s*strict\s*$)")
 _REASON = re.compile(r"\s*(?:#\s*)?--\s*\S")
 
@@ -482,7 +487,7 @@ def check_tests(tree: ast.AST, module: Module, touches: set[int], assertions: As
     problems += [
         (test.lineno, f"{test.name} has no assertion")
         for test in test_functions(tree)
-        if test.lineno in touches and not assertions.made_by(test, module)
+        if spans(test, touches) and not assertions.made_by(test, module)
     ]
     return problems
 

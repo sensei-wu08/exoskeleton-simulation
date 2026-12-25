@@ -17,14 +17,18 @@ except ImportError:  # optional: only the property tests need it, and they skip 
     settings = None
 
 if settings is not None:
+    # derandomize is always explicit: on a CI machine Hypothesis turns it on by default, and only the
+    # "ci" profile is meant to repeat the same cases.
     settings.register_profile(
-        "local", max_examples=50, deadline=None, database=DirectoryBasedExampleDatabase(".hypothesis_db")
+        "local",
+        max_examples=50,
+        deadline=None,
+        derandomize=False,
+        database=DirectoryBasedExampleDatabase(".hypothesis_db"),
     )
     settings.register_profile(
         "ci", max_examples=100, deadline=None, derandomize=True, database=None, print_blob=True
     )
-    # derandomize is off explicitly: on a CI machine Hypothesis turns it on by default, and this run is
-    # meant to try new cases each time.
     settings.register_profile(
         "ci-heavy", max_examples=500, deadline=None, derandomize=False, database=None, print_blob=True
     )

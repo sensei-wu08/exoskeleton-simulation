@@ -12,6 +12,7 @@ def test_hypothesis_profiles_are_registered():
     assert {name: p.max_examples for name, p in profiles.items()} == {"local": 50, "ci": 100, "ci-heavy": 500}
     assert all(p.deadline is None for p in profiles.values())
     assert profiles["ci"].derandomize  # a pull request never fails on a random draw
+    assert not profiles["local"].derandomize  # a local run looks for new cases, even with CI set
     assert not profiles["ci-heavy"].derandomize  # the heavy run looks for new cases
     assert profiles["ci"].database is None
     assert profiles["ci-heavy"].database is None

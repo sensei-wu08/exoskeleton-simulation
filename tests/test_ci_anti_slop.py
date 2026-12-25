@@ -134,6 +134,7 @@ def test_fast_track_never_covers_a_protected_path(repo, capsys):
     protected = [
         "reference/first-case/r.json", "tests/protected/test_x.py", "tests/golden/a.txt",
         "src/griplab/core/demand.py", "src/griplab/osim/deep/x.py", ".github/workflows/ci.yml",
+        ".github/scripts/check_test_floor.py",
         "scripts/ci_anti_slop.py", "pyproject.toml", "tests/conftest.py",  # the files that define the checks
         "SRC/Griplab/OSIM/y.py",
     ]
@@ -353,6 +354,9 @@ def test_unjustified_suppressions_fail_with_their_line(repo, capsys):
         "x = f()  # type: ignore[attr-defined] --",
         "x = f()  # type: ignore -- reason but no code",
         "x = f()  # pyright: ignore",
+        "x = f()  # type: ignore[attr-defined] -- C binding  # type: ignore",
+        "x = f()  # type: ignore[attr-defined] -- C binding  # pyright: ignore",
+        "x = f()  # pyright: ignore[reportAny] -- C binding  #type:ignore[misc]",
         "# pyright: basic",
         "# pyright: standard",
         "#pyright:off",
@@ -434,6 +438,25 @@ def test_new_test_without_an_assertion_fails(repo, capsys):
         "class TestN:\n    def test_n(self):\n        f()\n",
     ]
     assert repo.flagged(capsys, "tests", cases) == {0: [1], 1: [1], 2: [2]}
+
+
+def test_replacing_the_assertion_of_an_existing_test_fails(repo, capsys):
+    shipped = BASE_FILES["tests/test_shipped.py"]
+    spec = {"context/specs/neuter.md": "# Neuter\n"}
+    repo.branch("chore/neuter", {**spec, "tests/test_shipped.py": shipped.replace("assert f()", "f()")})
+    assert repo.check() == 1
+    assert "tests/test_shipped.py:1: test_ac_1_a has no assertion" in capsys.readouterr().out
+    repo.branch("chore/neuter", {**spec, "tests/test_shipped.py": shipped.replace("assert f()", "assert g()")})
+    assert repo.check() == 0
+
+
+def test_an_untouched_test_without_an_assertion_is_left_alone(repo):
+    old = BASE_FILES["tests/test_old.py"]
+    repo.branch("chore/append", {
+        "context/specs/append.md": "# Append\n",
+        "tests/test_old.py": old + "\n\ndef test_new():\n    assert f()\n",
+    })
+    assert repo.check() == 0
 
 
 def test_calling_a_test_helper_that_asserts_is_an_assertion(repo, capsys):

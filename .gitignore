@@ -19,3 +19,7 @@ docs/superpowers/
 .hypothesis_db/
 .coverage
 coverage.xml
+
+# Tool caches
+.ruff_cache/
+.import_linter_cache/
