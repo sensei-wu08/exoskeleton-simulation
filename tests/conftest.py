@@ -23,7 +23,11 @@ if settings is not None:
     settings.register_profile(
         "ci", max_examples=100, deadline=None, derandomize=True, database=None, print_blob=True
     )
-    settings.register_profile("ci-heavy", max_examples=500, deadline=None, database=None, print_blob=True)
+    # derandomize is off explicitly: on a CI machine Hypothesis turns it on by default, and this run is
+    # meant to try new cases each time.
+    settings.register_profile(
+        "ci-heavy", max_examples=500, deadline=None, derandomize=False, database=None, print_blob=True
+    )
     # --hypothesis-profile=<name> still wins: its plugin applies it after this file is loaded.
     settings.load_profile("ci" if os.environ.get("CI") else "local")
 
