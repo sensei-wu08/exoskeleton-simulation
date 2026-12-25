@@ -1,0 +1,425 @@
+"""scripts/ci_anti_slop.py, run against real temporary git repositories."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import ci_anti_slop  # noqa: E402
+
+SPEC = "# Spec\n\n- AC-1: it works\n"
+GOOD_TEST = "def test_ac_1_works():\n    assert 1 + 1 == int('2')\n"
+
+
+BASE_FILES = {
+    "context/GOAL.md": "goal\n", "context/STATE.md": "state\n", "context/ARCHITECTURE.md": "arch\n",
+    "src/a.py": "x = 1\n",
+    "tests/test_old.py": "import pytest\n\n\ndef test_old():\n    pass  # noqa\n",
+    "reference/first-case/r.json": "{}\n",
+    "src/griplab/core/demand.py": "y = 1\n",
+}
+
+
+def _git(repo: Path, *args: str, stdin: bytes = b"") -> None:
+    subprocess.run(["git", *args], cwd=repo, input=stdin, capture_output=True, check=True)
+
+
+class Repo:
+    """A git repository whose commits are written by one ``git fast-import`` each (no checkout)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.current = "main"
+        _git(path, "init", "-q", "-b", "main", "--template=")
+        _git(path, "config", "core.ignorecase", "false")  # keep the case of every path as written
+        self.branch("main", BASE_FILES, start=None)
+
+    def branch(self, name: str, files: dict, start: str | None = "main") -> None:
+        """Create or reset branch ``name`` at ``start`` (None: no parent) and commit ``files`` on it."""
+        self.current = name
+        self._commit(files, start)
+
+    def commit(self, files: dict) -> None:
+        self._commit(files, self.current)
+
+    def _commit(self, files: dict, parent: str | None) -> None:
+        """Bytes are kept as they are; None deletes the file."""
+        ref = f"refs/heads/{self.current}"
+        stream = [f"commit {ref}\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n".encode()]
+        stream += [f"from refs/heads/{parent}^0\n".encode()] if parent else []
+        for name, content in files.items():
+            if content is None:
+                stream.append(f"D {name}\n".encode())
+                continue
+            data = content if isinstance(content, bytes) else content.encode("utf-8")
+            stream.append(f"M 644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n")
+        _git(self.path, "fast-import", "--quiet", "--force", stdin=b"".join(stream))
+
+    def checkout(self) -> None:
+        _git(self.path, "checkout", "-q", "-f", self.current)
+
+    def flagged(self, capsys, folder: str, cases: list) -> dict:
+        """Commit each case as its own file and return {case number: its reported lines}."""
+        files = {f"{folder}/case_{i}.py": case for i, case in enumerate(cases)}
+        self.branch("chore/cases", {**files, "context/specs/cases.md": "# Cases\n"})
+        code = self.check()
+        found: dict = {}
+        for path, line in re.findall(r"^error: (\S+?):(\d+): ", capsys.readouterr().out, re.MULTILINE):
+            found.setdefault(list(files).index(path), []).append(int(line))
+        assert code == (1 if found else 0)
+        return found
+
+    def check(self, *args: str) -> int:
+        """Check the current branch; a repeated option in ``args`` overrides the default."""
+        defaults = ["--repo", str(self.path), "--base", "main", "--head", self.current, "--branch", self.current]
+        return ci_anti_slop.main([*defaults, *args])
+
+
+@pytest.fixture(scope="session")
+def _shared_repo(tmp_path_factory):
+    return Repo(tmp_path_factory.mktemp("anti-slop"))
+
+
+@pytest.fixture
+def repo(_shared_repo, monkeypatch):
+    """Shared: each test recreates its branch from ``main``, and nothing is checked out."""
+    for name in ("GITHUB_HEAD_REF", "GITHUB_BASE_REF", "GITHUB_ACTIONS", "PR_TITLE"):
+        monkeypatch.delenv(name, raising=False)
+    _shared_repo.current = "main"
+    return _shared_repo
+
+
+@pytest.fixture
+def own_repo(repo, tmp_path):
+    """A private repository, for tests that need a checkout."""
+    return Repo(tmp_path)
+
+
+# ------------------------------------------------------------------ spec and fast track
+
+
+def test_small_fix_needs_no_spec(repo, capsys):
+    repo.branch("fix/typo", {"src/a.py": "x = 2\n"})
+    assert repo.check() == 0
+    assert "fast track" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("lines", "code"), [(49, 0), (50, 1)])
+def test_fast_track_counts_additions_and_deletions_up_to_50(repo, capsys, lines, code):
+    # One line of src/a.py is deleted, so 49 added lines make exactly 50 changed lines.
+    repo.branch("chore/size", {"src/a.py": "x = 2\n" * lines})
+    assert repo.check() == code
+    assert ("51 changed lines" in capsys.readouterr().out) is (code == 1)
+
+
+def test_fast_track_allows_two_files_but_not_three(repo, capsys):
+    repo.branch("fix/files", {"a.txt": "1\n", "b.txt": "1\n"})
+    assert repo.check() == 0
+    repo.commit({"c.txt": "1\n"})
+    assert repo.check() == 1
+    assert "3 changed files" in capsys.readouterr().out
+
+
+def test_fast_track_never_covers_a_protected_path(repo, capsys):
+    protected = [
+        "reference/first-case/r.json", "tests/protected/test_x.py", "tests/golden/a.txt",
+        "src/griplab/core/demand.py", "src/griplab/osim/deep/x.py", ".github/workflows/ci.yml",
+        "SRC/Griplab/OSIM/y.py",
+    ]
+    repo.branch("fix/sneaky", {**dict.fromkeys(protected, "z = 1\n"), "tests/test_free.py": "z = 1\n"})
+    assert repo.check() == 1
+    out = capsys.readouterr().out
+    assert all(f"protected path {path}" in out for path in protected)
+    assert "protected path tests/test_free.py" not in out
+
+
+def test_one_protected_path_is_enough_to_need_a_spec(repo):
+    repo.branch("fix/sneaky", {"src/griplab/core/demand.py": "z = 1\n"})
+    assert repo.check() == 1
+
+
+def test_moving_a_protected_file_away_is_still_a_protected_change(repo, capsys):
+    repo.branch("fix/move", {"src/griplab/core/demand.py": None, "src/moved.py": "y = 1\n"})
+    assert repo.check() == 1
+    assert "src/griplab/core/demand.py" in capsys.readouterr().out
+
+
+def test_a_binary_file_is_over_the_fast_track_limit(repo, capsys):
+    repo.branch("fix/blob", {"blob.bin": b"\x00\x01"})
+    assert repo.check() == 1
+    assert "binary" in capsys.readouterr().out
+
+
+def test_a_large_chore_passes_with_its_own_spec(repo):
+    repo.branch("chore/big", {"a.txt": "1\n" * 200, "context/specs/big.md": "# Big\n"})
+    assert repo.check() == 0
+
+
+def test_an_empty_spec_does_not_count(repo, capsys):
+    repo.branch("chore/big", {"a.txt": "1\n" * 200, "context/specs/big.md": " \n"})
+    assert repo.check() == 1
+    assert "context/specs/big.md is empty" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("branch", ["docs/words", "refactor/x", "nofolder"])
+def test_any_other_branch_needs_a_spec_however_small(repo, capsys, branch):
+    repo.branch(branch, {"a.txt": "1\n"})
+    assert repo.check() == 1
+    assert "spec" in capsys.readouterr().out
+
+
+def test_the_template_is_never_a_spec(repo):
+    repo.branch("feat/_template", {"context/specs/_template.md": SPEC, "tests/test_n.py": GOOD_TEST})
+    assert repo.check() == 1
+
+
+def test_an_uncommitted_spec_does_not_count(own_repo):
+    own_repo.branch("docs/words", {"a.txt": "1\n"})
+    own_repo.checkout()
+    spec = own_repo.path / "context" / "specs" / "words.md"
+    spec.parent.mkdir()
+    spec.write_text("# Words\n")
+    assert own_repo.check() == 1
+
+
+def test_release_from_dev_to_main_needs_no_spec_but_dev_elsewhere_does(repo):
+    repo.branch("dev", {"a.txt": "1\n" * 200})
+    assert repo.check("--base-branch", "main") == 0
+    assert repo.check("--base-branch", "release") == 1
+
+
+@pytest.mark.parametrize(("branch", "title", "code"), [
+    ("revert-12-feat/x", 'Revert "feat: x"', 0),
+    ("feat/x", 'Revert "feat: x"', 1),
+    ("revert-12-feat/x", "Something else", 1),
+])
+def test_a_revert_needs_both_the_github_title_and_branch(repo, branch, title, code):
+    repo.branch(branch, {"a.txt": "1\n" * 200})
+    assert repo.check("--pr-title", title) == code
+
+
+def test_branch_and_title_come_from_the_actions_environment(repo, monkeypatch):
+    repo.branch("detached-name", {"a.txt": "1\n" * 200})
+    monkeypatch.setenv("GITHUB_HEAD_REF", "revert-3-x")
+    monkeypatch.setenv("PR_TITLE", 'Revert "x"')
+    assert ci_anti_slop.main(["--repo", str(repo.path), "--base", "main", "--head", "detached-name"]) == 0
+
+
+def test_a_branch_without_changes_passes(repo):
+    assert repo.check() == 0
+
+
+# ------------------------------------------------------------------ acceptance criteria
+
+
+def test_a_criterion_can_be_named_in_a_test_name_docstring_or_comment(repo):
+    test_file = (
+        "def test_ac_1_works():\n    assert f()\n\n\n"
+        "def test_ac2():\n    assert f()\n\n\n"
+        "def test_x():\n    '''Covers AC-3.'''\n    assert f()\n\n\n"
+        "# AC-4\ndef test_y():\n    assert f()\n"
+    )
+    spec = "".join(f"- AC-{n}: x\n" for n in (1, 2, 3, 4))
+    repo.branch("feat/x", {"context/specs/x.md": spec, "tests/test_n.py": test_file})
+    assert repo.check() == 0
+
+
+def test_a_longer_number_a_string_or_part_of_a_word_does_not_name_a_criterion(repo, capsys):
+    test_file = (
+        "def test_ac_10_works():\n    assert f()\n\n\n"
+        "# AC-20\ndef test_x():\n    assert 'AC-3'.lower()\n\n\n"
+        "def test_mac_4():\n    assert f()\n"
+    )
+    spec = "".join(f"- AC-{n}: x\n" for n in (1, 2, 3, 4))
+    repo.branch("feat/x", {"context/specs/x.md": spec, "tests/test_n.py": test_file})
+    assert repo.check() == 1
+    assert re.findall(r"AC-(\d+) in", capsys.readouterr().out) == ["1", "2", "3", "4"]
+
+
+def test_feature_spec_without_criteria_fails(repo, capsys):
+    repo.branch("feat/x", {"context/specs/x.md": "# X\n"})
+    assert repo.check() == 1
+    assert "no AC-#" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ repository-wide checks
+
+
+def test_context_file_line_caps(repo, capsys):
+    caps = {"context/GOAL.md": 80, "context/STATE.md": 100, "context/ARCHITECTURE.md": 120}
+    repo.branch("chore/size", {"context/specs/size.md": "# S\n", **{p: "l\n" * n for p, n in caps.items()}})
+    assert repo.check() == 0
+    repo.commit({p: "l\n" * (n + 1) for p, n in caps.items()})
+    assert repo.check() == 1
+    out = capsys.readouterr().out
+    assert all(f"{path} has {limit + 1} lines" in out for path, limit in caps.items())
+
+
+def test_missing_context_file_is_an_error(repo, capsys):
+    repo.branch("fix/gone", {"context/STATE.md": None})
+    assert repo.check() == 1
+    assert "context/STATE.md is missing" in capsys.readouterr().out
+
+
+def test_reference_file_and_total_size_caps(repo, capsys):
+    files = {f"context/references/{i}.bin": b"\0" * 500 * 1024 for i in range(10)}
+    repo.branch("chore/refs", {**files, "context/specs/refs.md": "# S\n"})
+    assert repo.check() == 0
+    repo.commit({"context/references/big.bin": b"\0" * (500 * 1024 + 1)})
+    assert repo.check() == 1
+    out = capsys.readouterr().out
+    assert "context/references/big.bin is" in out
+    assert "context/references/ holds" in out
+
+
+# ------------------------------------------------------------------ added lines
+
+
+def test_justified_suppressions_and_strings_pass(repo, capsys):
+    cases = [
+        "import os  # noqa: F401",
+        "x = f()  # type: ignore[attr-defined] -- C binding",
+        "x = f()  # pyright: ignore[reportAny] -- C binding",
+        "x = '# noqa and # type: ignore in a string'",
+    ]
+    assert repo.flagged(capsys, "src", [line + "\n" for line in cases]) == {}
+
+
+def test_unjustified_suppressions_fail_with_their_line(repo, capsys):
+    cases = [
+        "import os  # noqa",
+        "import os  #NOQA",
+        "# ruff: noqa",
+        "x = f()  # type: ignore",
+        "x = f()  # type: ignore[attr-defined]",
+        "x = f()  # type: ignore[attr-defined] --",
+        "x = f()  # type: ignore -- reason but no code",
+        "x = f()  # pyright: ignore",
+    ]
+    flagged = repo.flagged(capsys, "src", ["x = 1\n" + line + "\n" for line in cases])
+    assert flagged == {i: [2] for i in range(len(cases))}
+
+
+def test_at_most_two_type_ignores_per_diff(repo, capsys):
+    line = "x = f()  # type: ignore[a] -- C binding\n"
+    repo.branch("fix/s", {"src/a.py": line * 2})
+    assert repo.check() == 0
+    repo.commit({"src/b.py": line})
+    assert repo.check() == 1
+    assert "3 added type ignores" in capsys.readouterr().out
+
+
+def test_only_added_lines_are_checked(repo):
+    # tests/test_old.py already has a bare suppression and a test without an assertion.
+    repo.branch("fix/s", {"tests/test_old.py": "import pytest\n\n\ndef test_old():\n    pass  # noqa\n\n\nX = 1\n"})
+    assert repo.check() == 0
+
+
+def test_skips_without_a_reason_fail(repo, capsys):
+    cases = [
+        "@pytest.mark.skip\ndef test_n():\n    assert f()\n",
+        "@pytest.mark.skip()\ndef test_n():\n    assert f()\n",
+        "@pytest.mark.skipif(True, reason=' ')\ndef test_n():\n    assert f()\n",
+        "@pytest.mark.xfail(strict=True)\ndef test_n():\n    assert f()\n",
+        "pytestmark = pytest.mark.xfail\n",
+        "def test_n():\n    assert f()\n    pytest.skip()\n",
+        "def test_n():\n    assert f()\n    pytest.xfail('')\n",
+        "@unittest.skip('')\ndef test_n():\n    assert f()\n",
+    ]
+    assert set(repo.flagged(capsys, "tests", cases)) == set(range(len(cases)))
+
+
+def test_skips_with_a_reason_pass(repo, capsys):
+    cases = [
+        "@pytest.mark.skip(reason='needs a GPU')\ndef test_n():\n    assert f()\n",
+        "@pytest.mark.skip('needs a GPU')\ndef test_n():\n    assert f()\n",
+        "@pytest.mark.skipif(WIN, reason=WHY)\ndef test_n():\n    assert f()\n",
+        "def test_n():\n    assert f()\n    pytest.skip(f'no {x}')\n",
+    ]
+    assert repo.flagged(capsys, "tests", cases) == {}
+
+
+def test_recognised_assertions_pass(repo, capsys):
+    cases = [
+        "assert f() == 1",
+        "assert False, 'unreachable'",
+        "with pytest.raises(ValueError):\n        f()",
+        "with pytest.warns(UserWarning):\n        f()",
+        "pytest.fail('no')",
+        "self.assertEqual(1, f())",
+        "np.testing.assert_allclose(f(), 1)",
+        "assert_bundle(f())",
+        "_assert_same(f())",
+    ]
+    sources = [f"def test_n(self):\n    {body}\n" for body in cases]
+    assert repo.flagged(capsys, "tests", sources) == {}
+
+
+def test_new_test_without_an_assertion_fails(repo, capsys):
+    cases = [
+        "def test_n():\n    f()\n",
+        "async def test_n():\n    print(f())\n",
+        "class TestN:\n    def test_n(self):\n        f()\n",
+    ]
+    assert repo.flagged(capsys, "tests", cases) == {0: [1], 1: [1], 2: [2]}
+
+
+def test_assertions_that_cannot_fail_are_errors(repo, capsys):
+    cases = [
+        "True", "1", "'text'", "not False", "(f(), 'message')", "1 == 1", "f() or True",
+    ]
+    sources = [f"def test_n():\n    assert f()\n    assert {expression}\n" for expression in cases]
+    assert repo.flagged(capsys, "tests", sources) == {i: [3] for i in range(len(cases))}
+
+
+def test_an_unparsable_python_file_is_an_error(repo, capsys):
+    repo.branch("fix/s", {"src/a.py": "def (:\n"})
+    assert repo.check() == 1
+    assert "src/a.py does not parse" in capsys.readouterr().out
+
+
+def test_a_python_file_marked_binary_is_still_scanned(own_repo, capsys):
+    own_repo.branch("chore/b", {
+        ".gitattributes": "*.py -diff\n", "src/a.py": "import os  # noqa\n", "context/specs/b.md": "# B\n",
+    })
+    own_repo.checkout()  # git reads .gitattributes from the working tree
+    assert own_repo.check() == 1
+    assert "src/a.py:1: " in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ reporting
+
+
+def test_every_problem_is_reported_at_once_as_annotations(repo, capsys, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    repo.branch("docs/x", {"src/a.py": "import os  # noqa\n", "context/STATE.md": None})
+    assert repo.check() == 1
+    errors = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::error::")]
+    assert len(errors) == 3
+
+
+@pytest.mark.parametrize("option", ["--base", "--head"])
+def test_an_unresolvable_ref_is_exit_2(repo, capsys, option):
+    repo.branch("fix/s", {"src/a.py": "x = 2\n"})
+    assert repo.check(option, "no-such-ref") == 2
+    assert "no-such-ref" in capsys.readouterr().out
+
+
+def test_unrelated_histories_are_exit_2(repo):
+    repo.branch("fix/s", {"src/a.py": "x = 2\n"}, start=None)
+    assert repo.check() == 2
+
+
+def test_the_command_line_checks_the_checked_out_branch_by_default(own_repo):
+    own_repo.branch("docs/x", {"a.txt": "1\n"})
+    own_repo.checkout()
+    done = subprocess.run(
+        [sys.executable, str(SCRIPTS / "ci_anti_slop.py"), "--base", "main"],
+        cwd=own_repo.path, capture_output=True, text=True, check=False,
+    )
+    assert (done.returncode, done.stderr) == (1, "")
+    assert "context/specs/x.md" in done.stdout
