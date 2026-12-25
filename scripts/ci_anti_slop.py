@@ -272,7 +272,7 @@ def criteria_named_in(source: bytes, added: set[int]) -> set[int]:
     lines = source.decode(errors="replace").splitlines()
     texts = [text for line, text in comments if line in added]
     numbers: list[str] = []
-    for test in test_functions(tree):
+    for test in collectable_tests(tree).values():
         if test.lineno in added:
             numbers += _CRITERION_IN_NAME.findall(test.name)
         if ast.get_docstring(test) is not None:
@@ -319,13 +319,16 @@ def comments_in(source: bytes) -> Iterator[tuple[int, str]]:
             yield token.start[0], token.string
 
 
-def test_functions(tree: ast.AST) -> Iterator[FunctionNode]:
-    """Functions pytest could collect: named test*, and not nested inside another function."""
+def collectable_tests(tree: ast.AST, prefix: str = "") -> dict[str, FunctionNode]:
+    """Functions pytest could collect, by name (``Class.test_x`` in a class): named test*, and not nested
+    inside another function."""
+    found: dict[str, FunctionNode] = {}
     for node in ast.iter_child_nodes(tree):
         if not isinstance(node, FunctionNode):
-            yield from test_functions(node)
+            found |= collectable_tests(node, f"{prefix}{node.name}." if isinstance(node, ast.ClassDef) else prefix)
         elif node.name.startswith("test"):
-            yield node
+            found[prefix + node.name] = node
+    return found
 
 
 def dotted_name(node: ast.expr) -> str:
@@ -478,7 +481,19 @@ def check_comments(source: bytes, added: set[int]) -> tuple[list[tuple[int, str]
     return problems, type_ignores
 
 
-def check_tests(tree: ast.AST, module: Module, touches: set[int], assertions: Assertions) -> list[tuple[int, str]]:
+def asserting_tests(path: str, source: bytes, assertions: Assertions) -> set[str]:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    module = Module(path, tree)
+    return {name for name, test in collectable_tests(tree).items() if assertions.made_by(test, module)}
+
+
+def check_tests(
+    tree: ast.AST, module: Module, touches: set[int], assertions: Assertions, asserted_before: set[str]
+) -> list[tuple[int, str]]:
+    """``asserted_before``: a deleted or commented-out assertion leaves no added line inside its test."""
     problems = [
         (node.lineno, "this assertion can never fail")
         for node in ast.walk(tree)
@@ -486,8 +501,8 @@ def check_tests(tree: ast.AST, module: Module, touches: set[int], assertions: As
     ]
     problems += [
         (test.lineno, f"{test.name} has no assertion")
-        for test in test_functions(tree)
-        if spans(test, touches) and not assertions.made_by(test, module)
+        for name, test in collectable_tests(tree).items()
+        if (name in asserted_before or spans(test, touches)) and not assertions.made_by(test, module)
     ]
     return problems
 
@@ -496,10 +511,11 @@ def spans(node: ast.stmt | ast.expr, lines: set[int]) -> bool:
     return not lines.isdisjoint(range(node.lineno, (node.end_lineno or node.lineno) + 1))
 
 
-def check_added_lines(head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
+def check_added_lines(base: Commit, head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
     problems: list[str] = []
     type_ignores = 0
-    assertions = Assertions(head)
+    assertions, base_assertions = Assertions(head), Assertions(base)
+    base_tests = base.read(path for path in added_lines if path.startswith("tests/"))
     for path, source in head.read(added_lines).items():
         added = added_lines[path]
         try:
@@ -513,7 +529,8 @@ def check_added_lines(head: Commit, added_lines: dict[str, set[int]]) -> list[st
         skips = (node for node in skips_without_reason(tree, module) if spans(node, added))
         found += [(node.lineno, "a skip or xfail needs a reason") for node in skips]
         if path.startswith("tests/"):
-            found += check_tests(tree, module, added, assertions)
+            asserted_before = asserting_tests(path, base_tests.get(path, b""), base_assertions)
+            found += check_tests(tree, module, added, assertions, asserted_before)
         problems += [f"{path}:{line}: {message}" for line, message in sorted(found)]
     if type_ignores > MAX_TYPE_IGNORES:
         problems.append(f"{type_ignores} added type ignores (limit {MAX_TYPE_IGNORES})")
@@ -561,7 +578,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         added = head.added_lines(fork_point, [c.path for c in pr.changes if c.path.endswith(".py")])
         spec, problems = check_spec(pr, head, added)
         problems += check_context(head)
-        problems += check_added_lines(head, added)
+        problems += check_added_lines(Commit(args.repo, fork_point), head, added)
     except GitError as exc:
         say(f"{prefix}anti-slop: {exc}")
         return 2

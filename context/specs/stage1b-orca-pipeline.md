@@ -36,7 +36,8 @@ no computed number, tolerance, label or exit code of `griplab` should differ aft
   that touches no protected or physics path, nor a file that defines the checks
   (`scripts/ci_anti_slop.py`, `.github/scripts/**`, `pyproject.toml`, `tests/conftest.py`).
 - **AC-10**: on `feat/<slug>`, every `AC-#` in the spec appears in a test this PR adds or changes. An added bare `# noqa`,
-  bare `# type: ignore`, unexplained skip or xfail, or test without an assertion fails the check.
+  bare `# type: ignore`, unexplained skip or xfail, or test without an assertion fails the check,
+  and so does an existing test that loses its last assertion.
 
 **Quality tools and CI (A4, A5)**
 

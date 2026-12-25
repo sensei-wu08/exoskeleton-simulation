@@ -24,6 +24,14 @@ BASE_FILES = {
     # An earlier change that was merged with its spec and its tests.
     "context/specs/shipped.md": "- AC-1: a\n- AC-2: b\n- AC-3: c\n",
     "tests/test_shipped.py": "def test_ac_1_a():\n    '''Covers AC-2.'''\n    assert f()  # AC-3\n",
+    "tests/test_kept.py": (
+        "def ok(x):\n    assert x\n\n\n"
+        "def test_two():\n    y = f()\n    assert y\n    assert y > 1\n\n\n"
+        "def test_helped():\n    ok(f())\n\n\n"
+        "def test_smoke():\n    f()\n\n\n"
+        "class TestA:\n    def test_m(self):\n        f()\n\n\n"
+        "class TestB:\n    def test_m(self):\n        y = f()\n        assert y == 3\n"
+    ),
     "tests/fixtures/helpers.py": (
         "def check(x):\n    _inner(x)\n\n\ndef _inner(x):\n    assert x\n\n\ndef quiet(x):\n    return x\n"
     ),
@@ -448,6 +456,38 @@ def test_replacing_the_assertion_of_an_existing_test_fails(repo, capsys):
     assert "tests/test_shipped.py:1: test_ac_1_a has no assertion" in capsys.readouterr().out
     repo.branch("chore/neuter", {**spec, "tests/test_shipped.py": shipped.replace("assert f()", "assert g()")})
     assert repo.check() == 0
+
+
+@pytest.mark.parametrize(("old", "new", "lost"), [
+    ("    assert y\n    assert y > 1\n", "", ["5: test_two"]),
+    ("    assert y\n    assert y > 1\n", "    # assert y\n    # assert y > 1\n", ["5: test_two"]),
+    ("        assert y == 3\n", "", ["25: test_m"]),
+    ("    assert x\n", "    print(x)\n", ["11: test_helped"]),
+], ids=["deleted", "commented-out", "method", "helper"])
+def test_an_existing_test_that_loses_its_last_assertion_fails(repo, capsys, old, new, lost):
+    kept = BASE_FILES["tests/test_kept.py"]
+    assert kept.count(old) == 1
+    repo.branch("fix/lose", {"tests/test_kept.py": kept.replace(old, new)})
+    assert repo.check() == 1
+    assert re.findall(r"test_kept\.py:(\d+: \w+) has no assertion", capsys.readouterr().out) == lost
+
+
+@pytest.mark.parametrize("gone", [
+    "    assert y > 1\n",
+    "def test_two():\n    y = f()\n    assert y\n    assert y > 1\n\n\n",
+    "\n\nclass TestB:\n    def test_m(self):\n        y = f()\n        assert y == 3\n",
+], ids=["one-of-two", "whole-test", "whole-class"])
+def test_removing_a_spare_assertion_or_a_whole_test_is_allowed(repo, gone):
+    kept = BASE_FILES["tests/test_kept.py"]
+    assert kept.count(gone) == 1
+    repo.branch("fix/trim", {"tests/test_kept.py": kept.replace(gone, "")})
+    assert repo.check() == 0
+
+
+def test_a_base_file_that_does_not_parse_is_not_compared(repo):
+    repo.branch("base", {"tests/test_broken.py": "def test_n(:\n"})
+    repo.branch("fix/repair", {"tests/test_broken.py": "def test_n():\n    assert f()\n"}, start="base")
+    assert repo.check("--base", "base") == 0
 
 
 def test_an_untouched_test_without_an_assertion_is_left_alone(repo):
