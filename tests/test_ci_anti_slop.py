@@ -21,6 +21,12 @@ BASE_FILES = {
     "tests/test_old.py": "import pytest\n\n\ndef test_old():\n    pass  # noqa\n",
     "reference/first-case/r.json": "{}\n",
     "src/griplab/core/demand.py": "y = 1\n",
+    # An earlier change that was merged with its spec and its tests.
+    "context/specs/shipped.md": "- AC-1: a\n- AC-2: b\n- AC-3: c\n",
+    "tests/test_shipped.py": "def test_ac_1_a():\n    '''Covers AC-2.'''\n    assert f()  # AC-3\n",
+    "tests/fixtures/helpers.py": (
+        "def check(x):\n    _inner(x)\n\n\ndef _inner(x):\n    assert x\n\n\ndef quiet(x):\n    return x\n"
+    ),
 }
 
 
@@ -87,7 +93,7 @@ def _shared_repo(tmp_path_factory):
 @pytest.fixture
 def repo(_shared_repo, monkeypatch):
     """Shared: each test recreates its branch from ``main``, and nothing is checked out."""
-    for name in ("GITHUB_HEAD_REF", "GITHUB_BASE_REF", "GITHUB_ACTIONS", "PR_TITLE"):
+    for name in ("GITHUB_HEAD_REF", "GITHUB_BASE_REF", "GITHUB_ACTIONS", "GITHUB_REPOSITORY", "PR_HEAD_REPO", "PR_TITLE"):
         monkeypatch.delenv(name, raising=False)
     _shared_repo.current = "main"
     return _shared_repo
@@ -165,6 +171,14 @@ def test_an_empty_spec_does_not_count(repo, capsys):
     assert "context/specs/big.md is empty" in capsys.readouterr().out
 
 
+def test_a_spec_left_from_an_earlier_change_does_not_count_until_it_is_updated(repo, capsys):
+    repo.branch("fix/shipped", {"src/griplab/core/demand.py": "y = 2\n"})
+    assert repo.check() == 1
+    assert "context/specs/shipped.md is not added or modified" in capsys.readouterr().out
+    repo.commit({"context/specs/shipped.md": "# A new fix\n"})
+    assert repo.check() == 0
+
+
 @pytest.mark.parametrize("branch", ["docs/words", "refactor/x", "nofolder"])
 def test_any_other_branch_needs_a_spec_however_small(repo, capsys, branch):
     repo.branch(branch, {"a.txt": "1\n"})
@@ -200,6 +214,26 @@ def test_release_from_dev_to_main_needs_no_spec_but_dev_elsewhere_does(repo):
 def test_a_revert_needs_both_the_github_title_and_branch(repo, branch, title, code):
     repo.branch(branch, {"a.txt": "1\n" * 200})
     assert repo.check("--pr-title", title) == code
+
+
+@pytest.mark.parametrize(("branch", "title"), [("dev", ""), ("revert-12-feat/x", 'Revert "feat: x"')])
+def test_a_fork_cannot_use_the_release_and_revert_exemptions(repo, capsys, monkeypatch, branch, title):
+    repo.branch(branch, {"a.txt": "1\n" * 200})
+    options = ("--pr-title", title)
+    assert repo.check(*options, "--head-repo", "someone/fork") == 1
+    monkeypatch.setenv("GITHUB_REPOSITORY", "Owner/repo")
+    assert repo.check(*options, "--head-repo", "someone/fork") == 1
+    assert "another repository" in capsys.readouterr().out
+    assert repo.check(*options, "--head-repo", "owner/Repo") == 0
+    monkeypatch.setenv("PR_HEAD_REPO", "owner/repo")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert repo.check(*options) == 0
+
+
+def test_in_actions_an_unknown_head_repository_gets_no_exemption(repo, monkeypatch):
+    repo.branch("dev", {"a.txt": "1\n" * 200})
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert repo.check() == 1
 
 
 def test_branch_and_title_come_from_the_actions_environment(repo, monkeypatch):
@@ -238,6 +272,25 @@ def test_a_longer_number_a_string_or_part_of_a_word_does_not_name_a_criterion(re
     repo.branch("feat/x", {"context/specs/x.md": spec, "tests/test_n.py": test_file})
     assert repo.check() == 1
     assert re.findall(r"AC-(\d+) in", capsys.readouterr().out) == ["1", "2", "3", "4"]
+
+
+def test_criteria_named_by_earlier_tests_do_not_cover_a_new_spec(repo, capsys):
+    shipped = BASE_FILES["tests/test_shipped.py"]
+    spec = BASE_FILES["context/specs/shipped.md"]
+    repo.branch("feat/new", {
+        "context/specs/new.md": spec,
+        "tests/test_shipped.py": shipped + "\n\ndef test_more():\n    assert f()\n",
+    })
+    assert repo.check() == 1
+    assert re.findall(r"AC-(\d+) in", capsys.readouterr().out) == ["1", "2", "3"]
+
+
+def test_a_docstring_line_added_to_an_earlier_test_covers_a_criterion(repo):
+    old = "def test_ac_1_a():\n    '''Covers AC-2.'''\n"
+    new = "def test_ac_1_a():\n    '''Covers AC-2.\n\n    And AC-7.\n    '''\n"
+    shipped = BASE_FILES["tests/test_shipped.py"].replace(old, new)
+    repo.branch("feat/new", {"context/specs/new.md": "- AC-7: d\n", "tests/test_shipped.py": shipped})
+    assert repo.check() == 0
 
 
 def test_feature_spec_without_criteria_fails(repo, capsys):
@@ -285,6 +338,7 @@ def test_justified_suppressions_and_strings_pass(repo, capsys):
         "x = f()  # type: ignore[attr-defined] -- C binding",
         "x = f()  # pyright: ignore[reportAny] -- C binding",
         "x = '# noqa and # type: ignore in a string'",
+        "# pyright: strict",
     ]
     assert repo.flagged(capsys, "src", [line + "\n" for line in cases]) == {}
 
@@ -299,6 +353,11 @@ def test_unjustified_suppressions_fail_with_their_line(repo, capsys):
         "x = f()  # type: ignore[attr-defined] --",
         "x = f()  # type: ignore -- reason but no code",
         "x = f()  # pyright: ignore",
+        "# pyright: basic",
+        "# pyright: standard",
+        "#pyright:off",
+        "# pyright: reportMissingImports=false",
+        "# pyright: strict, reportMissingImports=false",
     ]
     flagged = repo.flagged(capsys, "src", ["x = 1\n" + line + "\n" for line in cases])
     assert flagged == {i: [2] for i in range(len(cases))}
@@ -329,6 +388,13 @@ def test_skips_without_a_reason_fail(repo, capsys):
         "def test_n():\n    assert f()\n    pytest.skip()\n",
         "def test_n():\n    assert f()\n    pytest.xfail('')\n",
         "@unittest.skip('')\ndef test_n():\n    assert f()\n",
+        "@unittest.skip\ndef test_n():\n    assert f()\n",
+        "from pytest import skip\ndef test_n():\n    assert f()\n    skip()\n",
+        "from pytest import xfail as later\ndef test_n():\n    assert f()\n    later()\n",
+        "from pytest import mark\n@mark.skip\ndef test_n():\n    assert f()\n",
+        "from pytest import mark as m\n@m.xfail()\ndef test_n():\n    assert f()\n",
+        "import pytest as pt\ndef test_n():\n    assert f()\n    pt.skip()\n",
+        "from unittest import skip\n@skip\ndef test_n():\n    assert f()\n",
     ]
     assert set(repo.flagged(capsys, "tests", cases)) == set(range(len(cases)))
 
@@ -339,6 +405,8 @@ def test_skips_with_a_reason_pass(repo, capsys):
         "@pytest.mark.skip('needs a GPU')\ndef test_n():\n    assert f()\n",
         "@pytest.mark.skipif(WIN, reason=WHY)\ndef test_n():\n    assert f()\n",
         "def test_n():\n    assert f()\n    pytest.skip(f'no {x}')\n",
+        "from pytest import skip\ndef test_n():\n    assert f()\n    skip('needs a GPU')\n",
+        "from queue import skip\ndef test_n():\n    assert f()\n    skip()\n",
     ]
     assert repo.flagged(capsys, "tests", cases) == {}
 
@@ -366,6 +434,33 @@ def test_new_test_without_an_assertion_fails(repo, capsys):
         "class TestN:\n    def test_n(self):\n        f()\n",
     ]
     assert repo.flagged(capsys, "tests", cases) == {0: [1], 1: [1], 2: [2]}
+
+
+def test_calling_a_test_helper_that_asserts_is_an_assertion(repo, capsys):
+    cases = [
+        "def expect(x):\n    assert x\n\n\ndef test_n():\n    expect(f())\n",
+        "def a(x):\n    b(x)\n\n\ndef b(x):\n    a(x)\n    assert x\n\n\ndef test_n():\n    a(f())\n",
+        "from fixtures.helpers import check as ok\n\n\ndef test_n():\n    ok(f())\n",
+        "from fixtures import helpers\n\n\ndef test_n():\n    helpers.check(f())\n",
+        "import fixtures.helpers\n\n\ndef test_n():\n    fixtures.helpers.check(f())\n",
+        "from .fixtures.helpers import check\n\n\ndef test_n():\n    check(f())\n",
+        "from tests.fixtures.helpers import check\n\n\ndef test_n():\n    check(f())\n",
+        "class TestN:\n    def ok(self, x):\n        assert x\n\n    def test_n(self):\n        self.ok(f())\n",
+        "from pytest import raises\n\n\ndef test_n():\n    with raises(ValueError):\n        f()\n",
+    ]
+    assert repo.flagged(capsys, "tests", cases) == {}
+
+
+def test_calling_a_helper_that_does_not_assert_is_not_an_assertion(repo, capsys):
+    cases = [
+        "def show(x):\n    print(x)\n\n\ndef test_n():\n    show(f())\n",
+        "def loop(x):\n    loop(x)\n\n\ndef test_n():\n    loop(f())\n",
+        "def weak(x):\n    assert True\n\n\ndef test_n():\n    weak(f())\n",
+        "from fixtures.helpers import quiet\n\n\ndef test_n():\n    quiet(f())\n",
+        "from elsewhere import check\n\n\ndef test_n():\n    check(f())\n",
+        "from fixtures.helpers import check\n\n\ndef test_n():\n    f(check)\n",
+    ]
+    assert repo.flagged(capsys, "tests", cases) == {0: [5], 1: [5], 2: [2, 5], 3: [4], 4: [4], 5: [4]}
 
 
 def test_assertions_that_cannot_fail_are_errors(repo, capsys):
