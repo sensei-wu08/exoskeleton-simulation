@@ -70,6 +70,7 @@ source checkout: a non-editable install is not supported (`reference/` is found 
     conda create -y -n griplab --file env/exo-opensim-win-64.lock.txt
     conda install -y -n griplab --freeze-installed -c opensim-org -c conda-forge pytest scipy
     <env>/python.exe -m pip install --no-deps -e .
+    <env>/python.exe -m pip install hypothesis        # for the property tests; they skip without it
     export GRIPLAB_MODEL=/path/to/wrist.osim
 
 First, a run that needs no model. `--backend analytic` swaps OpenSim for a small planar test finger:

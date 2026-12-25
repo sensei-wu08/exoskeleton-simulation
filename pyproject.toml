@@ -14,6 +14,11 @@ dependencies = ["numpy", "scipy"]
 [project.scripts]
 griplab = "griplab.cli:entry"
 
+[dependency-groups]
+# Test-only and pure tooling; none of it is needed to run griplab. CI installs both groups.
+test = ["pytest", "hypothesis"]
+quality = ["ruff==0.17.8", "pyright==1.1.414", "import-linter==2.18", "pytest-cov", "diff-cover==12.0.0"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -22,3 +27,132 @@ testpaths = ["tests"]
 markers = [
     "opensim: needs the opensim package and the Wrist_Model (GRIPLAB_MODEL); skipped otherwise, failed under --require-opensim",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src", "scripts", "tests"]
+extend-exclude = ["reference"]
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "I", "B", "BLE", "C90", "PLR", "SIM", "S", "TRY", "PERF", "PT", "NPY", "RUF"]
+# TRY003: errors here carry their full message at the raise site on purpose (GripLabError).
+ignore = ["TRY003"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-args = 7
+max-positional-args = 7
+
+[tool.ruff.lint.per-file-ignores]
+# Tests: asserts, literal numbers, child processes and compact tables are normal there.
+"tests/**" = [
+    "S101", "S301", "S603", "S607", "PLR0402", "PLR0913", "PLR0917", "PLR2004", "PT006", "PT011", "PT018",
+    "B905", "E501", "E702", "I001", "RUF001", "RUF005", "SIM300",
+]
+# Legacy baseline (2026-12-25): what each existing file already had. New files get the full rule set;
+# remove a code here when its file is cleaned, and do not add to these lists.
+".github/scripts/check_test_floor.py" = ["PLR2004"]
+"src/griplab/cli.py" = ["C901", "PLR0912", "PLR0915", "SIM105"]
+"src/griplab/core/actuator.py" = ["BLE001"]
+"src/griplab/core/analytic.py" = ["B905", "PLR2004"]
+"src/griplab/core/case.py" = ["PLR2004"]
+"src/griplab/core/compare.py" = ["PLR2004"]
+"src/griplab/core/demand.py" = ["B905"]
+"src/griplab/core/feasibility.py" = ["PLR2004", "SIM300"]
+"src/griplab/core/hashing.py" = ["PLR2004"]
+"src/griplab/core/kinematics.py" = ["PLR2004", "TRY004"]
+"src/griplab/core/multijoint.py" = ["B905", "BLE001", "I001", "PLR0913", "PLR0917", "PLR2004"]
+"src/griplab/core/solver1d.py" = ["PLR1714"]
+"src/griplab/core/states.py" = ["S105"]
+"src/griplab/core/sweep.py" = ["C901", "PERF401", "PLR0912", "PLR0915", "PLR2004"]
+"src/griplab/osim/audit.py" = ["BLE001"]
+"src/griplab/osim/backend.py" = ["B905", "C901", "PLR0912", "TRY301"]
+"src/griplab/osim/component.py" = ["PLR0915", "SIM105", "TRY301"]
+"src/griplab/osim/environment.py" = ["BLE001", "PLR2004", "S603", "S607"]
+"src/griplab/osim/model.py" = ["BLE001", "S110", "S314", "SIM105"]
+"src/griplab/pipeline.py" = ["B905", "BLE001", "C901", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "PLR2004", "S101"]
+"src/griplab/reference.py" = ["B905"]
+"src/griplab/report.py" = ["C901", "PLR0911", "PLR0912", "TRY301"]
+"src/griplab/sensitivity.py" = ["B905", "E731", "RUF001"]
+"tests/conftest.py" = ["BLE001"]
+"tests/core/test_analytic.py" = ["E741"]
+"tests/core/test_demand.py" = ["SIM201"]
+"tests/core/test_multijoint.py" = ["B017", "SIM115"]
+"tests/core/test_solver1d.py" = ["PT012"]
+"tests/core/test_states_units.py" = ["SIM905"]
+"tests/test_coupled_pipeline.py" = ["RUF007", "SIM115"]
+"tests/test_opensim_gate.py" = ["BLE001"]
+
+[tool.pyright]
+include = ["src/griplab", "scripts"]
+extraPaths = ["src", "scripts"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+reportMissingTypeStubs = "none"
+# Every file listed here gets the full rules. A new module must be added (tests/test_quality_config.py
+# fails until it is); the modules left out predate strict typing and get the relaxations below.
+strict = [
+    "src/griplab/__init__.py",
+    "src/griplab/core/__init__.py",
+    "src/griplab/core/hashing.py",
+    "src/griplab/core/states.py",
+    "src/griplab/core/units.py",
+    "src/griplab/osim/__init__.py",
+    "src/griplab/osim/model.py",
+    "scripts",
+]
+
+[[tool.pyright.executionEnvironments]]
+root = "src"
+reportArgumentType = "none"
+reportAssignmentType = "none"
+reportAttributeAccessIssue = "none"
+reportCallIssue = "none"
+reportConstantRedefinition = "none"
+reportMissingParameterType = "none"
+reportMissingTypeArgument = "none"
+reportOperatorIssue = "none"
+reportOptionalMemberAccess = "none"
+reportOptionalOperand = "none"
+reportOptionalSubscript = "none"
+reportReturnType = "none"
+reportUnknownArgumentType = "none"
+reportUnknownLambdaType = "none"
+reportUnknownMemberType = "none"
+reportUnknownParameterType = "none"
+reportUnknownVariableType = "none"
+reportUnnecessaryIsInstance = "none"
+
+[tool.importlinter]
+root_packages = ["griplab"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+id = "core-no-opensim"
+name = "griplab.core never imports opensim or griplab.osim"
+type = "forbidden"
+source_modules = ["griplab.core"]
+forbidden_modules = ["opensim", "griplab.osim"]
+
+[[tool.importlinter.contracts]]
+id = "core-no-orchestration"
+name = "griplab.core never imports the orchestration layer"
+type = "forbidden"
+source_modules = ["griplab.core"]
+forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report", "griplab.results"]
+# Existing uses of the run-record dataclasses. Do not add to this list. The next contract closes the
+# gap it leaves: the records themselves must not reach the orchestration layer.
+ignored_imports = [
+    "griplab.core.compare -> griplab.results",
+    "griplab.core.sweep -> griplab.results",
+]
+
+[[tool.importlinter.contracts]]
+id = "results-no-orchestration"
+name = "griplab.results never imports the modules that use it"
+type = "forbidden"
+source_modules = ["griplab.results"]
+forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report"]

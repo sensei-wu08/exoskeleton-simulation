@@ -53,8 +53,12 @@ the outcome") and fall back to the README "Quick start" commands.
 
     python -m pip install --no-deps -e .
 
-`--no-deps` is right because the lockfile already supplies numpy and scipy. Then check that
-Python imports this checkout and not another one:
+`--no-deps` is right because the lockfile already supplies numpy and scipy. The property tests also
+need Hypothesis, a pure-Python test tool that the lockfile does not list; without it they skip:
+
+    python -m pip install hypothesis
+
+Then check that Python imports this checkout and not another one:
 
     python -c "import griplab; print(griplab.__file__)"
 

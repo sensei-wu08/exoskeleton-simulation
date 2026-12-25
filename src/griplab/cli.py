@@ -35,7 +35,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from griplab.reference import refuse_protected_output
 from griplab.core import multijoint
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
@@ -53,6 +52,7 @@ from griplab.pipeline import (
     resolve_reference,
     run_pipeline,
 )
+from griplab.reference import refuse_protected_output
 from griplab.report import (
     build_report,
     candidate_feasibility,
@@ -315,7 +315,9 @@ def _summary_line(s: CandidateSummary) -> str:
         speed = f"speed not available ({s.speed_reason.value})"
     else:
         speed = f"max length rate {_format_value(s.max_length_rate_m_per_s)} m/s"
-    flips = f"force direction changes at {', '.join(s.direction_changes)}" if s.direction_changes else "no force direction change"
+    flips = "no force direction change"
+    if s.direction_changes:
+        flips = f"force direction changes at {', '.join(s.direction_changes)}"
     # n_failed counts candidate errors as well as failed poses, so it is stated per candidate.
     failed = f", {s.n_failed} failed for this candidate" if s.n_failed else ""
     source = "no source" if s.source is None else s.source.value
@@ -645,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print(f"error: {Reason.CANCELLED.value}: interrupted", file=sys.stderr)
         return EXIT_FAILED
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- last resort: any crash becomes exit 1 with a message
         print(f"error: unexpected: {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_FAILED
 
@@ -658,7 +660,7 @@ def entry() -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
+        except Exception:  # noqa: BLE001, S110 -- UTF-8 output is a nicety, never a reason to stop
             pass  # not a text stream that can be reconfigured
     return main()
 

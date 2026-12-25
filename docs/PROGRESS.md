@@ -1,5 +1,16 @@
 # griplab progress
 
+## 2026-12-25 - Orca pipeline onboarding, Stage 1B Phase A (branch `chore/stage1b-orca-pipeline`, one PR)
+The repository now carries what coding agents need to work here safely. The physics is unchanged: all 5 shipped cases give `per_pose.csv`, `series.csv`, console output and exit codes identical to `main` (a72fe1a) on the real model. Spec: `context/specs/stage1b-orca-pipeline.md`.
+- **Context.** `context/GOAL.md`, `STATE.md` and `ARCHITECTURE.md` are short, size-capped summaries; `docs/PROGRESS.md` stays the full record. `AGENTS.md` gains a pointer section at its end.
+- **Sandbox scripts** (standard library only). `scripts/worktree_setup.py` gives a worktree its own port, git identity and `.env.sandbox`. `scripts/sandbox_run.py` runs the shipped cases under a time, size and memory limit and writes `.sandbox/artifacts/metrics.json`. `scripts/ci_anti_slop.py` checks a pull request's spec and its added lines; the files that define the checks (that script, `.github/scripts/`, `pyproject.toml`, `tests/conftest.py`) always need a spec to change (Michael, 2026-12-25).
+- **Quality rules.** ruff, strict pyright and three import contracts. What existing modules did not meet is listed by file in `pyproject.toml`; new modules get the full rules. `core/compare.py` and `core/sweep.py` already import `griplab.results`, so those two imports are the contract's named exceptions.
+- **Physics invariants.** `tests/protected/test_physics_invariants.py` checks 10 properties of the pure core on random cases, and that the core never imports OpenSim. Six deliberate faults (a flipped sign, a clamped force, an ignored load frame and others) were each caught.
+- **CI.** New jobs `gitleaks`, `ci-quality` and `anti-slop`, and `sandbox-check.yml` for `sandbox/**` branches. The 85% changed-line coverage rule leaves out `src/griplab/osim/`, which CI cannot run: its gate stays the local `--require-opensim` run.
+- **Test tools.** `hypothesis` and `pytest-cov` were added with pip to the local `griplab` env. The lockfile is unchanged; the README and `docs/reproduce.md` say to install `hypothesis`.
+- **Not done here.** The scripts were run on Linux only by CI. Orca Desktop's `wait-for-setup` mode is not set, and `worktree_setup.py` has not been run against the real machine-local state folder.
+- Tests: 1570 passed, 0 skipped, 0 failed (`--require-opensim`, model set, local). CI: see PR.
+
 ## 2026-11-28 - Coupled sweeps check stroke and speed (branch `feat/coupled-stroke-check`, one PR)
 A coupled sweep used to carry a placeholder `motion_wide` check that was always `unassessed`, so it could never reach a verdict. It now gets real checks. No default tolerance and no shipped-case number changed.
 - **Per-actuator motion checks.** After every pose has run, each actuator's stroke and speed are checked over the whole motion by the single-joint rules (`core/sweep.py` `coupled_motion_checks`). They show on every pose as `stroke:<id>` and `speed:<id>`. An unknown length at any pose (a failed or unreached pose) leaves the stroke check `unassessed` on every pose. Speed uses only the poses of a timed coordinated path, else it is `not_applicable`. A single-pose coupled run has no motion checks. A coupled sweep within its ratings can now read `feasible` and gets the `OK:` head; one over its stroke gets the no-feasible head.

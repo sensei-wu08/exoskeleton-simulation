@@ -11,3 +11,15 @@ docs/superpowers/
 # Claude Code agent worktrees and local settings
 .claude/worktrees/
 .claude/settings.local.json
+
+# Orca pipeline: per-worktree sandbox, property-test databases and coverage data
+.sandbox/
+.env.sandbox
+.hypothesis/
+.hypothesis_db/
+.coverage
+coverage.xml
+
+# Tool caches
+.ruff_cache/
+.import_linter_cache/

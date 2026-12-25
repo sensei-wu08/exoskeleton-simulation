@@ -1,0 +1,47 @@
+name: Sandbox check
+
+# The slow check for a big change: push it to sandbox/<name>, or start it by hand.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['sandbox/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sandbox:
+    name: sandbox (analytic, 500 examples)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install --editable . --group test
+      - name: Test with 500 examples per property
+        run: python -m pytest -q -p no:cacheprovider --hypothesis-profile=ci-heavy
+      - name: Run the analytic case in the sandbox
+        if: ${{ !cancelled() }}
+        run: python scripts/sandbox_run.py --reset --backend analytic
+      - name: Upload the metrics (and the traceback on failure)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sandbox-metrics
+          path: |
+            .sandbox/artifacts/metrics.json
+            .sandbox/artifacts/traceback.txt
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
