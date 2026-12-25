@@ -6,7 +6,8 @@ File name: `context/specs/<slug>.md`, for the branch `feat/<slug>`, `fix/<slug>`
 
 ## Acceptance Criteria
 
-Number them. On a `feat/` branch every `AC-#` must appear in a test name, docstring or comment.
+Number them. On a `feat/` branch every `AC-#` must appear in the name, docstring or a comment of a
+test that the same PR adds.
 
 - **AC-1**: <given this input, the result is that; include the unit and the state or reason>
 - **AC-2**: <what happens when an input is unknown, missing or out of range>

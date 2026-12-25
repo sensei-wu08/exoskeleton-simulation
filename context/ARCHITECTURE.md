@@ -88,5 +88,7 @@ Physics that decides the answer. Changes always need a spec and a full `--requir
   `ORCA_AI_OS_STATE_DIR` moves that folder. Never write such a path in Git.
 - **CI (`ci.yml`)**: the test matrix (Ubuntu and Windows), `gitleaks`, `ci-quality`, `anti-slop`.
   `sandbox-check.yml` is the longer cloud run for `sandbox/**` branches.
+- **Coverage gate.** `src/griplab/osim/` is left out, because CI cannot run it. Its gate is the local
+  `--require-opensim` run.
 - **Types.** pyright is strict. Older `src/griplab` files have a named relaxation; files on the
-  `strict` list do not. `typings/opensim` is a stub so CI, which has no OpenSim, checks the same way.
+  `strict` list do not, and every new module must join that list. `typings/opensim` is a stub so CI, which has no OpenSim, checks the same way.

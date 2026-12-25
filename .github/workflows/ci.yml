@@ -88,16 +88,21 @@ jobs:
         run: lint-imports
       - name: Test with coverage
         run: python -m pytest -q -p no:cacheprovider --hypothesis-profile=ci --cov=griplab --cov-report=xml
+      # src/griplab/osim/ is left out: CI has no OpenSim, so only the local --require-opensim run
+      # can execute it.
       - name: Changed lines of src/ are covered (at least 85%)
         run: |
-          diff-cover coverage.xml --compare-branch=origin/main --fail-under=85 --format json:diff-cover.json
-          changed=$(git diff --name-only --diff-filter=d origin/main...HEAD -- src | grep -c '\.py$' || true)
-          matched=$(jq .total_num_lines diff-cover.json)
-          echo "src .py files changed: $changed; changed lines with coverage data: $matched"
-          if [ "$changed" -gt 0 ] && [ "$matched" -eq 0 ]; then
-            echo "::error::src/ changed but no changed line has coverage data, so the 85% check measured nothing"
-            exit 1
-          fi
+          status=0
+          diff-cover coverage.xml --compare-branch=origin/main --fail-under=85 --exclude '**/griplab/osim/*' || status=1
+          # A changed file without coverage data would make the check above pass without measuring it.
+          # (Counting matched lines instead would fail a change to comments or docstrings only.)
+          for file in $(git diff --name-only --diff-filter=d origin/main...HEAD -- 'src/*.py' ':!src/griplab/osim'); do
+            if ! grep -q "filename=\"$file\"" coverage.xml; then
+              echo "::error file=$file::changed, but coverage.xml has no data for it"
+              status=1
+            fi
+          done
+          exit $status
 
   anti-slop:
     name: anti-slop
@@ -116,4 +121,5 @@ jobs:
       - name: Spec, size and test-honesty rules
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: python scripts/ci_anti_slop.py --base "origin/$GITHUB_BASE_REF" --head HEAD

@@ -35,6 +35,7 @@ def test_ci_keeps_the_matrix_and_floor_and_adds_the_three_fast_jobs():
     assert "check_test_floor.py pytest.log 1150 150" in ci
     assert "version_note.py env/griplab-win-64.lock.txt" in ci
     assert "--fail-under=85" in ci
+    assert "PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}" in ci
 
 
 def test_sandbox_check_runs_the_heavy_profile_and_uploads_hidden_artifacts_for_a_day():

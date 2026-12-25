@@ -32,7 +32,7 @@ Out of scope unless Michael asks: a UI, an HTTP server, dynamics, automatic cand
 | `reference_regression_max_nm` | `<= 1e-10 N·m` | `scripts/sandbox_run.py` on the real model; `tests/osim/test_first_case_reproduction.py` |
 | `opensim_local_suite` | `0 failed, 0 skipped` | `python -m pytest --require-opensim` with `GRIPLAB_MODEL` set |
 | `ci_analytic_suite` | `>= 1150 passed, <= 150 skipped` | `.github/scripts/check_test_floor.py` |
-| `diff_cover_src` | `>= 85%` of changed `src/` lines | `diff-cover` in `.github/workflows/ci.yml` |
+| `diff_cover_src` | `>= 85%` of changed `src/` lines, `osim/` excluded | `diff-cover` in `.github/workflows/ci.yml` |
 
 The existing first-case test allows `1e-9 N·m`; the sandbox target is the tighter of the two.
 

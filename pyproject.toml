@@ -92,12 +92,15 @@ extraPaths = ["src", "scripts"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = "none"
-# Rules the existing modules do not meet yet. scripts/ and every file under `strict` get the full set.
+# Every file listed here gets the full rules. A new module must be added (tests/test_quality_config.py
+# fails until it is); the modules left out predate strict typing and get the relaxations below.
 strict = [
     "src/griplab/__init__.py",
+    "src/griplab/core/__init__.py",
     "src/griplab/core/hashing.py",
     "src/griplab/core/states.py",
     "src/griplab/core/units.py",
+    "src/griplab/osim/__init__.py",
     "src/griplab/osim/model.py",
     "scripts",
 ]
@@ -140,8 +143,16 @@ name = "griplab.core never imports the orchestration layer"
 type = "forbidden"
 source_modules = ["griplab.core"]
 forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report", "griplab.results"]
-# Existing uses of the run-record dataclasses. Do not add to this list.
+# Existing uses of the run-record dataclasses. Do not add to this list. The next contract closes the
+# gap it leaves: the records themselves must not reach the orchestration layer.
 ignored_imports = [
     "griplab.core.compare -> griplab.results",
     "griplab.core.sweep -> griplab.results",
 ]
+
+[[tool.importlinter.contracts]]
+id = "results-no-orchestration"
+name = "griplab.results never imports the modules that use it"
+type = "forbidden"
+source_modules = ["griplab.results"]
+forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report"]

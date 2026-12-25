@@ -31,10 +31,10 @@ no computed number, tolerance, label or exit code of `griplab` should differ aft
 
 **Pull-request policy (A3)**
 
-- **AC-9**: a branch without a matching `context/specs/<slug>.md` fails, except a `dev` to `main`
+- **AC-9**: a branch whose PR does not add or update `context/specs/<slug>.md` fails, except a `dev` to `main`
   release, a real revert, or a `fix/` or `chore/` PR of at most 50 changed lines in at most 2 files
   that touches no protected or physics path.
-- **AC-10**: on `feat/<slug>`, every `AC-#` in the spec appears in a test. An added bare `# noqa`,
+- **AC-10**: on `feat/<slug>`, every `AC-#` in the spec appears in a test this PR adds or changes. An added bare `# noqa`,
   bare `# type: ignore`, unexplained skip or xfail, or test without an assertion fails the check.
 
 **Quality tools and CI (A4, A5)**
@@ -46,7 +46,8 @@ no computed number, tolerance, label or exit code of `griplab` should differ aft
   before.
 - **AC-14**: CI keeps the Ubuntu and Windows test matrix and its floor (at least 1150 passed, at most
   150 skipped), and adds `gitleaks`, `ci-quality` and `anti-slop`. Actions are pinned to full commit
-  SHAs and the token is read-only. `sandbox-check.yml` runs on `sandbox/**` branches or by hand.
+  SHAs and the token is read-only. At least 85% of changed `src/` lines are covered, except in
+  `osim/`, which CI cannot run. `sandbox-check.yml` runs on `sandbox/**` branches or by hand.
 
 ## Files to Read
 
