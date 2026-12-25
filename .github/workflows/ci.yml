@@ -5,10 +5,18 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: test (${{ matrix.os }}, py3.12)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -17,14 +25,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install
-        run: pip install -e . pytest
+        run: python -m pip install --editable . --group test
       # numpy and scipy are deliberately unpinned; the log says which versions this run used.
       - name: Show numpy and scipy versions
         run: python -c "import numpy, scipy; print('numpy', numpy.__version__); print('scipy', scipy.__version__)"
@@ -36,3 +46,74 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider -rs 2>&1 | tee pytest.log
       - name: Test floor (at least 1150 passed, at most 150 skipped)
         run: python .github/scripts/check_test_floor.py pytest.log 1150 150
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # the action lists the pull request's commits
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: "false" # comments would need a write token
+
+  ci-quality:
+    name: ci-quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install --editable . --group test --group quality
+      - name: Ruff
+        run: ruff check src scripts tests .github
+      - name: Pyright
+        run: pyright
+      - name: Import contracts
+        run: lint-imports
+      - name: Test with coverage
+        run: python -m pytest -q -p no:cacheprovider --hypothesis-profile=ci --cov=griplab --cov-report=xml
+      - name: Changed lines of src/ are covered (at least 85%)
+        run: |
+          diff-cover coverage.xml --compare-branch=origin/main --fail-under=85 --format json:diff-cover.json
+          changed=$(git diff --name-only --diff-filter=d origin/main...HEAD -- src | grep -c '\.py$' || true)
+          matched=$(jq .total_num_lines diff-cover.json)
+          echo "src .py files changed: $changed; changed lines with coverage data: $matched"
+          if [ "$changed" -gt 0 ] && [ "$matched" -eq 0 ]; then
+            echo "::error::src/ changed but no changed line has coverage data, so the 85% check measured nothing"
+            exit 1
+          fi
+
+  anti-slop:
+    name: anti-slop
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # The title goes through the environment: it is untrusted text and must not reach the shell.
+      - name: Spec, size and test-honesty rules
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: python scripts/ci_anti_slop.py --base "origin/$GITHUB_BASE_REF" --head HEAD
