@@ -1,7 +1,7 @@
 """Fail a pull request that skips its spec or adds low-value code. Standard library only.
 
 Usage: python scripts/ci_anti_slop.py [--base origin/main] [--head HEAD] [--branch NAME]
-                                      [--pr-title TEXT] [--base-branch main] [--repo DIR]
+                                      [--pr-title TEXT] [--base-branch main] [--head-repo OWNER/NAME] [--repo DIR]
 
 It compares the merge base of --base and --head with --head, and reads every file from the head
 commit, never from the working tree. Exit codes: 0 clean, 1 problems found (all are listed),
@@ -9,8 +9,9 @@ commit, never from the working tree. Exit codes: 0 clean, 1 problems found (all 
 
 Two kinds of rule:
 
-* the pull request needs context/specs/<slug>.md, unless it is a release, a GitHub revert or a
-  small fix/chore that touches no protected path; a feature's acceptance criteria need tests;
+* the pull request adds or updates context/specs/<slug>.md, unless it is a release, a GitHub revert
+  (both from this repository only) or a small fix/chore that touches no protected path; a feature's
+  acceptance criteria are named by tests in the same pull request;
 * repository-wide size caps on context/, and checks on the lines the diff adds.
 """
 
@@ -24,14 +25,15 @@ import re
 import subprocess
 import sys
 import tokenize
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 LINE_CAPS = {"context/GOAL.md": 80, "context/STATE.md": 100, "context/ARCHITECTURE.md": 120}
 REFERENCES = "context/references/"
 MAX_REFERENCE_BYTES = 500 * 1024
 MAX_REFERENCES_BYTES = 5 * 1024 * 1024
+_PATHS_PER_CALL = 100  # keeps the command line short enough for Windows
 FAST_TRACK_LINES = 50
 FAST_TRACK_FILES = 2
 MAX_TYPE_IGNORES = 2
@@ -55,6 +57,7 @@ _CRITERION = re.compile(r"\bAC-(\d+)\b")
 _CRITERION_IN_NAME = re.compile(r"(?:^|_)ac_?(\d+)(?=_|$)")
 _BARE_NOQA = re.compile(r"#\s*(?:(?:ruff|flake8)\s*:\s*)?noqa\b(?!\s*:\s*[A-Z]+\d+)", re.IGNORECASE)
 _TYPE_IGNORE = re.compile(r"#\s*(?:type|pyright)\s*:\s*ignore\b\s*(?P<codes>\[[^\]]*\w[^\]]*\])?(?P<rest>.*)")
+_PYRIGHT_SETTING = re.compile(r"#\s*pyright\s*:(?!\s*ignore\b)(?!\s*strict\s*$)")
 _REASON = re.compile(r"\s*(?:#\s*)?--\s*\S")
 
 # Calls that skip a test, by the end of their dotted name, and where a positional reason goes.
@@ -69,7 +72,7 @@ _SKIP_CALLS = {
     "unittest.skipUnless": 1,
     "self.skipTest": 0,
 }
-_SKIP_MARKS = ("mark.skip", "mark.skipif", "mark.xfail")
+_SKIP_MARKS = ("mark.skip", "mark.skipif", "mark.xfail", "unittest.skip")  # without a call, so without a reason
 _PYTEST_ASSERTIONS = ("pytest.raises", "pytest.warns", "pytest.deprecated_call", "pytest.fail", "self.fail")
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
@@ -91,6 +94,7 @@ class PullRequest:
     base_branch: str
     title: str
     changes: tuple[Change, ...]
+    from_this_repo: bool
 
 
 class Commit:
@@ -138,18 +142,34 @@ class Commit:
                 changes.append(Change(os.fsdecode(name), lines))
         return tuple(changes)
 
-    def added_lines(self, base: str, path: str) -> set[int]:
-        """Line numbers in this commit's ``path`` that ``base`` does not have.
+    def added_lines(self, base: str, paths: Sequence[str]) -> dict[str, set[int]]:
+        """For each path (in git's order), its line numbers in this commit that ``base`` does not have.
 
         --text: a .gitattributes entry must not hide a file by calling it binary.
         """
         options = ("-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
-        added: set[int] = set()
-        for line in self.git("diff", *options, "--text", base, self.sha, "--", path).split(b"\n"):
-            if hunk := _HUNK.match(line):
-                start, count = int(hunk[1]), int(hunk[2] or 1)
-                added.update(range(start, start + count))
+        added: dict[str, set[int]] = {}
+        for start in range(0, len(paths), _PATHS_PER_CALL):
+            batch = paths[start : start + _PATHS_PER_CALL]
+            patch = self.git("diff", *options, "--text", base, self.sha, "--", *batch)
+            files = [hunk_lines(part) for part in re.split(rb"^diff --git ", patch, flags=re.MULTILINE)[1:]]
+            if len(files) == len(batch):
+                added.update(zip(batch, files, strict=True))
+            elif len(batch) == 1:  # a file that replaces a symlink is a deletion and an addition
+                added[batch[0]] = set[int]().union(*files)
+            else:
+                for path in batch:
+                    added.update(self.added_lines(base, [path]))
         return added
+
+
+def hunk_lines(patch: bytes) -> set[int]:
+    lines: set[int] = set()
+    for line in patch.split(b"\n"):
+        if hunk := _HUNK.match(line):
+            start, count = int(hunk[1]), int(hunk[2] or 1)
+            lines.update(range(start, start + count))
+    return lines
 
 
 # ------------------------------------------------------------------ spec and acceptance criteria
@@ -168,6 +188,11 @@ def exemption(pr: PullRequest) -> str | None:
     """Why this pull request needs no spec whatever its size, or None."""
     if not pr.changes:
         return "no changes"
+    return special_kind(pr) if pr.from_this_repo else None
+
+
+def special_kind(pr: PullRequest) -> str | None:
+    """A release or a revert, going by names that anyone can give a branch in a fork."""
     if pr.branch == "dev" and pr.base_branch == "main":
         return "release from dev to main"
     if pr.title.startswith('Revert "') and _REVERT_BRANCH.match(pr.branch):
@@ -178,6 +203,8 @@ def exemption(pr: PullRequest) -> str | None:
 def fast_track_obstacles(pr: PullRequest) -> list[str]:
     """Why the pull request is not a small, safe fix or chore; empty when it is one."""
     obstacles: list[str] = []
+    if kind := special_kind(pr):
+        obstacles.append(f"a {kind} from another repository is not exempt")
     if pr.branch.partition("/")[0] not in {"fix", "chore"}:
         obstacles.append("only fix/<slug> and chore/<slug> branches qualify")
     if len(pr.changes) > FAST_TRACK_FILES:
@@ -190,23 +217,26 @@ def fast_track_obstacles(pr: PullRequest) -> list[str]:
     return obstacles
 
 
-def check_spec(pr: PullRequest, head: Commit) -> tuple[str, list[str]]:
+def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tuple[str, list[str]]:
     """(how the spec rule was met, problems)."""
     if reason := exemption(pr):
         return reason, []
     slug = pr.branch.partition("/")[2]
-    if not _SLUG.fullmatch(slug):
-        return "", [f"branch {pr.branch!r} must be named <type>/<slug>, with a spec in context/specs/<slug>.md"]
     obstacles = fast_track_obstacles(pr)
-    if not obstacles:
+    if slug and not obstacles:
         return "fast track", []
+    why = "the fast track does not apply: " + "; ".join(obstacles)
+    if not _SLUG.fullmatch(slug):
+        return "", [f"branch {pr.branch!r} must be named <type>/<slug>, with a spec in context/specs/<slug>.md; {why}"]
     path = f"context/specs/{slug}.md"
     if path not in head.sizes:
-        return "", [f"{path} is missing, and the fast track does not apply: " + "; ".join(obstacles)]
-    return path, check_spec_file(path, head, is_feature=pr.branch.startswith("feat/"))
+        return "", [f"{path} is missing, and {why}"]
+    if path not in {change.path for change in pr.changes}:
+        return "", [f"{path} is not added or modified in this pull request, and {why}"]
+    return path, check_spec_file(path, head, added, is_feature=pr.branch.startswith("feat/"))
 
 
-def check_spec_file(path: str, head: Commit, *, is_feature: bool) -> list[str]:
+def check_spec_file(path: str, head: Commit, added: dict[str, set[int]], *, is_feature: bool) -> list[str]:
     spec = head.read([path])[path].decode(errors="replace")
     if not spec.strip():
         return [f"{path} is empty"]
@@ -216,22 +246,30 @@ def check_spec_file(path: str, head: Commit, *, is_feature: bool) -> list[str]:
     if not wanted:
         return [f"{path} lists no AC-# acceptance criterion"]
     covered: set[int] = set()
-    tests = [name for name in head.sizes if name.startswith("tests/") and name.endswith(".py")]
-    for source in head.read(tests).values():
-        covered |= criteria_named_in(source)
-    return [f"AC-{n} in {path} is not named by any test (name, docstring or comment)" for n in sorted(wanted - covered)]
+    for name, source in head.read(name for name in added if name.startswith("tests/")).items():
+        covered |= criteria_named_in(source, added[name])
+    return [
+        f"AC-{n} in {path} is not named by any test this pull request adds (name, docstring or comment)"
+        for n in sorted(wanted - covered)
+    ]
 
 
-def criteria_named_in(source: bytes) -> set[int]:
+def criteria_named_in(source: bytes, added: set[int]) -> set[int]:
+    """Criteria on added lines only: every spec numbers from AC-1, so older tests name the same numbers."""
     try:
         tree, comments = ast.parse(source), list(comments_in(source))
     except (SyntaxError, ValueError, tokenize.TokenError):
         return set()  # a changed file that does not parse is reported by check_added_lines
-    texts = [text for _, text in comments]
+    lines = source.decode(errors="replace").splitlines()
+    texts = [text for line, text in comments if line in added]
     numbers: list[str] = []
     for test in test_functions(tree):
-        numbers += _CRITERION_IN_NAME.findall(test.name)
-        texts.append(ast.get_docstring(test) or "")
+        if test.lineno in added:
+            numbers += _CRITERION_IN_NAME.findall(test.name)
+        if ast.get_docstring(test) is not None:
+            docstring = test.body[0]
+            within = range(docstring.lineno, (docstring.end_lineno or docstring.lineno) + 1)
+            texts += [lines[n - 1] for n in within if n in added]
     for text in texts:
         numbers += _CRITERION.findall(text)
     return {int(number) for number in numbers}
@@ -288,6 +326,70 @@ def dotted_name(node: ast.expr) -> str:
     return node.id if isinstance(node, ast.Name) else "?"
 
 
+class Module:
+    """One file's functions and imports, to find out what a name in it refers to."""
+
+    def __init__(self, path: str, tree: ast.AST):
+        self.folder = PurePosixPath(path).parent
+        self.functions = {node.name: node for node in ast.walk(tree) if isinstance(node, FunctionNode)}
+        self._imports: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self._imports.update({name.asname: name.name for name in node.names if name.asname})
+            elif isinstance(node, ast.ImportFrom):
+                source = self._absolute(node)
+                self._imports.update({name.asname or name.name: f"{source}.{name.name}" for name in node.names})
+
+    def _absolute(self, node: ast.ImportFrom) -> str:
+        parts = self.folder.parts[: len(self.folder.parts) - node.level + 1] if node.level else ()
+        return ".".join((*parts, node.module) if node.module else parts)
+
+    def full_name(self, node: ast.expr) -> str:
+        """The dotted name with its import undone: ``later`` is ``pytest.xfail`` if imported as that."""
+        first, dot, rest = dotted_name(node).partition(".")
+        return self._imports.get(first, first) + dot + rest
+
+
+class Assertions:
+    """Decides whether a function checks anything, following calls to helpers under tests/."""
+
+    def __init__(self, head: Commit):
+        self._head = head
+        self._modules: dict[str, Module | None] = {}
+
+    def made_by(self, function: FunctionNode, module: Module, seen: frozenset[FunctionNode] = frozenset()) -> bool:
+        calls: list[ast.Call] = []
+        for node in ast.walk(function):
+            if is_assertion(node, module):
+                return True
+            if isinstance(node, ast.Call):
+                calls.append(node)
+        seen |= {function}
+        helpers = (self._helper(call, module) for call in calls)
+        return any(found and found[0] not in seen and self.made_by(*found, seen) for found in helpers)
+
+    def _helper(self, call: ast.Call, module: Module) -> tuple[FunctionNode, Module] | None:
+        """The function a call runs, if it is in the same file or in a module under tests/."""
+        owner, _, name = module.full_name(call.func).rpartition(".")
+        if owner in {"", "self", "cls"}:
+            return (module.functions[name], module) if name in module.functions else None
+        relative = PurePosixPath(*owner.split("."))
+        for folder in (PurePosixPath(), PurePosixPath("tests"), module.folder):
+            found = self._module(f"{folder / relative}.py")
+            if found and name in found.functions:
+                return found.functions[name], found
+        return None
+
+    def _module(self, path: str) -> Module | None:
+        if path not in self._modules:
+            source = self._head.read([path]).get(path) if path.startswith("tests/") else None
+            try:
+                self._modules[path] = None if source is None else Module(path, ast.parse(source))
+            except (SyntaxError, ValueError):
+                self._modules[path] = None
+        return self._modules[path]
+
+
 def matches(name: str, ending: str) -> bool:
     return name == ending or name.endswith("." + ending)
 
@@ -310,20 +412,20 @@ def truth(node: ast.expr) -> bool | None:
             return None
 
 
-def is_assertion(node: ast.AST) -> bool:
+def is_assertion(node: ast.AST, module: Module) -> bool:
     if isinstance(node, ast.Assert):
         return truth(node.test) is not True
     if not isinstance(node, ast.Call):
         return False
-    name = dotted_name(node.func)
+    name = module.full_name(node.func)
     if any(matches(name, known) for known in _PYTEST_ASSERTIONS):
         return True
     return name.rpartition(".")[2].lstrip("_").startswith("assert")
 
 
-def lacks_skip_reason(call: ast.Call) -> bool:
+def lacks_skip_reason(call: ast.Call, module: Module) -> bool:
     """True for a skip or xfail call without a reason; a reason that is not a literal is accepted."""
-    name = dotted_name(call.func)
+    name = module.full_name(call.func)
     known = next((ending for ending in _SKIP_CALLS if matches(name, ending)), None)
     if known is None:
         return False
@@ -334,17 +436,17 @@ def lacks_skip_reason(call: ast.Call) -> bool:
     return not any(not isinstance(r, ast.Constant) or (isinstance(r.value, str) and r.value.strip()) for r in reasons)
 
 
-def skips_without_reason(tree: ast.AST) -> Iterator[ast.expr]:
+def skips_without_reason(tree: ast.AST, module: Module) -> Iterator[ast.expr]:
     called: set[ast.expr] = set()
     for node in ast.walk(tree):  # parents come before children, so a call is seen before its name
         if isinstance(node, ast.Call):
             called.add(node.func)
-            if lacks_skip_reason(node):
+            if lacks_skip_reason(node, module):
                 yield node
         elif (
-            isinstance(node, ast.Attribute)
+            isinstance(node, ast.Attribute | ast.Name)
             and node not in called
-            and any(matches(dotted_name(node), mark) for mark in _SKIP_MARKS)
+            and any(matches(module.full_name(node), mark) for mark in _SKIP_MARKS)
         ):
             yield node
 
@@ -358,6 +460,8 @@ def check_comments(source: bytes, added: set[int]) -> tuple[list[tuple[int, str]
             continue
         if _BARE_NOQA.search(text):
             problems.append((line, "a noqa comment must name its rule codes"))
+        if _PYRIGHT_SETTING.search(text):
+            problems.append((line, "a pyright comment must not relax the project's rules"))
         for ignore in _TYPE_IGNORE.finditer(text):
             type_ignores += 1
             if not ignore["codes"] or not _REASON.match(ignore["rest"]):
@@ -365,7 +469,7 @@ def check_comments(source: bytes, added: set[int]) -> tuple[list[tuple[int, str]
     return problems, type_ignores
 
 
-def check_tests(tree: ast.AST, touches: set[int]) -> list[tuple[int, str]]:
+def check_tests(tree: ast.AST, module: Module, touches: set[int], assertions: Assertions) -> list[tuple[int, str]]:
     problems = [
         (node.lineno, "this assertion can never fail")
         for node in ast.walk(tree)
@@ -374,7 +478,7 @@ def check_tests(tree: ast.AST, touches: set[int]) -> list[tuple[int, str]]:
     problems += [
         (test.lineno, f"{test.name} has no assertion")
         for test in test_functions(tree)
-        if test.lineno in touches and not any(is_assertion(node) for node in ast.walk(test))
+        if test.lineno in touches and not assertions.made_by(test, module)
     ]
     return problems
 
@@ -383,11 +487,12 @@ def spans(node: ast.stmt | ast.expr, lines: set[int]) -> bool:
     return not lines.isdisjoint(range(node.lineno, (node.end_lineno or node.lineno) + 1))
 
 
-def check_added_lines(pr: PullRequest, base: str, head: Commit) -> list[str]:
+def check_added_lines(head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
     problems: list[str] = []
     type_ignores = 0
-    for path, source in head.read(change.path for change in pr.changes if change.path.endswith(".py")).items():
-        added = head.added_lines(base, path)
+    assertions = Assertions(head)
+    for path, source in head.read(added_lines).items():
+        added = added_lines[path]
         try:
             tree = ast.parse(source)
             found, count = check_comments(source, added)
@@ -395,11 +500,11 @@ def check_added_lines(pr: PullRequest, base: str, head: Commit) -> list[str]:
             problems.append(f"{path} does not parse: {exc}")
             continue
         type_ignores += count
-        found += [
-            (node.lineno, "a skip or xfail needs a reason") for node in skips_without_reason(tree) if spans(node, added)
-        ]
+        module = Module(path, tree)
+        skips = (node for node in skips_without_reason(tree, module) if spans(node, added))
+        found += [(node.lineno, "a skip or xfail needs a reason") for node in skips]
         if path.startswith("tests/"):
-            found += check_tests(tree, added)
+            found += check_tests(tree, module, added, assertions)
         problems += [f"{path}:{line}: {message}" for line, message in sorted(found)]
     if type_ignores > MAX_TYPE_IGNORES:
         problems.append(f"{type_ignores} added type ignores (limit {MAX_TYPE_IGNORES})")
@@ -417,8 +522,17 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--branch", default=env.get("GITHUB_HEAD_REF"), help="default: the current branch")
     parser.add_argument("--pr-title", default=env.get("PR_TITLE", ""))
     parser.add_argument("--base-branch", default=env.get("GITHUB_BASE_REF") or "main")
+    parser.add_argument("--head-repo", default=env.get("PR_HEAD_REPO", ""), help="owner/name the branch lives in")
     parser.add_argument("--repo", type=Path, default=Path())
     return parser.parse_args(argv)
+
+
+def is_from_this_repo(head_repo: str, env: Mapping[str, str]) -> bool:
+    """Compare with GITHUB_REPOSITORY. In Actions an unknown source counts as another repository."""
+    this_repo = env.get("GITHUB_REPOSITORY", "")
+    if not head_repo and not this_repo and env.get("GITHUB_ACTIONS") != "true":
+        return True  # a local run
+    return bool(head_repo) and head_repo.lower() == this_repo.lower()
 
 
 def say(text: str) -> None:
@@ -433,10 +547,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         head = Commit(args.repo, args.head)
         fork_point = head.git("merge-base", args.base, head.sha, what=f"a merge base with {args.base}").decode().strip()
         branch = args.branch or head.git("rev-parse", "--abbrev-ref", "HEAD").decode().strip()
-        pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point))
-        spec, problems = check_spec(pr, head)
+        from_this_repo = is_from_this_repo(args.head_repo, os.environ)
+        pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point), from_this_repo)
+        added = head.added_lines(fork_point, [c.path for c in pr.changes if c.path.endswith(".py")])
+        spec, problems = check_spec(pr, head, added)
         problems += check_context(head)
-        problems += check_added_lines(pr, fork_point, head)
+        problems += check_added_lines(head, added)
     except GitError as exc:
         say(f"{prefix}anti-slop: {exc}")
         return 2

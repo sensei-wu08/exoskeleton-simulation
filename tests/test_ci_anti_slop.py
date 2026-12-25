@@ -195,7 +195,6 @@ def test_an_uncommitted_spec_does_not_count(own_repo):
     own_repo.branch("docs/words", {"a.txt": "1\n"})
     own_repo.checkout()
     spec = own_repo.path / "context" / "specs" / "words.md"
-    spec.parent.mkdir()
     spec.write_text("# Words\n")
     assert own_repo.check() == 1
 
