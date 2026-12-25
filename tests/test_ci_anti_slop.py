@@ -134,6 +134,7 @@ def test_fast_track_never_covers_a_protected_path(repo, capsys):
     protected = [
         "reference/first-case/r.json", "tests/protected/test_x.py", "tests/golden/a.txt",
         "src/griplab/core/demand.py", "src/griplab/osim/deep/x.py", ".github/workflows/ci.yml",
+        "scripts/ci_anti_slop.py", "pyproject.toml", "tests/conftest.py",  # the files that define the checks
         "SRC/Griplab/OSIM/y.py",
     ]
     repo.branch("fix/sneaky", {**dict.fromkeys(protected, "z = 1\n"), "tests/test_free.py": "z = 1\n"})

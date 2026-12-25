@@ -48,6 +48,10 @@ PROTECTED = (
     "src/griplab/core/kinematics.py",
     "src/griplab/osim/**",
     ".github/workflows/**",
+    # The files that define the checks: loosening one needs a spec too.
+    "scripts/ci_anti_slop.py",
+    "pyproject.toml",
+    "tests/conftest.py",
 )
 
 _HUNK = re.compile(rb"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")

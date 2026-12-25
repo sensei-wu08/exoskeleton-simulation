@@ -33,7 +33,8 @@ no computed number, tolerance, label or exit code of `griplab` should differ aft
 
 - **AC-9**: a branch whose PR does not add or update `context/specs/<slug>.md` fails, except a `dev` to `main`
   release, a real revert, or a `fix/` or `chore/` PR of at most 50 changed lines in at most 2 files
-  that touches no protected or physics path.
+  that touches no protected or physics path, nor a file that defines the checks
+  (`scripts/ci_anti_slop.py`, `pyproject.toml`, `tests/conftest.py`).
 - **AC-10**: on `feat/<slug>`, every `AC-#` in the spec appears in a test this PR adds or changes. An added bare `# noqa`,
   bare `# type: ignore`, unexplained skip or xfail, or test without an assertion fails the check.
 

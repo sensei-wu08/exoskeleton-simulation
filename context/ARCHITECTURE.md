@@ -77,6 +77,10 @@ Physics that decides the answer. Changes always need a spec and a full `--requir
 - `src/griplab/core/{solver1d,multijoint,demand,kinematics}.py`
 - `src/griplab/osim/**`
 
+Files that define the checks. Even a small change needs a spec:
+
+- `scripts/ci_anti_slop.py`, `pyproject.toml`, `tests/conftest.py`
+
 ## Checks around the code
 
 - **Local scripts (`scripts/`, standard library only).** `worktree_setup.py` (with `.ps1` and `.sh`
