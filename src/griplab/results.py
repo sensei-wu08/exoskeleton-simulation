@@ -6,10 +6,17 @@ Pure Python; no opensim.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from griplab.core.case import Case
 from griplab.core.demand import Demand
 from griplab.core.states import Check, Execution, Feasibility, Reason, Source
+
+if TYPE_CHECKING:
+    from griplab.core.actuator import ActuatorGeometry
+    from griplab.core.compare import Comparison
+    from griplab.core.multijoint import CoupledSolution
+    from griplab.core.solver1d import ForceSolution
 
 # The steps after the poses that can fail and leave a completed run at exit 7, in the order they
 # are named. ``motion_checks`` is a coupled sweep's per-actuator stroke and speed checks.
@@ -21,8 +28,8 @@ POST_PROCESSING_STEPS = ("summaries", "comparison", MOTION_CHECKS_STEP)
 class CandidateResult:
     candidate_id: str
     pose_id: str
-    geometry: "ActuatorGeometry | None" = None  # noqa: F821
-    solution: "ForceSolution | None" = None  # noqa: F821
+    geometry: "ActuatorGeometry | None" = None
+    solution: "ForceSolution | None" = None
     checks: list[Check] = field(default_factory=list)
     feasibility: Feasibility = Feasibility.UNASSESSED
     error: Reason | None = None
@@ -45,7 +52,7 @@ class PoseResult:
     actual_rad: dict[str, float] | None
     demand: Demand | None
     candidates: list[CandidateResult]
-    coupled: "CoupledSolution | None"  # noqa: F821
+    coupled: "CoupledSolution | None"
     reference_check: Check | None
     error: Reason | None
     message: str | None
@@ -58,7 +65,7 @@ class RunResult:
     execution: Execution
     poses: list[PoseResult]
     summaries: list  # list[CandidateSummary]
-    comparison: "Comparison | None"  # noqa: F821
+    comparison: "Comparison | None"
     logs: list[str]
     # Post-processing steps that did not run to completion: any of ``POST_PROCESSING_STEPS``
     # -> a non-empty reason. The run itself still completes; the CLI exits 7.

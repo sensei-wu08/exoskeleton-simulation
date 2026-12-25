@@ -27,8 +27,8 @@ dotted field path)::
 * ``coordinated``: every varied coordinate steps together along ``numpy.linspace(start, stop,
   samples)`` (any direction), ids ``path-0001``... ``samples`` is an int >= 2 (a path of one
   sample is not a path), and a ``step`` key is refused rather than ignored. ``duration_s`` is
-  optional and > 0 (zero is refused, never read as untimed): with it ``time_s = linspace(0, duration_s, samples)``, without it the
-  path is untimed.
+  optional and > 0 (zero is refused, never read as untimed): with it
+  ``time_s = linspace(0, duration_s, samples)``, without it the path is untimed.
 * A varied coordinate must be one the base pose lists (an omitted coordinate is never
   defaulted to 0). The base must be an explicit pose. At most ``MAX_EXPANDED_POSES`` poses.
 * The expanded poses keep the base pose's unit in ``source_values``; ``values_rad`` come from
@@ -47,8 +47,8 @@ import numpy as np
 
 # The parser helpers are shared with case.py on purpose: one strictness and one error style.
 from griplab.core.case import Case, Hardware, NamedPose
-from griplab.core.parsing import as_float, check_unit, convert, fail, num, obj
 from griplab.core.feasibility import check_speed, check_stroke, without_hardware
+from griplab.core.parsing import as_float, check_unit, convert, fail, num, obj
 from griplab.core.states import STATUS_APPROXIMATE, Check, Feasibility, Outcome, Reason, Source
 from griplab.core.units import to_rad
 from griplab.results import CandidateResult, RunResult
@@ -209,7 +209,9 @@ def expand_pose_range(base: NamedPose, pose_range: dict) -> tuple[NamedPose, ...
 def explicit_pose_ids(case: Case) -> frozenset[str]:
     """Ids of the poses the case file lists itself (the expanded ones are not in ``raw``)."""
     raw = case.raw.get("poses") if isinstance(case.raw, dict) else None
-    return frozenset(p["id"] for p in raw if isinstance(p, dict) and "id" in p) if isinstance(raw, list) else frozenset()
+    if not isinstance(raw, list):
+        return frozenset()
+    return frozenset(p["id"] for p in raw if isinstance(p, dict) and "id" in p)
 
 
 def pose_set_record(case: Case) -> dict:

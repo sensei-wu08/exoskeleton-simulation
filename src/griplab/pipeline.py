@@ -40,7 +40,6 @@ from griplab.core.feasibility import (
 from griplab.core.hashing import normalise_sha256
 from griplab.core.multijoint import (
     STATUS_EXACT,
-    STATUS_UNASSESSED as SOLUTION_UNASSESSED,  # pipeline's own STATUS_UNASSESSED labels a row
     CoupledSolution,
     coupled_direction_changes,
     coupled_geometry,
@@ -51,6 +50,9 @@ from griplab.core.multijoint import (
     unassessed_solution,
     unassigned_demand,
     with_checks,
+)
+from griplab.core.multijoint import (
+    STATUS_UNASSESSED as SOLUTION_UNASSESSED,  # pipeline's own STATUS_UNASSESSED labels a row
 )
 from griplab.core.solver1d import solve_single_joint
 from griplab.core.states import (
@@ -823,8 +825,8 @@ def per_pose_rows(run: RunResult, input_hash: str) -> list[dict]:
     Load rows have ``candidate_id`` empty; each candidate adds rows with its id (required force,
     residual torque, actuator length, transmission), labelled with the mount's source (the
     required-force row with the weaker of mount and hardware, see ``_candidate_rows``). A failed
-    pose gets a single ``pose`` row with a null value, status ``failed`` and its reason. An unknown value is null with status
-    ``unassessed`` and a reason (never 0). A pose with a reference check also gets one
+    pose gets a single ``pose`` row with a null value, status ``failed`` and its reason. An
+    unknown value is null with status ``unassessed`` and a reason (never 0). A pose with a reference check also gets one
     ``reference_regression`` row (max abs difference) so a mismatch is visible in the CSV. The
     difference is computed by this run, so the row carries the run's source; the report's
     ``reference_comparison`` block keeps ``source: "reference"`` for the reference record.

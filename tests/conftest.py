@@ -10,6 +10,23 @@ from pathlib import Path
 
 import pytest
 
+try:
+    from hypothesis import settings
+    from hypothesis.database import DirectoryBasedExampleDatabase
+except ImportError:  # optional: only the property tests need it, and they skip without it
+    settings = None
+
+if settings is not None:
+    settings.register_profile(
+        "local", max_examples=50, deadline=None, database=DirectoryBasedExampleDatabase(".hypothesis_db")
+    )
+    settings.register_profile(
+        "ci", max_examples=100, deadline=None, derandomize=True, database=None, print_blob=True
+    )
+    settings.register_profile("ci-heavy", max_examples=500, deadline=None, database=None, print_blob=True)
+    # --hypothesis-profile=<name> still wins: its plugin applies it after this file is loaded.
+    settings.load_profile("ci" if os.environ.get("CI") else "local")
+
 
 def pytest_addoption(parser):
     parser.addoption(

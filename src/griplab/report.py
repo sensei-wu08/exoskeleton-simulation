@@ -55,7 +55,7 @@ def to_jsonable(obj: Any) -> Any:
     NaN or inf anywhere raises ValueError; ``-0.0`` becomes ``0.0``; an unsupported type
     raises TypeError. The input is never mutated.
     """
-    if obj is None or isinstance(obj, str) and not isinstance(obj, enum.Enum):
+    if obj is None or (isinstance(obj, str) and not isinstance(obj, enum.Enum)):
         return obj
     if isinstance(obj, enum.Enum):
         return to_jsonable(obj.value)
@@ -155,7 +155,8 @@ def candidate_feasibility(run: RunResult) -> tuple[dict[str, Feasibility] | None
     listed; otherwise no actuator is (the set is ``infeasible`` if any pose is, else
     ``unassessed``). A single-pose run uses the candidate's own result
     (``CandidateResult.feasibility``). A multi-pose run uses its summary (``run.summaries``), so
-    only a candidate that is feasible across the motion counts. A candidate with no result (its pose failed) is ``unassessed``.
+    only a candidate that is feasible across the motion counts. A candidate with no result (its
+    pose failed) is ``unassessed``.
     Returns ``(None, reason)`` when a multi-pose run's summaries were not made: the answer is
     unknown, not "none feasible". A run without candidates returns ``({}, None)``.
     """
