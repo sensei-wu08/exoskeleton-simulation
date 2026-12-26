@@ -3,16 +3,17 @@
 Short status. `docs/PROGRESS.md` is the full record and wins if the two disagree. Only the
 coordinator updates this file, after a merge.
 
-**Last updated:** 2026-12-25, on the onboarding branch `chore/stage1b-orca-pipeline`.
+**Last updated:** 2026-12-26, on `main` (after PR #16 and PR #17).
 
 ## Where things stand
 
 - Plan Tasks 1-20 are done (checkpoints `cp-1` to `cp-5`).
 - Latest feature on `main`: coupled sweeps check each actuator's stroke and speed (2026-11-28).
-- Baseline before onboarding: 1408 passed, 0 skipped, 0 failed with `--require-opensim` on
-  2026-12-25, `main` at `a72fe1a`. This is a dated record, not a live count.
-- This branch adds the agent context, sandbox scripts, code-quality checks and CI jobs. It is
-  meant to change no computed number. Spec: `context/specs/stage1b-orca-pipeline.md`.
+- Stage 1B onboarding (`context/`, sandbox scripts, quality gates, CI) merged in PR #16, and
+  machine-local paths removed from `AGENTS.md` in PR #17.
+- Latest full local verification: 1,570 passed, 0 skipped, 0 failed with `--require-opensim` on
+  2026-12-25 (`chore/remove-local-paths-agents`, merged in PR #17). This is a dated record, not a
+  live count.
 
 ## Left for a person
 
