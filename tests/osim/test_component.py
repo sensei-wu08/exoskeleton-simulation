@@ -32,9 +32,10 @@ def pose(first_case):
     return first_case.poses[0].values_rad
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def actuated(lm):
-    return build_actuated_model(lm, PIP_DORSAL)
+    """One (model, state) for the module. A test that changes the model must build its own."""
+    return None if lm is None else build_actuated_model(lm, PIP_DORSAL)
 
 
 def _provenance(lm, cand=PIP_DORSAL):
@@ -245,9 +246,9 @@ def test_ground_endpoint_unsupported(lm, end):
     assert "ground endpoints are not supported by the OpenSim cross-check" in str(ei.value)
 
 
-def test_locked_coordinate(actuated, pose):
-    # The real model has no locked coordinate on this path, so lock PIP_flex on the private copy.
-    m, s = actuated
+def test_locked_coordinate(lm, pose):
+    # The real model has no locked coordinate on this path, so lock PIP_flex on a private copy.
+    m, s = build_actuated_model(lm, PIP_DORSAL)
     tau = component_generalized_forces(m, s, pose, 1.0, COORDS3)
     pip = m.getCoordinateSet().get("PIP_flex")
     pip.setLocked(s, True)

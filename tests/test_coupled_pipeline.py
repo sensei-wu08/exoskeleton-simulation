@@ -7,7 +7,11 @@ Geometry used below (planar finger at MCP 0, PIP 30, DIP 20 deg, probed once):
 """
 import copy
 import csv
+import functools
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +24,7 @@ from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import load_case, parse_case
 from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
+from griplab.osim import environment
 from griplab.pipeline import coupled_reasons, per_pose_rows, run_pipeline
 from griplab.core.sweep import series_rows
 from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256
@@ -28,6 +33,15 @@ REPO = Path(__file__).resolve().parent.parent
 POSE = {"MCP2_flex": 0, "PIP_flex": 30, "DIP_flex": 20}
 TARGETS = ["PIP_flex", "DIP_flex"]
 COUPLED_REASON = "coupled solver: candidates are solved together, not compared"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cache_git_identity():
+    """One ``git`` call per argument list in this module, not two subprocesses per run. No test
+    here changes the repository or patches ``_git``."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(environment, "_git", functools.cache(environment._git))
+        yield
 
 
 def cand(cid, a_body, a_pt, b_body, b_pt, direction="both"):
@@ -1113,3 +1127,40 @@ def test_healthy_actuators_in_an_unsolved_set_say_the_set_was_not_solved():
     assert by_id["c-pip"]["status"] == "coupled_set_not_solved"  # not "coincident_endpoints"
     assert by_id["coincident"]["status"] == Reason.COINCIDENT_ENDPOINTS.value
     assert by_id["c-pip"]["force_N"] == "" and by_id["coincident"]["force_N"] == ""
+
+
+def test_private_cli_helpers_work_on_a_fresh_import(tmp_path):
+    """``cli`` imports the pipeline lazily; a helper called before ``cli.main`` must load it itself."""
+    child = f"""
+import argparse, json
+from pathlib import Path
+from griplab import cli
+from griplab.core.analytic import PlanarFinger
+from griplab.core.case import parse_case
+from griplab.pipeline import run_pipeline
+
+raw = json.loads(Path({str(REPO / "tests/fixtures/analytic_case.json")!r}).read_text(encoding="utf-8"))
+raw["poses"] += [dict(raw["poses"][0], id="again")]
+run = run_pipeline(parse_case(raw), PlanarFinger())
+coupled = run_pipeline(parse_case(json.loads({json.dumps(coupled_raw())!r})), PlanarFinger()).poses[0].coupled
+assert not cli._RUNTIME_LOADED
+out = Path({str(tmp_path)!r})
+args = argparse.Namespace(backend="analytic", model=None)
+for call in (
+    lambda: cli._coupled_line("ref", coupled),
+    lambda: cli._source_label(run),
+    lambda: cli._summary_line(run.summaries[0]),
+    lambda: cli._comparison_line(run),
+    lambda: cli._no_feasible_detail(run),
+    lambda: cli._post_processing_failures(run),
+    lambda: cli._write_json(out / "x.json", {{"a": 1}}),
+    lambda: cli._run_into(args, run.case, None, "rid", out / "runs"),
+):
+    for name in cli._LAZY_NAMES:  # back to the state of a fresh import
+        vars(cli).pop(name, None)
+    cli._RUNTIME_LOADED = False
+    call()
+"""
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
+    done = subprocess.run([sys.executable, "-c", child], cwd=REPO, env=env, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr

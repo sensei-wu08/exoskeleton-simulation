@@ -210,6 +210,7 @@ def resolve_model_path(case: Case, flag: str | None) -> Path:
 
 def _write_json(path: Path, data: dict) -> Path:
     """Write `data` as JSON. The caller has already run ``refuse_protected_output`` on `path`."""
+    _load_runtime()
     path = Path(path).resolve()
     text = json.dumps(to_jsonable(data), ensure_ascii=False, allow_nan=False, indent=2) + "\n"
     try:
@@ -358,6 +359,7 @@ def _source_label(run) -> str:
     hardware, is not 'computed' end to end, so the mount's source and the hardware's source are
     named (hard rule 2). A run that is not computed is labelled with its own source only.
     """
+    _load_runtime()
     if run.source is not Source.COMPUTED:
         return f" [{run.source.value}]"
     parts = []
@@ -403,6 +405,7 @@ def _coupled_line(pose_id: str, s) -> str:
     approximate one lists every joint's residual. Diagnostics (over actuated, non unique, ...)
     and the largest support torque are shown when there are any. The source is always named.
     """
+    _load_runtime()
     source = "no source" if s.source is None else s.source.value
     reasons = coupled_reasons(s)
     feasibility = f"feasibility {s.feasibility.value}"
@@ -437,6 +440,8 @@ def _coupled_line(pose_id: str, s) -> str:
 def _summary_line(s: CandidateSummary) -> str:
     """``summary <candidate>: ...`` for a multi-pose run. Unknowns are named, never shown as 0,
     and the source label and the discrete-samples note are always there (hard rule 2)."""
+    _load_runtime()
+
     def n(value, unit, none):
         return none if value is None else f"{_format_value(value)} {unit}"
 
@@ -465,6 +470,7 @@ def _comparison_line(run) -> str:
 
     Candidates left out of the ranking are counted, never hidden, and the weakest source label
     of the candidates is always shown (hard rule 2)."""
+    _load_runtime()
     c = run.comparison
     left_out = len(c.unassessed) + len(c.ineligible)
     note = f" ({len(c.unassessed)} unassessed, {len(c.ineligible)} infeasible, not ranked)" if left_out else ""
@@ -491,6 +497,7 @@ def _no_feasible_detail(run) -> str | None:
     (the set is feasible only if every pose is): ``unassessed`` there is every pose that is
     neither feasible nor infeasible, a missing or not applicable result included.
     """
+    _load_runtime()
     feasible, _ = feasible_candidates(run)
     if feasible is None or feasible or not run.case.candidates:
         return None
@@ -509,6 +516,7 @@ def _no_feasible_detail(run) -> str | None:
 def _post_processing_failures(run) -> list[str]:
     """The post-processing steps that were not made, in a fixed order (summaries, comparison, and
     a coupled sweep's motion checks)."""
+    _load_runtime()
     return [step for step in POST_PROCESSING_STEPS if step in run.post_processing]
 
 
@@ -671,6 +679,7 @@ def _remove_empty_folders(folders: list[Path]) -> None:
 
 def _run_into(args, case, reference, run_id: str, out_root: Path) -> int:
     """Make ``--out``, run the case and write the bundle into it; returns the exit code."""
+    _load_runtime()
     try:
         out_root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

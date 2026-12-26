@@ -10,6 +10,7 @@ import pytest
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import GripLabError, Reason, Source
+from griplab.pipeline import run_pipeline
 from griplab.sensitivity import run_report
 from griplab import sensitivity
 
@@ -26,6 +27,15 @@ def read(path: Path) -> str:
 def analytic_text(tmp_path_factory) -> str:
     out = tmp_path_factory.mktemp("report") / "s.md"
     run_report(backend="analytic", out=out)
+    return read(out)
+
+
+@pytest.fixture(scope="module")
+def opensim_text(lm, tmp_path_factory) -> str:
+    if lm is None:  # --require-opensim without a model: the test bodies are already failures
+        return ""
+    out = tmp_path_factory.mktemp("opensim-report") / "s.md"
+    run_report(backend="opensim", out=out, model=lm.path)
     return read(out)
 
 
@@ -110,6 +120,30 @@ def test_default_step_row_reproduces_the_default_run(analytic_text):
         cells = [c.strip() for c in r.strip("|").split("|")]
         assert cells[3] == "0", r  # change
         assert cells[4] in ("0", "0 %", "n/a (base 0)"), r
+
+
+def test_report_solves_the_default_sweep_once_and_matches_fresh_runs(tmp_path, monkeypatch):
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    solved, real = [], sensitivity.run_pipeline
+    monkeypatch.setattr(sensitivity, "run_pipeline", lambda case, backend: solved.append(case) or real(case, backend))
+    out = tmp_path / "s.md"
+    run_report(backend="analytic", out=out)
+    monkeypatch.undo()
+    assert solved.count(sweep) == 1
+    for field, values in (
+        ("residual_Nm", sensitivity.RESIDUAL_TOLERANCES_NM),
+        ("near_zero_R_m_per_rad", sensitivity.NEAR_ZERO_R_M_PER_RAD),
+    ):
+        for value in values:
+            if value != getattr(sweep.tolerances, field):  # every override is still solved
+                assert solved.count(sensitivity._with_tolerances(sweep, **{field: value})) == 1
+    # the refinement section run from scratch is what the report holds
+    assert "\n".join(sensitivity._refinement_section(sweep, PlanarFinger)) in read(out)
+    # an "override" equal to the default is the same case, and a fresh run of it gives the same verdicts
+    default, again = (run_pipeline(sweep, PlanarFinger()) for _ in range(2))
+    for cid in (c.id for c in sweep.candidates):
+        assert sensitivity._verdicts(again, cid) == sensitivity._verdicts(default, cid)
+        assert sensitivity._motion_verdict(again, cid) == sensitivity._motion_verdict(default, cid)
 
 
 # ------------------------------------------------------------------ helpers
@@ -280,10 +314,8 @@ def test_script_wrapper_reports_an_error_with_a_nonzero_exit(tmp_path):
 
 
 @pytest.mark.opensim
-def test_sensitivity_report_on_the_real_model(tmp_path, model_path):
-    out = tmp_path / "s.md"
-    run_report(backend="opensim", out=out, model=model_path)
-    text = read(out)
+def test_sensitivity_report_on_the_real_model(opensim_text):
+    text = opensim_text
     assert "## Numerical sensitivity" in text and "## Physical-assumption sensitivity" in text
     assert "Backend: opensim" in text and "SHA-256" in text and "OpenSim version" in text
     assert "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa" in text
@@ -295,10 +327,8 @@ def test_sensitivity_report_on_the_real_model(tmp_path, model_path):
 
 
 @pytest.mark.opensim
-def test_report_does_not_print_an_absolute_model_path(tmp_path, model_path):
-    out = tmp_path / "s.md"
-    run_report(backend="opensim", out=out, model=model_path)
-    text = read(out)
+def test_report_does_not_print_an_absolute_model_path(opensim_text, lm):
+    text, model_path = opensim_text, lm.path
     assert ":\\" not in text and "/Users/" not in text
     assert str(Path(model_path).parent) not in text
     assert f"- Model file: `{Path(model_path).name}`" in text
