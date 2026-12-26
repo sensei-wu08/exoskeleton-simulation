@@ -1,4 +1,4 @@
-"""The ``griplab`` command line: smoke, audit, validate and run.
+"""The ``griplab`` command line: smoke, audit, validate, doctor and run.
 
 Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
@@ -35,6 +35,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from griplab import doctor
 from griplab.core import multijoint
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Case, load_case
@@ -245,6 +246,27 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         )
         print(f"note: {_VALIDATE_SCOPE_NOTE}")
     return EXIT_OK
+
+
+# ------------------------------------------------------------------ doctor
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    model = args.model or os.environ.get("GRIPLAB_MODEL")
+    report = doctor.diagnose(model, args.expected_sha256, with_opensim=not args.no_opensim)
+    if args.json:
+        checks = [vars(check) for check in report.checks]
+        _print_json({"ok": report.ok, "checks": checks, "scope_note": doctor.SCOPE_NOTE})
+    else:
+        for check in report.checks:
+            print(f"[{check.status}] {check.name}: {check.detail}")
+        print(f"note: {doctor.SCOPE_NOTE}")
+        print("no check failed" if report.ok else "FAILED: see the [fail] lines")
+    if report.invalid_input:
+        return EXIT_INPUT
+    if report.hash_mismatch:
+        return EXIT_HASH
+    return EXIT_OK if report.ok else EXIT_FAILED
 
 
 # ------------------------------------------------------------------ run
@@ -674,6 +696,13 @@ def _build_parser() -> argparse.ArgumentParser:
     validate.add_argument("case")
     validate.add_argument("--json", action="store_true", help="print the result as JSON")
     validate.set_defaults(func=_cmd_validate)
+
+    check = sub.add_parser("doctor", help="check the environment and model hash; writes nothing")
+    check.add_argument("--model", default=None, metavar="PATH", help="(default: GRIPLAB_MODEL)")
+    check.add_argument("--expected-sha256", default=None, metavar="HEX", help="(default: the pinned Wrist_Model)")
+    check.add_argument("--json", action="store_true", help="print the result as JSON")
+    check.add_argument("--no-opensim", action="store_true", help="do not import opensim")
+    check.set_defaults(func=_cmd_doctor)
 
     run = sub.add_parser("run", help="run a case and write a result bundle")
     run.add_argument("case")
