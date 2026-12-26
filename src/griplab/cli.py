@@ -1,4 +1,4 @@
-"""The ``griplab`` command line: smoke, audit and run.
+"""The ``griplab`` command line: smoke, audit, validate and run.
 
 Exit codes: 0 ok (infeasible candidates included), 1 execution failed, 2 invalid input
 (OUTPUT_EXISTS included), 3 model hash mismatch, 4 OpenSim version mismatch, 5 completed but
@@ -199,6 +199,51 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     lm = load_model(model, None)
     written = _write_json(out, audit_model(lm))
     print(f"audit written: {written}")
+    return EXIT_OK
+
+
+# ------------------------------------------------------------------ validate
+
+
+_VALIDATE_SCOPE_NOTE = (
+    "model body/coordinate names and physics limits are not checked without a model"
+)
+
+
+def _print_json(data: dict) -> None:
+    print(json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2))
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    """Parse the case (``load_case`` expands ``pose_range``). No model is loaded, nothing written."""
+    try:
+        case = load_case(Path(args.case).resolve())
+    except GripLabError as exc:
+        if not args.json:
+            raise  # main() prints the standard error line
+        _print_json(
+            {"valid": False, "reason": exc.reason.value, "message": exc.message, "field": exc.field}
+        )
+        return exit_code_for(exc.reason)
+    summary = {
+        "valid": True,
+        "case_id": case.case_id,
+        "schema_version": case.schema,
+        "solver": case.scope.solver,
+        "n_poses": len(case.poses),
+        "n_candidates": len(case.candidates),
+        "has_load": case.load is not None,
+        "has_pose_range": case.pose_range is not None,
+        "scope_note": _VALIDATE_SCOPE_NOTE,
+    }
+    if args.json:
+        _print_json(summary)
+    else:
+        print(
+            f"VALID: {case.case_id} ({case.scope.solver}, {len(case.poses)} pose(s), "
+            f"{len(case.candidates)} candidate(s))"
+        )
+        print(f"note: {_VALIDATE_SCOPE_NOTE}")
     return EXIT_OK
 
 
@@ -624,6 +669,11 @@ def _build_parser() -> argparse.ArgumentParser:
     audit.add_argument("model")
     audit.add_argument("--out", required=True, metavar="PATH", help="(overwritten if it exists)")
     audit.set_defaults(func=_cmd_audit)
+
+    validate = sub.add_parser("validate", help="check a case file without a model; writes nothing")
+    validate.add_argument("case")
+    validate.add_argument("--json", action="store_true", help="print the result as JSON")
+    validate.set_defaults(func=_cmd_validate)
 
     run = sub.add_parser("run", help="run a case and write a result bundle")
     run.add_argument("case")

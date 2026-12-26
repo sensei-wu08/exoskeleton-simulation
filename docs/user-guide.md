@@ -45,6 +45,7 @@ What griplab aims to do:
 
     griplab smoke <model.osim> [--expected-sha256 HEX] [--json-out FILE]   # load and initialise, print identity and counts
     griplab audit <model.osim> --out FILE            # machine-readable audit of bodies, joints, coordinates, forces
+    griplab validate <case.json> [--json]            # check a case file: no model, writes nothing
     griplab run <case.json> --out DIR [--model PATH] [--backend opensim|analytic]
 
 `python -m griplab.cli ...` works the same way. `--backend analytic` uses a small planar test finger
@@ -58,6 +59,14 @@ Every coordinate name in every pose is checked before any pose runs: an unknown 
 (`coordinate_not_found`) or a dependent one (`dependent_coordinate`) stops the run with exit 2,
 naming the field `poses[i].values.<name>`. An omitted coordinate or an out-of-range value fails
 only that pose (exit 5, or 1 if every pose fails), so the other poses of a sweep are kept.
+
+`validate` reads the case file the way `run` does (including `pose_range` expansion) and exits 0
+with `VALID: <case_id> (<solver>, <n> pose(s), <n> candidate(s))` and a scope note, or exits 2 with
+the usual `error:` line on stderr. It needs no OpenSim. It does **not** check body or coordinate
+names against a model, or any physics limit, so a valid case can still fail in `run`. With `--json`
+it prints one object to stdout: `valid`, `case_id`, `schema_version`, `solver`, `n_poses`,
+`n_candidates`, `has_load`, `has_pose_range`, `scope_note`; or, for an invalid case, `valid`,
+`reason`, `message`, `field` (may be `null`).
 
 `smoke --json-out` and `audit --out` write one file, overwritten if it exists. `run --out` is a
 folder, made with its parents if it does not exist; an `--out` that cannot be made (for example a
