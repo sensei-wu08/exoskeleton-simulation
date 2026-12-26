@@ -77,7 +77,7 @@ def test_ac_2_model_hash_match_mismatch_and_missing(capsys, monkeypatch, tmp_pat
     monkeypatch.setenv("GRIPLAB_MODEL", str(model))
     code, out, checks = run(capsys)  # the env var, against the pinned Wrist_Model hash
     assert (code, out["ok"], checks["model"]["status"]) == (cli.EXIT_HASH, False, "fail")
-    assert doctor.WRIST_MODEL_SHA256 in checks["model"]["detail"]
+    assert "b3d339730522d363d0d13272b7a134b37a987e8a5c5c1073bd03a82d1447f6aa" in checks["model"]["detail"]
 
     code, _, checks = run(capsys, "--model", str(tmp_path / "absent.osim"))
     assert (code, checks["model"]["status"]) == (cli.EXIT_FAILED, "fail")
@@ -158,7 +158,10 @@ def test_ac_1_fresh_process_diagnoses_missing_required_dependency(blocked):
     assert checks["checkout"]["status"] == "pass"
 
 
-@pytest.mark.parametrize("exc", [OSError("broken DLL"), RuntimeError("init failed")])
+@pytest.mark.parametrize(
+    "exc",
+    [OSError("broken DLL"), RuntimeError("init failed"), TypeError("bad abi"), SyntaxError("corrupt py")],
+)
 def test_ac_3_package_init_crash_becomes_fail_and_other_checks_still_run(capsys, monkeypatch, exc):
     real = doctor.importlib.import_module
 

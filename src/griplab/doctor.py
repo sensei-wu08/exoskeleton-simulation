@@ -62,7 +62,7 @@ def _installed_version(name: str) -> tuple[str | None, str | None]:
             module = importlib.import_module(name)
     except ImportError:
         return None, None
-    except (OSError, RuntimeError, ValueError, AttributeError) as exc:
+    except Exception as exc:  # noqa: BLE001 -- third-party import probe must report any init crash as a check failure
         return None, f"failed to initialize ({type(exc).__name__}: {exc})"
     return str(getattr(module, "__version__", "unknown")), None
 

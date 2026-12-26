@@ -28,7 +28,6 @@ no top-level ``opensim`` import, for the one shared ``environment_identity``.
 from __future__ import annotations
 
 import argparse
-import importlib
 import json
 import os
 import sys
@@ -69,52 +68,56 @@ if TYPE_CHECKING:
     )
     from griplab.results import POST_PROCESSING_STEPS
 
-# Deferred so ``griplab doctor`` still starts and prints JSON when numpy or scipy is missing.
-_LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
-    "multijoint": ("griplab.core.multijoint", None),
-    "PlanarFinger": ("griplab.core.analytic", "PlanarFinger"),
-    "Case": ("griplab.core.case", "Case"),
-    "load_case": ("griplab.core.case", "load_case"),
-    "CandidateSummary": ("griplab.core.sweep", "CandidateSummary"),
-    "series_rows": ("griplab.core.sweep", "series_rows"),
-    "weakest_source": ("griplab.core.sweep", "weakest_source"),
-    "COUPLED_ROW_PREFIX": ("griplab.pipeline", "COUPLED_ROW_PREFIX"),
-    "DASH": ("griplab.pipeline", "DASH"),
-    "STATUS_FAILED": ("griplab.pipeline", "STATUS_FAILED"),
-    "STATUS_UNASSESSED": ("griplab.pipeline", "STATUS_UNASSESSED"),
-    "coupled_reasons": ("griplab.pipeline", "coupled_reasons"),
-    "hardware_is_synthetic": ("griplab.pipeline", "hardware_is_synthetic"),
-    "per_pose_rows": ("griplab.pipeline", "per_pose_rows"),
-    "resolve_reference": ("griplab.pipeline", "resolve_reference"),
-    "run_pipeline": ("griplab.pipeline", "run_pipeline"),
-    "refuse_protected_output": ("griplab.reference", "refuse_protected_output"),
-    "build_report": ("griplab.report", "build_report"),
-    "candidate_feasibility": ("griplab.report", "candidate_feasibility"),
-    "coupled_pose_feasibilities": ("griplab.report", "coupled_pose_feasibilities"),
-    "feasible_candidates": ("griplab.report", "feasible_candidates"),
-    "input_sha256": ("griplab.report", "input_sha256"),
-    "to_jsonable": ("griplab.report", "to_jsonable"),
-    "write_bundle": ("griplab.report", "write_bundle"),
-    "POST_PROCESSING_STEPS": ("griplab.results", "POST_PROCESSING_STEPS"),
-}
-
-
-def __getattr__(name: str):
-    if name in _LAZY_IMPORTS:
-        module_name, attr_name = _LAZY_IMPORTS[name]
-        module = importlib.import_module(module_name)
-        value = module if attr_name is None else getattr(module, attr_name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+_RUNTIME_LOADED = False
 
 
 def _load_runtime() -> None:
-    """Populate deferred numerical/pipeline imports while preserving any test monkeypatches."""
+    """Import numerical/pipeline modules on first use so ``griplab doctor`` runs without numpy/scipy."""
+    global _RUNTIME_LOADED
+    if _RUNTIME_LOADED:
+        return
+    from griplab import pipeline, reference, report, results
+    from griplab.core import analytic, case, multijoint, sweep
+
+    exports = {
+        "multijoint": multijoint,
+        "PlanarFinger": analytic.PlanarFinger,
+        "Case": case.Case,
+        "load_case": case.load_case,
+        "CandidateSummary": sweep.CandidateSummary,
+        "series_rows": sweep.series_rows,
+        "weakest_source": sweep.weakest_source,
+        "COUPLED_ROW_PREFIX": pipeline.COUPLED_ROW_PREFIX,
+        "DASH": pipeline.DASH,
+        "STATUS_FAILED": pipeline.STATUS_FAILED,
+        "STATUS_UNASSESSED": pipeline.STATUS_UNASSESSED,
+        "coupled_reasons": pipeline.coupled_reasons,
+        "hardware_is_synthetic": pipeline.hardware_is_synthetic,
+        "per_pose_rows": pipeline.per_pose_rows,
+        "resolve_reference": pipeline.resolve_reference,
+        "run_pipeline": pipeline.run_pipeline,
+        "refuse_protected_output": reference.refuse_protected_output,
+        "build_report": report.build_report,
+        "candidate_feasibility": report.candidate_feasibility,
+        "coupled_pose_feasibilities": report.coupled_pose_feasibilities,
+        "feasible_candidates": report.feasible_candidates,
+        "input_sha256": report.input_sha256,
+        "to_jsonable": report.to_jsonable,
+        "write_bundle": report.write_bundle,
+        "POST_PROCESSING_STEPS": results.POST_PROCESSING_STEPS,
+    }
     ns = globals()
-    for name in _LAZY_IMPORTS:
-        if name not in ns:
-            __getattr__(name)
+    for name, value in exports.items():
+        ns.setdefault(name, value)
+    _RUNTIME_LOADED = True
+
+
+def __getattr__(name: str):
+    if not _RUNTIME_LOADED:
+        _load_runtime()
+        if name in globals():
+            return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
