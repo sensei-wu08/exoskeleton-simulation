@@ -69,6 +69,16 @@ if TYPE_CHECKING:
     from griplab.results import POST_PROCESSING_STEPS
 
 _RUNTIME_LOADED = False
+_LAZY_NAMES = frozenset(
+    {
+        "multijoint", "PlanarFinger", "Case", "load_case", "CandidateSummary", "series_rows",
+        "weakest_source", "COUPLED_ROW_PREFIX", "DASH", "STATUS_FAILED", "STATUS_UNASSESSED",
+        "coupled_reasons", "hardware_is_synthetic", "per_pose_rows", "resolve_reference",
+        "run_pipeline", "refuse_protected_output", "build_report", "candidate_feasibility",
+        "coupled_pose_feasibilities", "feasible_candidates", "input_sha256", "to_jsonable",
+        "write_bundle", "POST_PROCESSING_STEPS",
+    }
+)
 
 
 def _load_runtime() -> None:
@@ -113,10 +123,9 @@ def _load_runtime() -> None:
 
 
 def __getattr__(name: str):
-    if not _RUNTIME_LOADED:
+    if name in _LAZY_NAMES:
         _load_runtime()
-        if name in globals():
-            return globals()[name]
+        return globals()[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5

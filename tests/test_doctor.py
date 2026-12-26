@@ -133,8 +133,15 @@ def test_ac_5_reproduce_doc_mentions_doctor():
 
 
 @pytest.mark.parametrize("blocked", ["numpy", "scipy"])
-def test_ac_1_fresh_process_diagnoses_missing_required_dependency(blocked):
-    """Startup must not eagerly import numpy/scipy before ``griplab doctor`` runs."""
+@pytest.mark.parametrize(
+    "invoke",
+    [
+        "from griplab.cli import entry; sys.argv = ['griplab', 'doctor', '--no-opensim', '--json']; raise SystemExit(entry())",
+        "from griplab.cli import main; raise SystemExit(main(['doctor', '--no-opensim', '--json']))",
+    ],
+)
+def test_ac_1_fresh_process_diagnoses_missing_required_dependency(blocked, invoke):
+    """Console-script and direct-import startup must not eagerly import numpy/scipy before doctor."""
     code = (
         "import sys\n"
         f"blocked = {blocked!r}\n"
@@ -143,8 +150,7 @@ def test_ac_1_fresh_process_diagnoses_missing_required_dependency(blocked):
         "        if fullname == blocked or fullname.startswith(blocked + '.'):\n"
         "            raise ModuleNotFoundError(f'No module named {fullname!r}', name=fullname)\n"
         "sys.meta_path.insert(0, Blocker())\n"
-        "from griplab import cli\n"
-        "raise SystemExit(cli.main(['doctor', '--no-opensim', '--json']))\n"
+        f"{invoke}\n"
     )
     env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
     env.pop("GRIPLAB_MODEL", None)
