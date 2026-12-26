@@ -1,5 +1,6 @@
 """The griplab CLI: exit codes, head line, bundle, input errors and environment (smoke, audit, model path)."""
 import csv
+import functools
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
+from griplab.osim import environment
 from griplab.pipeline import run_pipeline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -26,6 +28,15 @@ FIRST_CASE = REPO / "cases" / "first_case_load_only.json"
 ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
 GOOD_SHA = "ab" * 32
 ORIGINAL_MODEL_SHA = "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _cache_git_identity():
+    """One ``git`` call per argument list in this module, not two subprocesses per run. No test
+    here changes the repository or patches ``_git``."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(environment, "_git", functools.cache(environment._git))
+        yield
 
 
 def write_case(tmp_path: Path, poses=None, name="case.json", **overrides) -> Path:

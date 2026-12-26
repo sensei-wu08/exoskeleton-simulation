@@ -10,10 +10,16 @@ from griplab.osim.model import load_model
 COORD_KEYS = {"name", "motion_type", "locked", "dependent"}
 
 
+@pytest.fixture(scope="module")
+def wrist_audit(lm):
+    """One audit of the shared model for the read-only tests; None when the gate fails them."""
+    return None if lm is None else audit_model(lm)
+
+
 # --- the audit of the wrist model ----------------------------------------------------------------
 @pytest.mark.opensim
-def test_audit_wrist_model(model_path):
-    a = audit_model(load_model(model_path, None))
+def test_audit_wrist_model(wrist_audit):
+    a = wrist_audit
     pip = next(j for j in a["joints"] if j["name"] == "PIP")
     assert (pip["parent_body"], pip["child_body"], pip["coordinates"]) == ("Iphalanx1", "Iphalanx2", ["PIP_flex"])
     dep = {c["name"] for c in a["coordinates"] if c["dependent"]}
@@ -26,8 +32,8 @@ def test_audit_wrist_model(model_path):
 
 # --- more checks on the real model --------------------------------------------------------------
 @pytest.mark.opensim
-def test_audit_top_level_and_counts(lm):
-    a = audit_model(lm)
+def test_audit_top_level_and_counts(lm, wrist_audit):
+    a = wrist_audit
     assert set(a) == {
         "model_name", "sha256", "opensim_version", "bodies", "joints", "coordinates", "frames",
         "constraints", "forces", "markers", "warnings", "suitability",
@@ -41,8 +47,8 @@ def test_audit_top_level_and_counts(lm):
 
 
 @pytest.mark.opensim
-def test_every_coordinate_has_the_listed_keys(lm):
-    a = audit_model(lm)
+def test_every_coordinate_has_the_listed_keys(wrist_audit):
+    a = wrist_audit
     for c in a["coordinates"]:
         assert COORD_KEYS <= set(c), c
         assert isinstance(c["locked"], bool) and isinstance(c["dependent"], bool)
@@ -53,8 +59,8 @@ def test_every_coordinate_has_the_listed_keys(lm):
 
 
 @pytest.mark.opensim
-def test_coordinate_ranges_are_in_degrees(lm):
-    a = audit_model(lm)
+def test_coordinate_ranges_are_in_degrees(lm, wrist_audit):
+    a = wrist_audit
     pip = next(c for c in a["coordinates"] if c["name"] == "PIP_flex")
     coord = lm.model.getCoordinateSet().get("PIP_flex")
     assert pip["range_deg"] == pytest.approx([math.degrees(coord.getRangeMin()), math.degrees(coord.getRangeMax())])
@@ -62,8 +68,8 @@ def test_coordinate_ranges_are_in_degrees(lm):
 
 
 @pytest.mark.opensim
-def test_frames_listed_with_base_bodies(lm):
-    a = audit_model(lm)
+def test_frames_listed_with_base_bodies(lm, wrist_audit):
+    a = wrist_audit
     assert a["frames"]
     assert len(a["frames"]) == len(list(lm.model.getFrameList()))
     for f in a["frames"]:
@@ -74,15 +80,15 @@ def test_frames_listed_with_base_bodies(lm):
 
 
 @pytest.mark.opensim
-def test_audit_json_round_trip_has_no_nan(lm):
-    a = audit_model(lm)
+def test_audit_json_round_trip_has_no_nan(wrist_audit):
+    a = wrist_audit
     text = json.dumps(a, allow_nan=False)
     assert json.loads(text) == a
 
 
 @pytest.mark.opensim
-def test_warnings_include_load_warnings(lm):
-    a = audit_model(lm)
+def test_warnings_include_load_warnings(lm, wrist_audit):
+    a = wrist_audit
     assert a["warnings"][: len(lm.warnings)] == list(lm.warnings)
     assert all(isinstance(w, str) for w in a["warnings"])
 

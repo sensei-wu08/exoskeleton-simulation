@@ -60,6 +60,17 @@ def sampling_sensitivity(
     Raises GripLabError(MISSING_FIELD, ``pose_range``) when the case has no pose range, and
     GripLabError(INVALID_INPUT) for a bad factor, both before anything runs.
     """
+    return _sampling_sensitivity(case, backend_factory, factor)
+
+
+def _sampling_sensitivity(
+    case: Case,
+    backend_factory: Callable[[], KinematicsBackend],
+    factor: int = 2,
+    *,
+    coarse: RunResult | None = None,
+) -> SamplingSensitivity:
+    """``sampling_sensitivity``, taking an already-made run of ``case`` as ``coarse``."""
     if case.scope.solver == "coupled":
         raise GripLabError(
             Reason.UNSUPPORTED_SCOPE,
@@ -72,7 +83,8 @@ def sampling_sensitivity(
     raw = dict(case.raw)
     raw["pose_range"] = refine_pose_range(case.pose_range, factor)
     fine_case = dataclasses.replace(parse_case(raw), model=case.model)
-    coarse = run_pipeline(case, backend_factory())
+    if coarse is None:
+        coarse = run_pipeline(case, backend_factory())
     fine = run_pipeline(fine_case, backend_factory())
     return SamplingSensitivity(
         factor=factor,
@@ -377,26 +389,26 @@ def _peak_and_stroke(summary) -> tuple[Q, Q]:
     )
 
 
-def _refinement_section(case: Case, factory) -> list[str]:
+def _refinement_section(case: Case, factory, coarse: RunResult | None = None) -> list[str]:
     coord = case.scope.target_coordinates[0]
     rows: list[Row] = []
     events: list[str] = []
     note = ""
     for factor in REFINEMENT_FACTORS:
-        sens = sampling_sensitivity(case, factory, factor=factor)
+        sens = _sampling_sensitivity(case, factory, factor, coarse=coarse)
         note = sens.note
         label = f"pose sampling x{factor}"
         counts = f"{sens.n_coarse_poses} poses coarse, {sens.n_fine_poses} fine"
         for cid, d in sens.changes.items():
-            coarse = next((x for x in sens.coarse.summaries if x.candidate_id == cid), None)
-            fine = next((x for x in sens.fine.summaries if x.candidate_id == cid), None)
-            if coarse is None or fine is None:
+            before = next((x for x in sens.coarse.summaries if x.candidate_id == cid), None)
+            after = next((x for x in sens.fine.summaries if x.candidate_id == cid), None)
+            if before is None or after is None:
                 rows.append(
                     (label, f"{cid}: peak force (N)", "unknown", "n/a",
                      "unknown (the candidate is in only one of the two runs)", counts)
                 )
                 continue
-            for name, c, f in zip(("peak force (N)", "stroke (m)"), _peak_and_stroke(coarse), _peak_and_stroke(fine)):
+            for name, c, f in zip(("peak force (N)", "stroke (m)"), _peak_and_stroke(before), _peak_and_stroke(after)):
                 if d["incomplete"]:  # a maximum over the solved poses only is not comparable
                     change, rel = "n/a", f"unknown ({d['incomplete_reason']})"
                     shown = f"{_fmt(f)} (solved poses only)"
@@ -407,8 +419,8 @@ def _refinement_section(case: Case, factory) -> list[str]:
             new_dir, new_zero = d["new_direction_change_poses"], d["new_zero_leverage_poses"]
             events.append(
                 f"- x{factor}, `{cid}`: force direction changes at: coarse run "
-                f"{_where(sens.coarse, coarse.direction_changes, coord)}; fine run "
-                f"{_where(sens.fine, fine.direction_changes, coord)}. New direction-change poses in the fine "
+                f"{_where(sens.coarse, before.direction_changes, coord)}; fine run "
+                f"{_where(sens.fine, after.direction_changes, coord)}. New direction-change poses in the fine "
                 f"run (not bracketed by any coarse change interval): "
                 f"{'unknown' if new_dir is None else _where(sens.fine, new_dir, coord)}. New zero-leverage "
                 f"poses: {'unknown' if new_zero is None else _where(sens.fine, new_zero, coord)}."
@@ -483,9 +495,8 @@ def _verdict_counts(verdicts: dict[str, Verdict]) -> str:
     return f"{len(verdicts)} poses: {feas}; solver direction: {direction}"
 
 
-def _threshold_sections(case: Case, factory) -> list[str]:
+def _threshold_sections(case: Case, factory, default_run: RunResult) -> list[str]:
     coord = case.scope.target_coordinates[0]
-    default_run = run_pipeline(case, factory())
     cids = [c.id for c in case.candidates]
     base = {cid: _verdicts(default_run, cid) for cid in cids}
     tol = case.tolerances
@@ -493,7 +504,12 @@ def _threshold_sections(case: Case, factory) -> list[str]:
     def lines(field: str, values: Sequence[float], unit: str, name: str) -> list[str]:
         out = []
         for v in values:
-            run = run_pipeline(_with_tolerances(case, **{field: v}), factory())
+            # an override equal to the case's own value is the same case: reuse its run
+            run = (
+                default_run
+                if v == getattr(tol, field)
+                else run_pipeline(_with_tolerances(case, **{field: v}), factory())
+            )
             parts = []
             for cid in cids:
                 now = _verdicts(run, cid)
@@ -708,6 +724,8 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         ]
     base = _probe(single, factory)  # the one default run of the single-pose case
     header = _header(backend, backend_source, single, sweep, model_lines, files)
+    derivative = _derivative_step_section(single, factory, base)
+    default_sweep = run_pipeline(sweep, factory())  # shared by the two sections that need it
     text = "\n".join(
         [
             *header,
@@ -716,9 +734,9 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
             "Numerical settings change while every physical input stays at the case value. A change here "
             "means the answer depends on a numerical choice, not on the hand or the actuator.",
             "",
-            *_derivative_step_section(single, factory, base),
-            *_refinement_section(sweep, factory),
-            *_threshold_sections(sweep, factory),
+            *derivative,
+            *_refinement_section(sweep, factory, coarse=default_sweep),
+            *_threshold_sections(sweep, factory, default_run=default_sweep),
             "## Physical-assumption sensitivity",
             "",
             *_physical_section(single, factory, base),
