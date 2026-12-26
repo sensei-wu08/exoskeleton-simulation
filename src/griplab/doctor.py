@@ -55,17 +55,23 @@ def _locked_versions(path: Path) -> dict[str, str]:
     return versions
 
 
-def _installed_version(name: str) -> str | None:
-    """The imported package's version, or None when it cannot be imported."""
+def _installed_version(name: str) -> tuple[str | None, str | None]:
+    """``(version, init_error)``: missing returns ``(None, None)``; init crashes return an error."""
     try:
         with contextlib.redirect_stdout(io.StringIO()):  # opensim prints a banner, which would break --json
             module = importlib.import_module(name)
     except ImportError:
-        return None
-    return str(getattr(module, "__version__", "unknown"))
+        return None, None
+    except (OSError, RuntimeError, ValueError, AttributeError) as exc:
+        return None, f"failed to initialize ({type(exc).__name__}: {exc})"
+    return str(getattr(module, "__version__", "unknown")), None
 
 
-def _version_check(name: str, installed: str | None, locked: dict[str, str] | None) -> Check:
+def _version_check(
+    name: str, installed: str | None, init_error: str | None, locked: dict[str, str] | None
+) -> Check:
+    if init_error is not None:
+        return Check(name, "fail", init_error)
     shown = "missing" if installed is None else installed
     if name not in _PINNED:
         return Check(name, "warn" if installed is None else "pass", shown)
@@ -82,12 +88,13 @@ def _version_checks(root: Path, with_opensim: bool) -> list[Check]:
         locked = _locked_versions(root / LOCKFILE)
     except (OSError, UnicodeDecodeError):
         locked = None
-    checks = [_version_check("python", ".".join(map(str, sys.version_info[:3])), locked)]
+    checks = [_version_check("python", ".".join(map(str, sys.version_info[:3])), None, locked)]
     for name in ("numpy", "scipy", "pytest", "hypothesis", "opensim"):
         if name == "opensim" and not with_opensim:
             checks.append(Check(name, "unassessed", "not checked (--no-opensim)"))
         else:
-            checks.append(_version_check(name, _installed_version(name), locked))
+            installed, init_error = _installed_version(name)
+            checks.append(_version_check(name, installed, init_error, locked))
     return checks
 
 
@@ -99,18 +106,20 @@ def _checkout_check(root: Path) -> Check:
     return Check("checkout", "warn", f"griplab is imported from {imported}, not from {expected}")
 
 
-def _model_check(model: str | None, expected: str) -> tuple[Check, bool]:
-    """(check, True only when the file was read and its hash differs)."""
-    if not model:
-        return Check("model", "unassessed", "no model: use --model or set GRIPLAB_MODEL"), False
+def _model_check(model: str | None, expected: str) -> tuple[Check, bool, bool]:
+    """``(check, hash_mismatch, invalid_input)``."""
+    if model is None:
+        return Check("model", "unassessed", "no model: use --model or set GRIPLAB_MODEL"), False, False
+    if not model.strip():
+        return Check("model", "fail", "model path must not be empty"), False, True
     try:
         with Path(model).open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError as exc:
-        return Check("model", "fail", f"cannot read {model}: {exc.strerror}"), False
+        return Check("model", "fail", f"cannot read {model}: {exc.strerror}"), False, False
     if actual != expected:
-        return Check("model", "fail", f"SHA-256 of {model} is {actual}, expected {expected}"), True
-    return Check("model", "pass", f"{model} matches SHA-256 {expected}"), False
+        return Check("model", "fail", f"SHA-256 of {model} is {actual}, expected {expected}"), True, False
+    return Check("model", "pass", f"{model} matches SHA-256 {expected}"), False, False
 
 
 def diagnose(model: str | None, expected_sha256: str | None, *, with_opensim: bool = True) -> Report:
@@ -121,5 +130,5 @@ def diagnose(model: str | None, expected_sha256: str | None, *, with_opensim: bo
         expected = normalise_sha256(expected_sha256) or WRIST_MODEL_SHA256
     except ValueError as exc:
         return Report((*checks, Check("expected_sha256", "fail", str(exc))), invalid_input=True)
-    model_check, mismatch = _model_check(model, expected)
-    return Report((*checks, model_check), hash_mismatch=mismatch)
+    model_check, mismatch, invalid = _model_check(model, expected)
+    return Report((*checks, model_check), invalid_input=invalid, hash_mismatch=mismatch)

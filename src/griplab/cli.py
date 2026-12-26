@@ -28,42 +28,93 @@ no top-level ``opensim`` import, for the one shared ``environment_identity``.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from griplab import doctor
-from griplab.core import multijoint
-from griplab.core.analytic import PlanarFinger
-from griplab.core.case import Case, load_case
 from griplab.core.hashing import normalise_sha256
 from griplab.core.states import Execution, Feasibility, GripLabError, Outcome, Reason, Source
-from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
-from griplab.pipeline import (
-    COUPLED_ROW_PREFIX,
-    DASH,
-    STATUS_FAILED,
-    STATUS_UNASSESSED,
-    coupled_reasons,
-    hardware_is_synthetic,
-    per_pose_rows,
-    resolve_reference,
-    run_pipeline,
-)
-from griplab.reference import refuse_protected_output
-from griplab.report import (
-    build_report,
-    candidate_feasibility,
-    coupled_pose_feasibilities,
-    feasible_candidates,
-    input_sha256,
-    to_jsonable,
-    write_bundle,
-)
-from griplab.results import POST_PROCESSING_STEPS
+
+if TYPE_CHECKING:
+    from griplab.core import multijoint
+    from griplab.core.analytic import PlanarFinger
+    from griplab.core.case import Case, load_case
+    from griplab.core.sweep import CandidateSummary, series_rows, weakest_source
+    from griplab.pipeline import (
+        COUPLED_ROW_PREFIX,
+        DASH,
+        STATUS_FAILED,
+        STATUS_UNASSESSED,
+        coupled_reasons,
+        hardware_is_synthetic,
+        per_pose_rows,
+        resolve_reference,
+        run_pipeline,
+    )
+    from griplab.reference import refuse_protected_output
+    from griplab.report import (
+        build_report,
+        candidate_feasibility,
+        coupled_pose_feasibilities,
+        feasible_candidates,
+        input_sha256,
+        to_jsonable,
+        write_bundle,
+    )
+    from griplab.results import POST_PROCESSING_STEPS
+
+# Deferred so ``griplab doctor`` still starts and prints JSON when numpy or scipy is missing.
+_LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
+    "multijoint": ("griplab.core.multijoint", None),
+    "PlanarFinger": ("griplab.core.analytic", "PlanarFinger"),
+    "Case": ("griplab.core.case", "Case"),
+    "load_case": ("griplab.core.case", "load_case"),
+    "CandidateSummary": ("griplab.core.sweep", "CandidateSummary"),
+    "series_rows": ("griplab.core.sweep", "series_rows"),
+    "weakest_source": ("griplab.core.sweep", "weakest_source"),
+    "COUPLED_ROW_PREFIX": ("griplab.pipeline", "COUPLED_ROW_PREFIX"),
+    "DASH": ("griplab.pipeline", "DASH"),
+    "STATUS_FAILED": ("griplab.pipeline", "STATUS_FAILED"),
+    "STATUS_UNASSESSED": ("griplab.pipeline", "STATUS_UNASSESSED"),
+    "coupled_reasons": ("griplab.pipeline", "coupled_reasons"),
+    "hardware_is_synthetic": ("griplab.pipeline", "hardware_is_synthetic"),
+    "per_pose_rows": ("griplab.pipeline", "per_pose_rows"),
+    "resolve_reference": ("griplab.pipeline", "resolve_reference"),
+    "run_pipeline": ("griplab.pipeline", "run_pipeline"),
+    "refuse_protected_output": ("griplab.reference", "refuse_protected_output"),
+    "build_report": ("griplab.report", "build_report"),
+    "candidate_feasibility": ("griplab.report", "candidate_feasibility"),
+    "coupled_pose_feasibilities": ("griplab.report", "coupled_pose_feasibilities"),
+    "feasible_candidates": ("griplab.report", "feasible_candidates"),
+    "input_sha256": ("griplab.report", "input_sha256"),
+    "to_jsonable": ("griplab.report", "to_jsonable"),
+    "write_bundle": ("griplab.report", "write_bundle"),
+    "POST_PROCESSING_STEPS": ("griplab.results", "POST_PROCESSING_STEPS"),
+}
+
+
+def __getattr__(name: str):
+    if name in _LAZY_IMPORTS:
+        module_name, attr_name = _LAZY_IMPORTS[name]
+        module = importlib.import_module(module_name)
+        value = module if attr_name is None else getattr(module, attr_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _load_runtime() -> None:
+    """Populate deferred numerical/pipeline imports while preserving any test monkeypatches."""
+    ns = globals()
+    for name in _LAZY_IMPORTS:
+        if name not in ns:
+            __getattr__(name)
 
 EXIT_OK, EXIT_FAILED, EXIT_INPUT, EXIT_HASH, EXIT_VERSION, EXIT_PARTIAL = 0, 1, 2, 3, 4, 5
 # A completed run whose preserved-reference check failed: the numbers are wrong, so this
@@ -161,6 +212,7 @@ def _write_json(path: Path, data: dict) -> Path:
 
 
 def _cmd_smoke(args: argparse.Namespace) -> int:
+    _load_runtime()
     model = _model_file(args.model)
     if args.json_out:  # before any OpenSim work: nothing is written on a refusal
         refuse_protected_output(Path(args.json_out), model, "json-out")
@@ -190,6 +242,7 @@ def _cmd_smoke(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
+    _load_runtime()
     model = _model_file(args.model)
     # before anything is loaded: never risk the source model file
     refuse_protected_output(Path(args.out), model, "out")
@@ -217,6 +270,7 @@ def _print_json(data: dict) -> None:
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     """Parse the case (``load_case`` expands ``pose_range``). No model is loaded, nothing written."""
+    _load_runtime()
     try:
         case = load_case(Path(args.case).resolve())
     except GripLabError as exc:
@@ -252,7 +306,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
-    model = args.model or os.environ.get("GRIPLAB_MODEL")
+    model = (os.environ.get("GRIPLAB_MODEL") or None) if args.model is None else args.model
     report = doctor.diagnose(model, args.expected_sha256, with_opensim=not args.no_opensim)
     if args.json:
         checks = [vars(check) for check in report.checks]
@@ -447,6 +501,7 @@ def _post_processing_failures(run) -> list[str]:
 
 
 def _summary_lines(run, rows: list[dict]) -> list[str]:
+    _load_runtime()
     n, total = run.n_failed_poses, len(run.case.poses)
     # A candidate that failed (exit code 0) must never leave the head reading as a clean OK.
     cand_failed = sum(1 for p in run.poses for c in p.candidates if c.error is not None)
@@ -556,6 +611,7 @@ def _check_output_target(out_root: Path, run_id: str) -> None:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    _load_runtime()
     refuse_protected_output(Path(args.out), None, "out")  # before anything is read or written
     out_root = Path(args.out).resolve()
     if os.path.lexists(out_root) and not out_root.is_dir():
