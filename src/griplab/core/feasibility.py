@@ -41,6 +41,8 @@ _STROKE_SLACK_M = 1e-12
 # The same floating-point argument for a rate (|dL| / dt is a computed quotient): a picometre
 # per second of slack, far below any physical meaning.
 _SPEED_SLACK_M_PER_S = 1e-12
+# A stroke is a difference between poses.
+_MIN_STROKE_POSES = 2
 
 
 def _finite(x: float, name: str) -> float:
@@ -160,16 +162,16 @@ def check_length_range(
     hi = rating(hw, "max_length_m")
     if length_m is None:
         return Check(name, Outcome.UNASSESSED, None, None, unit, unknown_reason, "length unknown")
-    L = _finite(length_m, "length_m")
-    if lo is not None and L < lo:
+    length = _finite(length_m, "length_m")
+    if lo is not None and length < lo:
         return Check(
-            name, Outcome.FAIL, L, lo, unit, Reason.LENGTH_OUT_OF_RANGE,
-            f"length {L:g} m below minimum {lo:g} m",
+            name, Outcome.FAIL, length, lo, unit, Reason.LENGTH_OUT_OF_RANGE,
+            f"length {length:g} m below minimum {lo:g} m",
         )
-    if hi is not None and L > hi:
+    if hi is not None and length > hi:
         return Check(
-            name, Outcome.FAIL, L, hi, unit, Reason.LENGTH_OUT_OF_RANGE,
-            f"length {L:g} m above maximum {hi:g} m",
+            name, Outcome.FAIL, length, hi, unit, Reason.LENGTH_OUT_OF_RANGE,
+            f"length {length:g} m above maximum {hi:g} m",
         )
     if lo is None or hi is None:
         known = lo if lo is not None else hi
@@ -177,13 +179,13 @@ def check_length_range(
         if lo is None and hi is None:
             missing = "minimum and maximum"
         return Check(
-            name, Outcome.UNASSESSED, L, known, unit, Reason.LIMIT_UNKNOWN,
+            name, Outcome.UNASSESSED, length, known, unit, Reason.LIMIT_UNKNOWN,
             f"length {missing} unknown",
         )
-    nearer = lo if (L - lo) <= (hi - L) else hi
+    nearer = lo if (length - lo) <= (hi - length) else hi
     return Check(
-        name, Outcome.PASS, L, nearer, unit, None,
-        f"length {L:g} m within {lo:g} to {hi:g} m",
+        name, Outcome.PASS, length, nearer, unit, None,
+        f"length {length:g} m within {lo:g} to {hi:g} m",
     )
 
 
@@ -204,7 +206,7 @@ def check_stroke(
     name, unit = "stroke", "m"
     limit = rating(hw, "stroke_m")
     lengths = list(lengths_m)
-    if len(lengths) < 2:
+    if len(lengths) < _MIN_STROKE_POSES:
         for i, x in enumerate(lengths):
             if x is not None:
                 _finite(x, f"lengths_m[{i}]")
@@ -224,7 +226,7 @@ def check_stroke(
             name, Outcome.UNASSESSED, None, None, unit, unknown_reason,
             f"length unknown at pose index {which}; stroke cannot be assessed",
         )
-    vals = [_finite(x, f"lengths_m[{i}]") for i, x in enumerate(lengths)]
+    vals = [_finite(x, f"lengths_m[{i}]") for i, x in enumerate(lengths) if x is not None]  # none is None here
     span = max(vals) - min(vals)
     if limit is None:
         return Check(
