@@ -64,6 +64,10 @@ Then check that Python imports this checkout and not another one:
 
 The path must be inside the folder you cloned.
 
+Optional quick pre-flight: `griplab doctor` (add `--model C:\path\to\wrist.osim`) compares the
+package versions with the lockfile, checks which checkout is imported and checks the model hash.
+It does not replace the steps below.
+
 ### 3. Point to the model and check its hash
 
     $env:GRIPLAB_MODEL = "C:\path\to\wrist.osim"

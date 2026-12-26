@@ -102,6 +102,7 @@ strict = [
     "src/griplab/core/parsing.py",
     "src/griplab/core/states.py",
     "src/griplab/core/units.py",
+    "src/griplab/doctor.py",
     "src/griplab/osim/__init__.py",
     "src/griplab/osim/model.py",
     "scripts",
