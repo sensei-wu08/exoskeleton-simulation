@@ -11,7 +11,7 @@ import pytest
 from griplab import REPO_ROOT
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import Hardware, parse_case, strict_json_loads
-from griplab.core.compare import compare_candidates, peak_force_N
+from griplab.core.compare import compare_candidates
 from griplab.core.feasibility import check_stroke
 from griplab.core.states import Feasibility, Outcome, Reason
 from griplab.core.sweep import CandidateSummary
@@ -52,23 +52,39 @@ def summary_sets(draw):
     return summaries
 
 
+def _independent_peak(summary: CandidateSummary) -> float | None:
+    """Derive peak force directly from summary fields without calling production peak_force_N."""
+    if summary.max_push_N is None and summary.max_pull_N is None:
+        return 0.0 if summary.n_solved > 0 else None
+    return max(
+        0.0 if summary.max_push_N is None else summary.max_push_N,
+        0.0 if summary.max_pull_N is None else summary.max_pull_N,
+    )
+
+
 @given(summary_sets())
 def test_ac_1_only_feasible_candidates_with_a_known_peak_are_ranked_best_first(summaries):
     result = compare_candidates(summaries)
     by_id = {s.candidate_id: s for s in summaries}
+    peaks = {s.candidate_id: _independent_peak(s) for s in summaries}
     known = {
         s.candidate_id for s in summaries
-        if s.feasibility is Feasibility.FEASIBLE and peak_force_N(s) is not None
+        if s.feasibility is Feasibility.FEASIBLE and peaks[s.candidate_id] is not None
     }
-    infeasible = {s.candidate_id for s in summaries if s.feasibility is Feasibility.INFEASIBLE}
+    expected_ineligible = {
+        s.candidate_id: tuple(dict.fromkeys(s.reasons))
+        for s in summaries
+        if s.feasibility is Feasibility.INFEASIBLE
+    }
 
     assert sorted(result.ranked) == sorted(known)
-    assert set(result.ineligible) == infeasible
-    assert all(result.ineligible.values())
-    assert sorted(result.unassessed) == sorted(set(by_id) - known - infeasible)
+    assert result.ineligible == expected_ineligible
+    assert sorted(result.unassessed) == sorted(set(by_id) - known - set(expected_ineligible))
     for better, worse in itertools.pairwise(by_id[cid] for cid in result.ranked):
-        assert peak_force_N(better) <= peak_force_N(worse)
-        if peak_force_N(better) == peak_force_N(worse) and worse.stroke_m is not None:
+        better_peak, worse_peak = peaks[better.candidate_id], peaks[worse.candidate_id]
+        assert better_peak is not None and worse_peak is not None
+        assert better_peak <= worse_peak
+        if better_peak == worse_peak and worse.stroke_m is not None:
             assert better.stroke_m is not None
             assert better.stroke_m <= worse.stroke_m
 
@@ -88,8 +104,16 @@ def stroke_check(values, limit):
 def test_ac_2_stroke_is_never_negative_and_ignores_pose_order(values, limit, data):
     first = stroke_check(values, limit)
     second = stroke_check(data.draw(st.permutations(values)), limit)
+    expected_stroke = max(values) - min(values)
     assert first.value >= 0
+    assert first.value == pytest.approx(expected_stroke, abs=1e-12)
     assert (second.outcome, second.value) == (first.outcome, first.value)
+    if limit is None:
+        assert first.outcome is Outcome.UNASSESSED
+    elif expected_stroke <= limit + 1e-12:
+        assert first.outcome is Outcome.PASS
+    else:
+        assert first.outcome is Outcome.FAIL
 
 
 @given(st.lists(st.none() | lengths, min_size=1, max_size=7), stroke_limits, st.data())
@@ -174,6 +198,27 @@ def test_ac_3_an_unrated_speed_on_a_timed_sweep_is_unassessed(case, duration_s):
     check = speed_check(result)
     assert (check.outcome, check.reason) == (Outcome.UNASSESSED, Reason.LIMIT_UNKNOWN)
     assert check.value == pytest.approx(path_rate(result, duration_s), rel=1e-9, abs=1e-12)
+
+
+def test_ac_3_rated_speed_exactly_at_limit_passes_and_just_below_fails():
+    case = strict_json_loads(FIXTURE)
+    case["pose_range"] = {
+        "base": "ref",
+        "mode": "coordinated",
+        "samples": 5,
+        "duration_s": 2.0,
+        "vary": {"PIP_flex": {"start": 0.0, "stop": 60.0, "unit": "deg"}},
+    }
+    rate = path_rate(run(case), 2.0)
+    assert rate > 1e-4
+
+    case["hardware"].update(speed=rate, speed_unit="m/s")
+    at_limit = speed_check(run(case))
+    assert at_limit.outcome is Outcome.PASS
+
+    case["hardware"].update(speed=rate - 1e-6, speed_unit="m/s")
+    below_limit = speed_check(run(case))
+    assert below_limit.outcome is Outcome.FAIL
 
 
 # ------------------------------------------------------------------ AC-4: load scaling
