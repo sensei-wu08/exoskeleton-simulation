@@ -61,7 +61,6 @@ max-positional-args = 7
 "src/griplab/core/case.py" = ["PLR2004"]
 "src/griplab/core/compare.py" = ["PLR2004"]
 "src/griplab/core/demand.py" = ["B905"]
-"src/griplab/core/feasibility.py" = ["PLR2004", "SIM300"]
 "src/griplab/core/hashing.py" = ["PLR2004"]
 "src/griplab/core/kinematics.py" = ["PLR2004", "TRY004"]
 "src/griplab/core/multijoint.py" = ["B905", "BLE001", "I001", "PLR0913", "PLR0917", "PLR2004"]
@@ -97,7 +96,10 @@ reportMissingTypeStubs = "none"
 strict = [
     "src/griplab/__init__.py",
     "src/griplab/core/__init__.py",
+    "src/griplab/core/backend.py",
+    "src/griplab/core/feasibility.py",
     "src/griplab/core/hashing.py",
+    "src/griplab/core/parsing.py",
     "src/griplab/core/states.py",
     "src/griplab/core/units.py",
     "src/griplab/osim/__init__.py",

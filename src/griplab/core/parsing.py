@@ -8,7 +8,8 @@ dotted path of the offending value (``name[i]`` for list indices).
 from __future__ import annotations
 
 import math
-from typing import Any
+from collections.abc import Callable
+from typing import Any, cast
 
 from griplab.core.states import GripLabError, Reason
 
@@ -22,17 +23,18 @@ def fail(reason: Reason, message: str, field_path: str | None) -> GripLabError:
     return GripLabError(reason, text, field_path)
 
 
-def obj(value: Any, path: str, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict:
+def obj(value: Any, path: str, required: tuple[str, ...], optional: tuple[str, ...] = ()) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise fail(Reason.INVALID_INPUT, "expected an object", path or None)
-    allowed = set(required) | set(optional)
-    for key in value:
+    items = cast("dict[object, object]", value)  # keys are not known to be str yet
+    allowed: set[object] = {*required, *optional}
+    for key in items:
         if key not in allowed:
             raise fail(Reason.INVALID_INPUT, f"unknown key {key!r}", join(path, str(key)))
     for key in required:
-        if key not in value:
+        if key not in items:
             raise fail(Reason.MISSING_FIELD, f"missing required key {key!r}", join(path, key))
-    return value
+    return cast("dict[str, Any]", items)  # every key is one of the allowed strings
 
 
 def num(
@@ -59,14 +61,14 @@ def num(
     return number
 
 
-def convert(fn, value: float, unit: Any, path: str) -> float:
+def convert(fn: Callable[[float, Any], float], value: float, unit: Any, path: str) -> float:
     try:
         return fn(value, unit)
     except GripLabError as exc:
         raise fail(exc.reason, exc.message, path) from None
 
 
-def check_unit(fn, unit: Any, path: str) -> None:
+def check_unit(fn: Callable[[float, Any], float], unit: Any, path: str) -> None:
     convert(fn, 0.0, unit, path)
 
 

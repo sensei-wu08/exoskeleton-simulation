@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
 import numpy as np
+import numpy.typing as npt
 
 from griplab.core.case import Vec3
 from griplab.core.states import GripLabError, Reason, Source
@@ -29,7 +30,7 @@ def unknown_name_error(reason: Reason, kind: str, name: str, known: Iterable[str
     return GripLabError(reason, msg, field=name)
 
 
-def vec3_arg(value, name: str) -> np.ndarray:
+def vec3_arg(value: npt.ArrayLike, name: str) -> npt.NDArray[np.float64]:
     """Finite float64 array of shape (3,) else GripLabError naming `name`.
 
     Wrong shape or non-numeric input is INVALID_INPUT; a NaN/inf component is NON_FINITE.
@@ -109,13 +110,13 @@ class KinematicsBackend(Protocol):
         state that a restored Q does not reset."""
         ...
 
-    def point_in_ground(self, body: str, local: Vec3) -> np.ndarray: ...
+    def point_in_ground(self, body: str, local: Vec3) -> npt.NDArray[np.float64]: ...
 
-    def vector_to_ground(self, frame: str, vec: Vec3) -> np.ndarray: ...
+    def vector_to_ground(self, frame: str, vec: Vec3) -> npt.NDArray[np.float64]: ...
 
     def point_jacobian(
         self, body: str, local: Vec3, coordinates: Sequence[str], step: float
-    ) -> np.ndarray:
+    ) -> npt.NDArray[np.float64]:
         """Shape (len(coordinates), 3): d(point in ground)/d(coordinate), central differences.
         Restores the pose before returning (also on error)."""
         ...
