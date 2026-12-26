@@ -25,7 +25,7 @@ import re
 import subprocess
 import sys
 import tokenize
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -109,13 +109,21 @@ class PullRequest:
 class Commit:
     """The files of one commit, read through git."""
 
-    def __init__(self, repo: Path, ref: str, *, sha: str | None = None):
+    def __init__(self, repo: Path, ref: str):
         self._repo = repo
-        self.sha = (
-            sha
-            if sha is not None
-            else self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", what=ref).decode().strip()
-        )
+        sha = self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", what=ref).decode().strip()
+        self._init_tree(sha)
+
+    @classmethod
+    def at_sha(cls, repo: Path, sha: str) -> Commit:
+        """Build a Commit directly from an already-resolved commit SHA (e.g. merge-base output)."""
+        commit = cls.__new__(cls)
+        commit._repo = repo
+        commit._init_tree(sha)
+        return commit
+
+    def _init_tree(self, sha: str) -> None:
+        self.sha = sha
         self.sizes: dict[str, int] = {}
         self._blobs: dict[str, bytes] = {}
         self._contents: dict[bytes, bytes] = {}
@@ -232,6 +240,12 @@ def fast_track_obstacles(pr: PullRequest) -> list[str]:
     return obstacles
 
 
+def spec_path_for(branch: str) -> str | None:
+    """Candidate spec path for ``<type>/<slug>``, or None when the slug is missing or invalid."""
+    slug = branch.partition("/")[2]
+    return f"context/specs/{slug}.md" if _SLUG.fullmatch(slug) else None
+
+
 def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tuple[str, list[str]]:
     """(how the spec rule was met, problems)."""
     if reason := exemption(pr):
@@ -241,9 +255,9 @@ def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tup
     if slug and not obstacles:
         return "fast track", []
     why = "the fast track does not apply: " + "; ".join(obstacles)
-    if not _SLUG.fullmatch(slug):
+    path = spec_path_for(pr.branch)
+    if path is None:
         return "", [f"branch {pr.branch!r} must be named <type>/<slug>, with a spec in context/specs/<slug>.md; {why}"]
-    path = f"context/specs/{slug}.md"
     if path not in head.sizes:
         return "", [f"{path} is missing, and {why}"]
     if path not in {change.path for change in pr.changes}:
@@ -517,12 +531,18 @@ def spans(node: ast.stmt | ast.expr, lines: set[int]) -> bool:
     return not lines.isdisjoint(range(node.lineno, (node.end_lineno or node.lineno) + 1))
 
 
-def check_added_lines(base: Commit | None, head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
+def check_added_lines(
+    base_loader: Callable[[], Commit], head: Commit, added_lines: dict[str, set[int]]
+) -> list[str]:
     problems: list[str] = []
     type_ignores = 0
     assertions = Assertions(head)
-    base_assertions = None if base is None else Assertions(base)
-    base_tests = {} if base is None else base.read(path for path in added_lines if path.startswith("tests/"))
+    base_assertions: Assertions | None = None
+    base_tests: dict[str, bytes] = {}
+    if test_paths := [path for path in added_lines if path.startswith("tests/")]:
+        base = base_loader()
+        base_assertions = Assertions(base)
+        base_tests = base.read(test_paths)
     for path, source in head.read(added_lines).items():
         added = added_lines[path]
         try:
@@ -536,10 +556,9 @@ def check_added_lines(base: Commit | None, head: Commit, added_lines: dict[str, 
         skips = (node for node in skips_without_reason(tree, module) if spans(node, added))
         found += [(node.lineno, "a skip or xfail needs a reason") for node in skips]
         if path.startswith("tests/"):
-            prev = base_tests.get(path, b"")
-            asserted_before: set[str] = (
-                asserting_tests(path, prev, base_assertions) if prev and base_assertions is not None else set()
-            )
+            if base_assertions is None:
+                raise RuntimeError(f"base commit was not loaded for {path}")
+            asserted_before = asserting_tests(path, base_tests.get(path, b""), base_assertions)
             found += check_tests(tree, module, added, assertions, asserted_before)
         problems += [f"{path}:{line}: {message}" for line, message in sorted(found)]
     if type_ignores > MAX_TYPE_IGNORES:
@@ -578,9 +597,8 @@ def say(text: str) -> None:
 
 def _prefetch_paths(branch: str, added: Mapping[str, set[int]]) -> tuple[str, ...]:
     """Paths `main` will read from `head`, fetched in one `git cat-file` call."""
-    slug = branch.partition("/")[2]
-    spec = (f"context/specs/{slug}.md",) if _SLUG.fullmatch(slug) else ()
-    return (*LINE_CAPS, *spec, *added)
+    spec = spec_path_for(branch)
+    return (*LINE_CAPS, *((spec,) if spec is not None else ()), *added)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -596,8 +614,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         head.read(_prefetch_paths(branch, added))
         spec, problems = check_spec(pr, head, added)
         problems += check_context(head)
-        base = Commit(args.repo, fork_point, sha=fork_point) if any(p.startswith("tests/") for p in added) else None
-        problems += check_added_lines(base, head, added)
+        problems += check_added_lines(lambda: Commit.at_sha(args.repo, fork_point), head, added)
     except GitError as exc:
         say(f"{prefix}anti-slop: {exc}")
         return 2

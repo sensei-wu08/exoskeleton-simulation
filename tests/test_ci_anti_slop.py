@@ -586,12 +586,12 @@ def test_the_command_line_checks_the_checked_out_branch_by_default(own_repo):
 # ------------------------------------------------------------------ git subprocess budget
 
 
-def _record_git_calls(monkeypatch) -> list[str]:
-    calls: list[str] = []
+def _record_git_calls(monkeypatch) -> list[tuple[str, bytes]]:
+    calls: list[tuple[str, bytes]] = []
     real_git = ci_anti_slop.Commit.git
 
     def tracked(self, *args: str, what: str = "", stdin: bytes = b"") -> bytes:
-        calls.append(args[0])
+        calls.append((args[0], stdin))
         return real_git(self, *args, what=what, stdin=stdin)
 
     monkeypatch.setattr(ci_anti_slop.Commit, "git", tracked)
@@ -599,18 +599,27 @@ def _record_git_calls(monkeypatch) -> list[str]:
 
 
 def test_commit_read_caches_blobs_and_skips_empty_cat_file(repo, monkeypatch):
-    commit = ci_anti_slop.Commit(repo.path, "main")
+    repo.branch("chore/dups", {"src/dup1.py": "same = 1\n", "src/dup2.py": "same = 1\n", "src/other.py": "other = 2\n"})
+    commit = ci_anti_slop.Commit(repo.path, "chore/dups")
     calls = _record_git_calls(monkeypatch)
 
     assert commit.read([]) == {}
     assert commit.read(["does/not/exist.py"]) == {}
     assert calls == []
 
-    assert commit.read(["src/a.py"]) == {"src/a.py": b"x = 1\n"}
-    assert calls == ["cat-file"]
+    # Two paths sharing one blob object ID trigger a single cat-file entry, not two.
+    assert commit.read(["src/dup1.py", "src/dup2.py"]) == {"src/dup1.py": b"same = 1\n", "src/dup2.py": b"same = 1\n"}
+    assert [sub for sub, _ in calls] == ["cat-file"]
+    assert len(calls[0][1].splitlines()) == 1
 
-    assert commit.read(["src/a.py"]) == {"src/a.py": b"x = 1\n"}
-    assert calls == ["cat-file"]
+    # Re-reading either path hits the cache with no git call.
+    assert commit.read(["src/dup2.py"]) == {"src/dup2.py": b"same = 1\n"}
+    assert len(calls) == 1
+
+    # Mixed cached + uncached read fetches only the uncached blob OID.
+    assert commit.read(["src/dup1.py", "src/other.py"]) == {"src/dup1.py": b"same = 1\n", "src/other.py": b"other = 2\n"}
+    assert [sub for sub, _ in calls] == ["cat-file", "cat-file"]
+    assert len(calls[1][1].splitlines()) == 1
 
 
 def test_main_skips_base_commit_and_batches_reads_when_no_tests_changed(repo, monkeypatch):
@@ -618,9 +627,10 @@ def test_main_skips_base_commit_and_batches_reads_when_no_tests_changed(repo, mo
     calls = _record_git_calls(monkeypatch)
 
     assert repo.check() == 0
-    assert calls.count("rev-parse") == 1
-    assert calls.count("ls-tree") == 1
-    assert calls.count("cat-file") == 1
+    subs = [sub for sub, _ in calls]
+    assert subs.count("rev-parse") == 1
+    assert subs.count("ls-tree") == 1
+    assert subs.count("cat-file") == 1
 
 
 def test_main_reuses_fork_point_sha_and_skips_empty_base_cat_file_for_new_test(repo, monkeypatch):
@@ -628,6 +638,7 @@ def test_main_reuses_fork_point_sha_and_skips_empty_base_cat_file_for_new_test(r
     calls = _record_git_calls(monkeypatch)
 
     assert repo.check() == 0
-    assert calls.count("rev-parse") == 1
-    assert calls.count("ls-tree") == 2
-    assert calls.count("cat-file") == 1
+    subs = [sub for sub, _ in calls]
+    assert subs.count("rev-parse") == 1
+    assert subs.count("ls-tree") == 2
+    assert subs.count("cat-file") == 1
