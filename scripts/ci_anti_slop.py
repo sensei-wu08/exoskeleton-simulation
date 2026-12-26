@@ -109,11 +109,16 @@ class PullRequest:
 class Commit:
     """The files of one commit, read through git."""
 
-    def __init__(self, repo: Path, ref: str):
+    def __init__(self, repo: Path, ref: str, *, sha: str | None = None):
         self._repo = repo
-        self.sha = self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", what=ref).decode().strip()
+        self.sha = (
+            sha
+            if sha is not None
+            else self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", what=ref).decode().strip()
+        )
         self.sizes: dict[str, int] = {}
         self._blobs: dict[str, bytes] = {}
+        self._contents: dict[bytes, bytes] = {}
         for entry in self.git("ls-tree", "-r", "-l", "-z", self.sha).split(b"\0"):
             meta, _, name = entry.partition(b"\t")
             if meta.split()[1:2] == [b"blob"]:
@@ -132,15 +137,16 @@ class Commit:
         return done.stdout
 
     def read(self, paths: Iterable[str]) -> dict[str, bytes]:
-        """The contents of the given paths that exist in this commit, in one git call."""
-        found = [path for path in paths if path in self._blobs]
-        output = io.BytesIO(self.git("cat-file", "--batch", stdin=b"".join(self._blobs[p] + b"\n" for p in found)))
-        contents: dict[str, bytes] = {}
-        for path in found:
-            size = int(output.readline().split()[2])  # "<object> blob <size>"
-            contents[path] = output.read(size)
-            output.read(1)  # the newline after each blob
-        return contents
+        """The contents of the given paths that exist in this commit, cached per blob."""
+        found = [path for path in dict.fromkeys(paths) if path in self._blobs]
+        missing = list(dict.fromkeys(self._blobs[path] for path in found if self._blobs[path] not in self._contents))
+        if missing:
+            output = io.BytesIO(self.git("cat-file", "--batch", stdin=b"".join(oid + b"\n" for oid in missing)))
+            for oid in missing:
+                size = int(output.readline().split()[2])  # "<object> blob <size>"
+                self._contents[oid] = output.read(size)
+                output.read(1)  # the newline after each blob
+        return {path: self._contents[self._blobs[path]] for path in found}
 
     def changes_since(self, base: str) -> tuple[Change, ...]:
         changes: list[Change] = []
@@ -511,11 +517,12 @@ def spans(node: ast.stmt | ast.expr, lines: set[int]) -> bool:
     return not lines.isdisjoint(range(node.lineno, (node.end_lineno or node.lineno) + 1))
 
 
-def check_added_lines(base: Commit, head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
+def check_added_lines(base: Commit | None, head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
     problems: list[str] = []
     type_ignores = 0
-    assertions, base_assertions = Assertions(head), Assertions(base)
-    base_tests = base.read(path for path in added_lines if path.startswith("tests/"))
+    assertions = Assertions(head)
+    base_assertions = None if base is None else Assertions(base)
+    base_tests = {} if base is None else base.read(path for path in added_lines if path.startswith("tests/"))
     for path, source in head.read(added_lines).items():
         added = added_lines[path]
         try:
@@ -529,7 +536,10 @@ def check_added_lines(base: Commit, head: Commit, added_lines: dict[str, set[int
         skips = (node for node in skips_without_reason(tree, module) if spans(node, added))
         found += [(node.lineno, "a skip or xfail needs a reason") for node in skips]
         if path.startswith("tests/"):
-            asserted_before = asserting_tests(path, base_tests.get(path, b""), base_assertions)
+            prev = base_tests.get(path, b"")
+            asserted_before: set[str] = (
+                asserting_tests(path, prev, base_assertions) if prev and base_assertions is not None else set()
+            )
             found += check_tests(tree, module, added, assertions, asserted_before)
         problems += [f"{path}:{line}: {message}" for line, message in sorted(found)]
     if type_ignores > MAX_TYPE_IGNORES:
@@ -566,6 +576,13 @@ def say(text: str) -> None:
     print(text.encode("ascii", "backslashreplace").decode().replace("\n", " "))
 
 
+def _prefetch_paths(branch: str, added: Mapping[str, set[int]]) -> tuple[str, ...]:
+    """Paths `main` will read from `head`, fetched in one `git cat-file` call."""
+    slug = branch.partition("/")[2]
+    spec = (f"context/specs/{slug}.md",) if _SLUG.fullmatch(slug) else ()
+    return (*LINE_CAPS, *spec, *added)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "error: "
@@ -576,9 +593,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         from_this_repo = is_from_this_repo(args.head_repo, os.environ)
         pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point), from_this_repo)
         added = head.added_lines(fork_point, [c.path for c in pr.changes if c.path.endswith(".py")])
+        head.read(_prefetch_paths(branch, added))
         spec, problems = check_spec(pr, head, added)
         problems += check_context(head)
-        problems += check_added_lines(Commit(args.repo, fork_point), head, added)
+        base = Commit(args.repo, fork_point, sha=fork_point) if any(p.startswith("tests/") for p in added) else None
+        problems += check_added_lines(base, head, added)
     except GitError as exc:
         say(f"{prefix}anti-slop: {exc}")
         return 2

@@ -581,3 +581,53 @@ def test_the_command_line_checks_the_checked_out_branch_by_default(own_repo):
     )
     assert (done.returncode, done.stderr) == (1, "")
     assert "context/specs/x.md" in done.stdout
+
+
+# ------------------------------------------------------------------ git subprocess budget
+
+
+def _record_git_calls(monkeypatch) -> list[str]:
+    calls: list[str] = []
+    real_git = ci_anti_slop.Commit.git
+
+    def tracked(self, *args: str, what: str = "", stdin: bytes = b"") -> bytes:
+        calls.append(args[0])
+        return real_git(self, *args, what=what, stdin=stdin)
+
+    monkeypatch.setattr(ci_anti_slop.Commit, "git", tracked)
+    return calls
+
+
+def test_commit_read_caches_blobs_and_skips_empty_cat_file(repo, monkeypatch):
+    commit = ci_anti_slop.Commit(repo.path, "main")
+    calls = _record_git_calls(monkeypatch)
+
+    assert commit.read([]) == {}
+    assert commit.read(["does/not/exist.py"]) == {}
+    assert calls == []
+
+    assert commit.read(["src/a.py"]) == {"src/a.py": b"x = 1\n"}
+    assert calls == ["cat-file"]
+
+    assert commit.read(["src/a.py"]) == {"src/a.py": b"x = 1\n"}
+    assert calls == ["cat-file"]
+
+
+def test_main_skips_base_commit_and_batches_reads_when_no_tests_changed(repo, monkeypatch):
+    repo.branch("fix/typo", {"src/a.py": "x = 2\n"})
+    calls = _record_git_calls(monkeypatch)
+
+    assert repo.check() == 0
+    assert calls.count("rev-parse") == 1
+    assert calls.count("ls-tree") == 1
+    assert calls.count("cat-file") == 1
+
+
+def test_main_reuses_fork_point_sha_and_skips_empty_base_cat_file_for_new_test(repo, monkeypatch):
+    repo.branch("feat/new-test", {"context/specs/new-test.md": SPEC, "tests/test_brand_new.py": GOOD_TEST})
+    calls = _record_git_calls(monkeypatch)
+
+    assert repo.check() == 0
+    assert calls.count("rev-parse") == 1
+    assert calls.count("ls-tree") == 2
+    assert calls.count("cat-file") == 1
