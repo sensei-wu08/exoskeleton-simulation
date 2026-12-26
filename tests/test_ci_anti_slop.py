@@ -581,3 +581,64 @@ def test_the_command_line_checks_the_checked_out_branch_by_default(own_repo):
     )
     assert (done.returncode, done.stderr) == (1, "")
     assert "context/specs/x.md" in done.stdout
+
+
+# ------------------------------------------------------------------ git subprocess budget
+
+
+def _record_git_calls(monkeypatch) -> list[tuple[str, bytes]]:
+    calls: list[tuple[str, bytes]] = []
+    real_git = ci_anti_slop.Commit.git
+
+    def tracked(self, *args: str, what: str = "", stdin: bytes = b"") -> bytes:
+        calls.append((args[0], stdin))
+        return real_git(self, *args, what=what, stdin=stdin)
+
+    monkeypatch.setattr(ci_anti_slop.Commit, "git", tracked)
+    return calls
+
+
+def test_commit_read_caches_blobs_and_skips_empty_cat_file(repo, monkeypatch):
+    repo.branch("chore/dups", {"src/dup1.py": "same = 1\n", "src/dup2.py": "same = 1\n", "src/other.py": "other = 2\n"})
+    commit = ci_anti_slop.Commit(repo.path, "chore/dups")
+    calls = _record_git_calls(monkeypatch)
+
+    assert commit.read([]) == {}
+    assert commit.read(["does/not/exist.py"]) == {}
+    assert calls == []
+
+    # Two paths sharing one blob object ID trigger a single cat-file entry, not two.
+    assert commit.read(["src/dup1.py", "src/dup2.py"]) == {"src/dup1.py": b"same = 1\n", "src/dup2.py": b"same = 1\n"}
+    assert [sub for sub, _ in calls] == ["cat-file"]
+    assert len(calls[0][1].splitlines()) == 1
+
+    # Re-reading either path hits the cache with no git call.
+    assert commit.read(["src/dup2.py"]) == {"src/dup2.py": b"same = 1\n"}
+    assert len(calls) == 1
+
+    # Mixed cached + uncached read fetches only the uncached blob OID.
+    assert commit.read(["src/dup1.py", "src/other.py"]) == {"src/dup1.py": b"same = 1\n", "src/other.py": b"other = 2\n"}
+    assert [sub for sub, _ in calls] == ["cat-file", "cat-file"]
+    assert len(calls[1][1].splitlines()) == 1
+
+
+def test_main_skips_base_commit_and_batches_reads_when_no_tests_changed(repo, monkeypatch):
+    repo.branch("fix/typo", {"src/a.py": "x = 2\n"})
+    calls = _record_git_calls(monkeypatch)
+
+    assert repo.check() == 0
+    subs = [sub for sub, _ in calls]
+    assert subs.count("rev-parse") == 1
+    assert subs.count("ls-tree") == 1
+    assert subs.count("cat-file") == 1
+
+
+def test_main_reuses_fork_point_sha_and_skips_empty_base_cat_file_for_new_test(repo, monkeypatch):
+    repo.branch("feat/new-test", {"context/specs/new-test.md": SPEC, "tests/test_brand_new.py": GOOD_TEST})
+    calls = _record_git_calls(monkeypatch)
+
+    assert repo.check() == 0
+    subs = [sub for sub, _ in calls]
+    assert subs.count("rev-parse") == 1
+    assert subs.count("ls-tree") == 2
+    assert subs.count("cat-file") == 1

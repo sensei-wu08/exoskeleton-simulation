@@ -25,7 +25,7 @@ import re
 import subprocess
 import sys
 import tokenize
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -111,9 +111,22 @@ class Commit:
 
     def __init__(self, repo: Path, ref: str):
         self._repo = repo
-        self.sha = self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", what=ref).decode().strip()
+        sha = self.git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", what=ref).decode().strip()
+        self._init_tree(sha)
+
+    @classmethod
+    def at_sha(cls, repo: Path, sha: str) -> Commit:
+        """Build a Commit directly from an already-resolved commit SHA (e.g. merge-base output)."""
+        commit = cls.__new__(cls)
+        commit._repo = repo
+        commit._init_tree(sha)
+        return commit
+
+    def _init_tree(self, sha: str) -> None:
+        self.sha = sha
         self.sizes: dict[str, int] = {}
         self._blobs: dict[str, bytes] = {}
+        self._contents: dict[bytes, bytes] = {}
         for entry in self.git("ls-tree", "-r", "-l", "-z", self.sha).split(b"\0"):
             meta, _, name = entry.partition(b"\t")
             if meta.split()[1:2] == [b"blob"]:
@@ -132,15 +145,16 @@ class Commit:
         return done.stdout
 
     def read(self, paths: Iterable[str]) -> dict[str, bytes]:
-        """The contents of the given paths that exist in this commit, in one git call."""
-        found = [path for path in paths if path in self._blobs]
-        output = io.BytesIO(self.git("cat-file", "--batch", stdin=b"".join(self._blobs[p] + b"\n" for p in found)))
-        contents: dict[str, bytes] = {}
-        for path in found:
-            size = int(output.readline().split()[2])  # "<object> blob <size>"
-            contents[path] = output.read(size)
-            output.read(1)  # the newline after each blob
-        return contents
+        """The contents of the given paths that exist in this commit, cached per blob."""
+        found = [path for path in dict.fromkeys(paths) if path in self._blobs]
+        missing = list(dict.fromkeys(self._blobs[path] for path in found if self._blobs[path] not in self._contents))
+        if missing:
+            output = io.BytesIO(self.git("cat-file", "--batch", stdin=b"".join(oid + b"\n" for oid in missing)))
+            for oid in missing:
+                size = int(output.readline().split()[2])  # "<object> blob <size>"
+                self._contents[oid] = output.read(size)
+                output.read(1)  # the newline after each blob
+        return {path: self._contents[self._blobs[path]] for path in found}
 
     def changes_since(self, base: str) -> tuple[Change, ...]:
         changes: list[Change] = []
@@ -226,6 +240,12 @@ def fast_track_obstacles(pr: PullRequest) -> list[str]:
     return obstacles
 
 
+def spec_path_for(branch: str) -> str | None:
+    """Candidate spec path for ``<type>/<slug>``, or None when the slug is missing or invalid."""
+    slug = branch.partition("/")[2]
+    return f"context/specs/{slug}.md" if _SLUG.fullmatch(slug) else None
+
+
 def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tuple[str, list[str]]:
     """(how the spec rule was met, problems)."""
     if reason := exemption(pr):
@@ -235,9 +255,9 @@ def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tup
     if slug and not obstacles:
         return "fast track", []
     why = "the fast track does not apply: " + "; ".join(obstacles)
-    if not _SLUG.fullmatch(slug):
+    path = spec_path_for(pr.branch)
+    if path is None:
         return "", [f"branch {pr.branch!r} must be named <type>/<slug>, with a spec in context/specs/<slug>.md; {why}"]
-    path = f"context/specs/{slug}.md"
     if path not in head.sizes:
         return "", [f"{path} is missing, and {why}"]
     if path not in {change.path for change in pr.changes}:
@@ -511,11 +531,18 @@ def spans(node: ast.stmt | ast.expr, lines: set[int]) -> bool:
     return not lines.isdisjoint(range(node.lineno, (node.end_lineno or node.lineno) + 1))
 
 
-def check_added_lines(base: Commit, head: Commit, added_lines: dict[str, set[int]]) -> list[str]:
+def check_added_lines(
+    base_loader: Callable[[], Commit], head: Commit, added_lines: dict[str, set[int]]
+) -> list[str]:
     problems: list[str] = []
     type_ignores = 0
-    assertions, base_assertions = Assertions(head), Assertions(base)
-    base_tests = base.read(path for path in added_lines if path.startswith("tests/"))
+    assertions = Assertions(head)
+    base_assertions: Assertions | None = None
+    base_tests: dict[str, bytes] = {}
+    if test_paths := [path for path in added_lines if path.startswith("tests/")]:
+        base = base_loader()
+        base_assertions = Assertions(base)
+        base_tests = base.read(test_paths)
     for path, source in head.read(added_lines).items():
         added = added_lines[path]
         try:
@@ -529,6 +556,8 @@ def check_added_lines(base: Commit, head: Commit, added_lines: dict[str, set[int
         skips = (node for node in skips_without_reason(tree, module) if spans(node, added))
         found += [(node.lineno, "a skip or xfail needs a reason") for node in skips]
         if path.startswith("tests/"):
+            if base_assertions is None:
+                raise RuntimeError(f"base commit was not loaded for {path}")
             asserted_before = asserting_tests(path, base_tests.get(path, b""), base_assertions)
             found += check_tests(tree, module, added, assertions, asserted_before)
         problems += [f"{path}:{line}: {message}" for line, message in sorted(found)]
@@ -566,6 +595,12 @@ def say(text: str) -> None:
     print(text.encode("ascii", "backslashreplace").decode().replace("\n", " "))
 
 
+def _prefetch_paths(branch: str, added: Mapping[str, set[int]]) -> tuple[str, ...]:
+    """Paths `main` will read from `head`, fetched in one `git cat-file` call."""
+    spec = spec_path_for(branch)
+    return (*LINE_CAPS, *((spec,) if spec is not None else ()), *added)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     prefix = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else "error: "
@@ -576,9 +611,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from_this_repo = is_from_this_repo(args.head_repo, os.environ)
         pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point), from_this_repo)
         added = head.added_lines(fork_point, [c.path for c in pr.changes if c.path.endswith(".py")])
+        head.read(_prefetch_paths(branch, added))
         spec, problems = check_spec(pr, head, added)
         problems += check_context(head)
-        problems += check_added_lines(Commit(args.repo, fork_point), head, added)
+        problems += check_added_lines(lambda: Commit.at_sha(args.repo, fork_point), head, added)
     except GitError as exc:
         say(f"{prefix}anti-slop: {exc}")
         return 2
