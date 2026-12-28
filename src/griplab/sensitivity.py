@@ -484,8 +484,25 @@ def _pose_label(run: RunResult, pose_id: str, coord: str) -> str:
     return pose_id
 
 
-def _where(run: RunResult, pose_ids: Sequence[str], coord: str) -> str:
-    return ", ".join(_pose_label(run, i, coord) for i in pose_ids) or "none"
+def _where(run: RunResult, pose_ids: Sequence[str], coord: str, complete: bool = True) -> str:
+    """The poses as text. Finding none in a run that is not ``complete`` is "unknown", not "none"."""
+    found = ", ".join(_pose_label(run, i, coord) for i in pose_ids)
+    if complete:
+        return found or "none"
+    return f"{found} (incomplete run)" if found else "unknown"
+
+
+def _why_unsolved(run: RunResult, cid: str) -> str:
+    """The first recorded cause of a pose with no solved force for this candidate."""
+    for p in run.poses:
+        if p.error is not None:
+            return _failed(p.error, p.message)
+        cr = next((c for c in p.candidates if c.candidate_id == cid), None)
+        if cr is not None and cr.error is not None:
+            return _failed(cr.error, cr.message)
+        if cr is not None and cr.solution is not None and cr.solution.force_N is None and cr.solution.reason:
+            return cr.solution.reason.value
+    return run.logs[0] if run.logs else "no reason recorded"  # the run stopped before those poses
 
 
 def _peak_and_stroke(summary) -> tuple[Q, Q]:
@@ -534,14 +551,23 @@ def _refinement_section(
                     change, rel = _change_cells(c, f)
                     shown = _fmt(f)
                 rows.append((label, f"{cid}: {name}", shown, change, rel, f"coarse {_fmt(c)}; {counts}"))
-            new_dir, new_zero = d["new_direction_change_poses"], d["new_zero_leverage_poses"]
+            coarse_ok, fine_ok = (s.n_failed == 0 and s.n_solved >= s.n_poses for s in (before, after))
+            why = "".join(
+                f" {name} run not fully solved: {_cell(_why_unsolved(run, cid))}."
+                for name, run, ok in (("Coarse", sens.coarse, coarse_ok), ("Fine", sens.fine, fine_ok))
+                if not ok
+            )
+            # a pose found by the fine run is only surely new against a complete coarse run
+            new_dir, new_zero = (
+                _where(sens.fine, ids, coord, fine_ok and (coarse_ok or not ids))
+                for ids in (d["new_direction_change_poses"], d["new_zero_leverage_poses"])
+            )
             events.append(
                 f"- x{factor}, `{cid}`: force direction changes at: coarse run "
-                f"{_where(sens.coarse, before.direction_changes, coord)}; fine run "
-                f"{_where(sens.fine, after.direction_changes, coord)}. New direction-change poses in the fine "
-                f"run (not bracketed by any coarse change interval): "
-                f"{'unknown' if new_dir is None else _where(sens.fine, new_dir, coord)}. New zero-leverage "
-                f"poses: {'unknown' if new_zero is None else _where(sens.fine, new_zero, coord)}."
+                f"{_where(sens.coarse, before.direction_changes, coord, coarse_ok)}; fine run "
+                f"{_where(sens.fine, after.direction_changes, coord, fine_ok)}. New direction-change poses in "
+                f"the fine run (not bracketed by any coarse change interval): {new_dir}. "
+                f"New zero-leverage poses: {new_zero}.{why}"
             )
     return [
         "### Pose-sampling refinement",
