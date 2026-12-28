@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.planar import make_endpoints_coincident, raw_analytic
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import GripLabError, Reason, Source
@@ -223,6 +224,58 @@ def test_range_text_handles_a_coordinated_range():
     text = sensitivity._range_text(parse_case(raw))
     assert text == "PIP_flex 0 to 90 deg; DIP_flex 10 to 45 deg, 7 samples"
     assert "step" not in text
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("planted cause"), GripLabError(Reason.INVALID_INPUT, "planted cause")], ids=["crash", "pose error"]
+)
+@pytest.mark.parametrize("n_good", [0, 5])
+def test_a_refined_sweep_that_failed_never_reads_as_no_events(error, n_good):
+    class Failing(PlanarFinger):
+        calls = 0
+
+        def set_pose(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls > n_good:
+                raise error
+            return super().set_pose(*args, **kwargs)
+
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    lines = sensitivity._refinement_section(sweep, Failing, run_pipeline(sweep, PlanarFinger()))
+    events = [ln for ln in lines if ln.startswith("- x")]
+    assert len(events) == len(sensitivity.REFINEMENT_FACTORS)
+    for line in events:
+        assert "coarse run none; fine run unknown." in line  # the coarse run was solved in full
+        assert "change interval): unknown." in line and "New zero-leverage poses: unknown." in line
+        assert "Fine run not fully solved: " in line and "planted cause" in line
+
+
+def test_an_incomplete_coarse_run_is_named_and_the_complete_fine_run_still_reads_none():
+    class Failing(PlanarFinger):
+        def set_pose(self, *args, **kwargs):
+            raise RuntimeError("planted cause")
+
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    lines = sensitivity._refinement_section(sweep, PlanarFinger, run_pipeline(sweep, Failing()))
+    for line in (ln for ln in lines if ln.startswith("- x")):
+        assert "coarse run unknown; fine run none." in line and "New zero-leverage poses: none." in line
+        assert "Coarse run not fully solved: " in line and "planted cause" in line and "Fine run not" not in line
+
+
+def test_the_cause_is_the_candidates_own_when_the_poses_ran():
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    no_leverage = sensitivity._with_tolerances(sweep, near_zero_R_m_per_rad=1.0)
+    coincident = parse_case(make_endpoints_coincident(raw_analytic()))  # an actuator with no length
+    for case, cause in ((no_leverage, "zero_leverage"), (coincident, "failed (coincident_endpoints)")):
+        run = run_pipeline(case, PlanarFinger())
+        assert sensitivity._why_unsolved(run, case.candidates[0].id).startswith(cause)
+
+
+def test_events_seen_in_an_incomplete_run_are_listed_as_such():
+    run = run_pipeline(parse_case(sensitivity._analytic_sweep_raw()), PlanarFinger())
+    seen = [run.poses[0].pose_id]
+    whole = sensitivity._where(run, seen, "PIP_flex")
+    assert sensitivity._where(run, seen, "PIP_flex", complete=False) == f"{whole} (incomplete run)"
 
 
 def test_refinement_text_follows_the_sweep_mode():
