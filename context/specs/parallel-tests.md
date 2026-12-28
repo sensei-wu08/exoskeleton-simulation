@@ -39,4 +39,4 @@ None, because no calculation changes.
 ## Target Size
 
 About 600 changed lines, mostly tests. Not included: running CI in parallel, and reaching 10x (the
-measured gain is about 5x to 6x on a 4-core laptop).
+measured gain is about 4.6x on a 4-core laptop).
