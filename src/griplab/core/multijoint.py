@@ -39,6 +39,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
+from scipy.optimize import linprog, lsq_linear
 
 from griplab.core.actuator import ActuatorGeometry
 from griplab.core.case import Candidate, Hardware, Scope, Tolerances
@@ -260,21 +261,6 @@ def _l1_exact(
     raise _SolverFailure(f"linear program did not finish (status {res.status}: {res.message})")
 
 
-def _scipy_solvers():
-    """SciPy's two solvers, imported on first use: only a coupled solve needs them."""
-    from scipy.optimize import linprog, lsq_linear
-
-    return linprog, lsq_linear
-
-
-def linprog(*args, **kwargs):
-    return _scipy_solvers()[0](*args, **kwargs)
-
-
-def lsq_linear(*args, **kwargs):
-    return _scipy_solvers()[1](*args, **kwargs)
-
-
 def _bounded_least_squares(R: np.ndarray, tau: np.ndarray, lo: np.ndarray, hi: np.ndarray):
     res = lsq_linear(R, tau, bounds=(lo, hi), method="bvls", tol=1e-12)
     if res.status < 0 or not np.all(np.isfinite(res.x)):
@@ -391,9 +377,7 @@ def solve_coupled(
     anything else UNASSESSED, because no limit has been checked yet. Never raises for a solver
     failure (that is ``unassessed`` with SOLVER_FAILED and a message), nor for a non-finite R or
     tau (``unassessed`` with NON_FINITE, carrying no matrix); a malformed shape raises GripLabError.
-    A missing or damaged SciPy raises: a broken installation is not an unsolved pose.
     """
-    _scipy_solvers()
     R = _validate(R, tau_assist, bounds, coordinate_order, actuator_ids)
     near_zero = tol.near_zero_R_m_per_rad
     if not np.all(np.isfinite(R)) or any(t is not None and not math.isfinite(t) for t in tau_assist):

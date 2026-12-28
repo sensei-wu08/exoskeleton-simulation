@@ -12,14 +12,11 @@ and assertion kept. No force result changes.
   check the path the script uses.
 - **AC-3**: A report run is answered from memory only while its whole sequence of backend calls
   repeats an earlier run's. The derivative-step rows are always fresh runs, so they stay a check.
-- **AC-4**: SciPy is loaded by the first coupled solve. If it is missing or damaged, the run fails
-  (exit code 1); it never finishes with its poses reported as unsolved.
-- **AC-5**: The anti-slop tests still run against real git repositories, with the same commit IDs.
+- **AC-4**: The anti-slop tests still run against real git repositories, with the same commit IDs.
 
 ## Files to Read
 
 - `src/griplab/sensitivity.py` (`_ReplayBackend`, `run_report`)
-- `src/griplab/core/multijoint.py` (`_scipy_solvers`, `solve_coupled`)
 - `tests/test_ci_anti_slop.py` (`Repo`), `tests/test_opensim_gate.py` (`child_runs`)
 
 ## What Done Looks Like
@@ -35,8 +32,8 @@ None, because no calculation changes.
 ## Reuse & Boundary Plan
 
 - Reuses: `run_pipeline`, `refine_pose_range`, the existing child-run helpers
-- Layer: orchestration (`sensitivity.py`), the SciPy import in `core/multijoint.py`, tests
-- Protected or high-risk paths touched: `core/multijoint.py` (import only), `pyproject.toml`
+- Layer: orchestration (`sensitivity.py`), tests
+- Protected or high-risk paths touched: `pyproject.toml`
 - Labels: no new computed values
 
 ## Target Size

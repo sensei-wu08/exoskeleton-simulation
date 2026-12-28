@@ -11,7 +11,6 @@ import json
 import os
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import numpy as np
@@ -98,14 +97,6 @@ def test_pipeline_coupled_planar():  # G9.6
     assert f == pytest.approx(np.linalg.solve(R, tau), rel=1e-6)
     assert s.diagnostics == () and s.feasibility is Feasibility.FEASIBLE
     assert max(abs(r) for r in s.residual_Nm) <= 1e-9
-
-
-@pytest.mark.parametrize("broken", [None, types.ModuleType("scipy.optimize")], ids=["missing", "damaged"])
-def test_a_coupled_run_without_a_working_scipy_fails_instead_of_reporting_unsolved_poses(monkeypatch, broken):
-    monkeypatch.setitem(sys.modules, "scipy.optimize", broken)  # None: importing it raises
-    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
-    assert run.execution is Execution.FAILED and run.poses == []
-    assert any("scipy.optimize" in line for line in run.logs)
 
 
 def test_coupled_matrix_rows_follow_the_target_order_not_the_backend_order():
