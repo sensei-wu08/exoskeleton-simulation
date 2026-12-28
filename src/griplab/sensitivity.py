@@ -127,7 +127,7 @@ class _ReplayBackend:
 
     The wrapped backend is left alone until the sequence does something new; it is then given
     every call it was spared, in order, so it stands where it would have stood. An error is never
-    remembered.
+    remembered. Only the protocol's methods exist here: the wrapped backend may lag behind.
     """
 
     def __init__(self, inner: KinematicsBackend, root: _Step):
@@ -136,8 +136,11 @@ class _ReplayBackend:
         self._spared: list[tuple[_Step, str, tuple, dict]] = []
         self._states: dict[_Step, object] = {}  # the wrapped backend's saved states
 
-    def __getattr__(self, name: str):  # names, ranges, bodies, source: the wrapped backend's
-        return getattr(self._inner, name)
+        self.source = inner.source
+        self.independent_coordinates = inner.independent_coordinates
+        self.coordinate_range = inner.coordinate_range
+        self.has_body = inner.has_body
+        self.body_names = inner.body_names
 
     def _run(self, step: _Step | None, method: str, args: tuple, kwargs: dict):
         if method == "restore_state":
@@ -181,16 +184,18 @@ class _ReplayBackend:
         self._call((state,), "restore_state", state)
 
     def point_in_ground(self, body, local):
-        return self._call((body, tuple(local)), "point_in_ground", body, local)
+        key = (body, tuple(local))
+        return self._call(key, "point_in_ground", *key)
 
     def vector_to_ground(self, frame, vec):
         if frame == "ground":  # handed back unchanged without touching the model
             return self._inner.vector_to_ground(frame, vec)
-        return self._call((frame, tuple(vec)), "vector_to_ground", frame, vec)
+        key = (frame, tuple(vec))
+        return self._call(key, "vector_to_ground", *key)
 
     def point_jacobian(self, body, local, coordinates, step):
         key = (body, tuple(local), tuple(coordinates), step)
-        return self._call(key, "point_jacobian", body, local, coordinates, step)
+        return self._call(key, "point_jacobian", *key)
 
 
 def _replaying(factory: Callable[[], KinematicsBackend]) -> Callable[[], KinematicsBackend]:
@@ -793,7 +798,7 @@ def _header(
     ]
 
 
-def run_report(backend: str, out: Path, model: Path | None = None, *, parallel: bool = False) -> None:
+def run_report(backend: str, out: Path, model: Path | None = None) -> None:
     """Run the sensitivity runs and write the report to ``out`` (markdown, UTF-8).
 
     ``backend`` is "opensim" (the real model: ``cases/first_case_pip_synthetic.json`` and
@@ -801,8 +806,8 @@ def run_report(backend: str, out: Path, model: Path | None = None, *, parallel: 
     then GRIPLAB_MODEL, and hash-checked against the case's pinned hash) or "analytic" (the analytic
     fixture case, and the same case with a PIP_flex 0-90 deg sweep; no model). Raises GripLabError
     (INVALID_INPUT for an unknown backend or an unsafe ``out``, the CLI's model errors otherwise)
-    before anything is written. ``parallel`` runs the refined sweeps of the real model in processes of
-    their own; every run has a fresh model either way, so the report is the same.
+    before anything is written. The refined sweeps of the real model run in processes of their own, so
+    a script that calls this needs the ``if __name__ == "__main__"`` guard.
     """
     if backend not in BACKENDS:
         raise GripLabError(Reason.INVALID_INPUT, f"backend must be one of {BACKENDS}, got {backend!r}", "backend")
@@ -839,7 +844,7 @@ def run_report(backend: str, out: Path, model: Path | None = None, *, parallel: 
         ]
     base = _probe(single, factory)  # the one default run of the single-pose case
     header = _header(backend, backend_source, single, sweep, model_lines, files)
-    pool = ProcessPoolExecutor(len(REFINEMENT_FACTORS)) if parallel and model_file else None
+    pool = ProcessPoolExecutor(len(REFINEMENT_FACTORS)) if model_file else None
     try:
         futures = {f: pool.submit(_fine_run, model_file, sweep, f) for f in REFINEMENT_FACTORS} if pool else {}
         # fresh runs: its 5e-06 row checks that the default pair is reproduced

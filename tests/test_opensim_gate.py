@@ -94,34 +94,15 @@ LEAKED = {
 }
 
 
-class _ChildRuns(dict):
-    """name -> future of that scenario's child pytest run.
+@pytest.fixture(scope="module")
+def child_runs(tmp_path_factory):
+    """The throwaway pytest runs of this module. Each only reads its own folder and is given its
+    own environment, so none of them touches os.environ. They are all started together.
 
     Scenarios that come out as the same invocation (same arguments, environment and folder
     contents) share one child. That is what a "leaked" scenario is when nothing leaks; one leaked
     variable makes its environment differ, so it gets its own run.
     """
-
-    def __init__(self, scenarios, folder_for, pool):
-        super().__init__()
-        self.scenarios, self.folder_for, self.pool = scenarios, folder_for, pool
-        self.started = {}
-
-    def __missing__(self, name):
-        runner, args, kwargs = self.scenarios[name]
-        cwd, argv, env = runner(self.folder_for(name), *args, **kwargs)
-        files = {p.relative_to(cwd).as_posix(): p.read_bytes() for p in cwd.rglob("*") if p.is_file()}
-        key = (tuple(argv), tuple(sorted(env.items())), tuple(sorted(files.items())))
-        if key not in self.started:
-            self.started[key] = self.pool.submit(_pytest_child, cwd, argv, env)
-        self[name] = self.started[key]
-        return self[name]
-
-
-@pytest.fixture(scope="module")
-def child_runs(tmp_path_factory):
-    """The throwaway pytest runs of this module. Each only reads its own folder and is given its
-    own environment, so none of them touches os.environ. They are all started together."""
     parent = {**os.environ, **LEAKED}
     missing = tmp_path_factory.mktemp("missing")
     scenarios = {
@@ -141,9 +122,15 @@ def child_runs(tmp_path_factory):
         },
     }
     with ThreadPoolExecutor(max_workers=4) as pool:
-        runs = _ChildRuns(scenarios, lambda name: missing if name == "missing" else tmp_path_factory.mktemp(name), pool)
-        for name in scenarios:
-            runs[name]
+        runs, started = {}, {}
+        for name, (runner, args, kwargs) in scenarios.items():
+            folder = missing if name == "missing" else tmp_path_factory.mktemp(name)
+            cwd, argv, env = runner(folder, *args, **kwargs)
+            files = {p.relative_to(cwd).as_posix(): p.read_bytes() for p in cwd.rglob("*") if p.is_file()}
+            key = (tuple(argv), tuple(sorted(env.items())), tuple(sorted(files.items())))
+            if key not in started:
+                started[key] = pool.submit(_pytest_child, cwd, argv, env)
+            runs[name] = started[key]
         yield runs
 
 

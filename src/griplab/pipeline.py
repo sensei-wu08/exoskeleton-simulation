@@ -16,7 +16,6 @@ alternatives, so a coupled run makes no summaries and no comparison.
 from __future__ import annotations
 
 import dataclasses
-import importlib
 
 from griplab.core.actuator import actuator_geometry
 from griplab.core.backend import KinematicsBackend, unknown_name_error
@@ -206,9 +205,6 @@ def run_pipeline(
         if reference is None:
             reference = resolve_reference(case)
         preflight(case, backend)
-        if case.scope.solver == "coupled":
-            # A missing SciPy must fail the run here: the solver would report every pose as unsolved.
-            importlib.import_module("scipy.optimize")
         for pose in case.poses:
             run.poses.append(_run_pose(case, backend, pose, reference))
         run.reference_uncompared = _log_uncompared_reference(case, backend, run, reference)

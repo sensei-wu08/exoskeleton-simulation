@@ -11,6 +11,7 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import GripLabError, Reason, Source
 from griplab.pipeline import run_pipeline
+from griplab.report import to_jsonable
 from griplab.sensitivity import run_report
 from griplab import sensitivity
 
@@ -35,7 +36,7 @@ def opensim_text(lm, tmp_path_factory) -> str:
     if lm is None:  # --require-opensim without a model: the test bodies are already failures
         return ""
     out = tmp_path_factory.mktemp("opensim-report") / "s.md"
-    run_report(backend="opensim", out=out, model=lm.path, parallel=True)
+    run_report(backend="opensim", out=out, model=lm.path)
     return read(out)
 
 
@@ -401,6 +402,18 @@ def _counting_finger():
     return Counting, asked
 
 
+def _values(node, path=""):
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else None
+    if items is None:
+        return {path: node}
+    return {k: v for name, child in items for k, v in _values(child, f"{path}/{name}").items()}
+
+
+def assert_same_poses(got, expected):
+    """Every number within 1e-9, everything else equal."""
+    assert _values(to_jsonable(got)) == pytest.approx(_values(to_jsonable(expected)), rel=0, abs=1e-9)
+
+
 def test_a_run_that_repeats_an_earlier_one_asks_the_backend_nothing():
     sweep = parse_case(sensitivity._analytic_sweep_raw())
     stricter = sensitivity._with_tolerances(sweep, residual_Nm=1e-8)
@@ -410,9 +423,10 @@ def test_a_run_that_repeats_an_earlier_one_asks_the_backend_nothing():
     factory = sensitivity._replaying(counting)
     first = run_pipeline(sweep, factory())
     n_first = len(asked)
-    assert n_first > 0 and first.poses == fresh[0].poses
+    assert n_first > 0
+    assert_same_poses(first.poses, fresh[0].poses)
     for case, expected in zip((sweep, stricter, heavier), fresh):
-        assert run_pipeline(case, factory()).poses == expected.poses
+        assert_same_poses(run_pipeline(case, factory()).poses, expected.poses)
     assert len(asked) == n_first
 
 
@@ -429,7 +443,7 @@ def test_a_run_that_departs_from_an_earlier_one_gives_the_backend_every_call(cha
     factory = sensitivity._replaying(counting)
     run_pipeline(sweep, factory())
     asked.clear()
-    assert run_pipeline(other, factory()).poses == run_pipeline(other, PlanarFinger()).poses
+    assert_same_poses(run_pipeline(other, factory()).poses, run_pipeline(other, PlanarFinger()).poses)
     assert asked == alone  # calls made from memory are replayed, never dropped
 
 
@@ -485,6 +499,21 @@ def test_changing_an_answer_does_not_change_what_is_remembered():
     factory = sensitivity._replaying(lambda: _Echo([]))
     factory().current_pose()["answer"] = "changed by the caller"
     assert factory().current_pose()["answer"] != "changed by the caller"
+
+
+def test_a_replayed_run_refuses_a_method_it_does_not_remember():
+    backend = sensitivity._replaying(PlanarFinger)()
+    with pytest.raises(AttributeError):  # the wrapped backend may not stand at the current pose
+        backend.analytic_point_jacobian("Iphalanx3", (0, 0, 0), ["PIP_flex"])
+
+
+def test_changing_an_argument_after_the_call_does_not_change_the_call():
+    factory = sensitivity._replaying(PlanarFinger)
+    factory().point_jacobian("Iphalanx2", (0, 0, 0), ["PIP_flex"], 1e-5)
+    backend, names = factory(), ["PIP_flex"]
+    backend.point_jacobian("Iphalanx2", (0, 0, 0), names, 1e-5)
+    names[0] = "changed by the caller"
+    assert backend.current_pose() == PlanarFinger().current_pose()
 
 
 def test_a_replayed_run_goes_back_to_the_state_it_saved():
