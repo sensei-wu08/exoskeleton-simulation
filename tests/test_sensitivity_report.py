@@ -411,7 +411,11 @@ def _values(node, path=""):
 
 def assert_same_poses(got, expected):
     """Every number within 1e-9, everything else equal."""
-    assert _values(to_jsonable(got)) == pytest.approx(_values(to_jsonable(expected)), rel=0, abs=1e-9)
+    got, expected = _values(to_jsonable(got)), _values(to_jsonable(expected))
+    assert got.keys() == expected.keys()
+    for path, value in expected.items():
+        close = pytest.approx(value, rel=0, abs=1e-9) if isinstance(value, float) else value
+        assert got[path] == close, path
 
 
 def test_a_run_that_repeats_an_earlier_one_asks_the_backend_nothing():
