@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from fixtures.planar import make_endpoints_coincident, raw_analytic
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import GripLabError, Reason, Source
@@ -259,6 +260,15 @@ def test_an_incomplete_coarse_run_is_named_and_the_complete_fine_run_still_reads
     for line in (ln for ln in lines if ln.startswith("- x")):
         assert "coarse run unknown; fine run none." in line and "New zero-leverage poses: none." in line
         assert "Coarse run not fully solved: " in line and "planted cause" in line and "Fine run not" not in line
+
+
+def test_the_cause_is_the_candidates_own_when_the_poses_ran():
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    no_leverage = sensitivity._with_tolerances(sweep, near_zero_R_m_per_rad=1.0)
+    coincident = parse_case(make_endpoints_coincident(raw_analytic()))  # an actuator with no length
+    for case, cause in ((no_leverage, "zero_leverage"), (coincident, "failed (coincident_endpoints)")):
+        run = run_pipeline(case, PlanarFinger())
+        assert sensitivity._why_unsolved(run, case.candidates[0].id).startswith(cause)
 
 
 def test_events_seen_in_an_incomplete_run_are_listed_as_such():
