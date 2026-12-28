@@ -1,14 +1,15 @@
 # State
 
-Short status. `docs/PROGRESS.md` is the full record and wins if the two disagree. The coordinator
-has this file updated as part of the repo's next PR, not in a PR of its own.
+Short status. `docs/PROGRESS.md` holds the detailed history but can lag behind. If records
+disagree, trust the merged code and the latest test evidence. The coordinator has this file updated
+as part of the repo's next PR, not in a PR of its own.
 
 **Last updated:** 2026-12-28.
 
 ## Where things stand
 
 - Plan Tasks 1-20 are done (checkpoints `cp-1` to `cp-5`). A coupled sweep also checks each
-  actuator's stroke and speed.
+  actuator's stroke, and its speed when the path is timed.
 - `griplab validate <case.json>` checks a case file's format with no OpenSim or model and writes
   nothing. It does not check model names or physics limits.
 - `griplab doctor` checks the environment and model file before a run, and starts even without
@@ -21,8 +22,8 @@ has this file updated as part of the repo's next PR, not in a PR of its own.
 
 Since 2026-12-28, changes land only through a PR with five required checks: `anti-slop`,
 `ci-quality`, `gitleaks`, `test (ubuntu-latest, py3.12)` and `test (windows-latest, py3.12)`.
-A PR that renames one of these jobs can never merge unless the required list in the repository
-settings is changed too.
+If a workflow change stops reporting a check under its exact name, no PR can merge until the name
+is restored or the required list in the repository settings is updated.
 
 ## Latest full local verification
 
