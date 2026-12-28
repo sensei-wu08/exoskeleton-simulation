@@ -23,6 +23,7 @@ export GRIPLAB_MODEL="<path-to-wrist.osim>"
 
 $PY -m pytest -v                       # all tests; OpenSim tests skip if model/opensim missing
 $PY -m pytest -v --require-opensim     # skips become failures: use this before claiming done
+$PY -m pytest -q --require-opensim -n 8 --dist loadgroup   # the same check in parallel (needs pytest-xdist); never plain -n
 $PY -m griplab.cli smoke "$GRIPLAB_MODEL"
 $PY -m griplab.cli run cases/first_case_load_only.json --out results/ --model "$GRIPLAB_MODEL"
 $PY -m griplab.cli run tests/fixtures/analytic_case.json --out results/ --backend analytic   # no model needed

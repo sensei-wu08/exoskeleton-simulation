@@ -1,14 +1,18 @@
 """The comparison inside the pipeline, the report and the CLI summary (G8.5)."""
 import json
 
+import pytest
+
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.compare import LABEL, Comparison
 from griplab.core.states import Reason
 from griplab.pipeline import run_pipeline
 from griplab.report import build_report
-from fixtures.helpers import refuse_comparison, run_cli_analytic
+from fixtures.helpers import cache_git_identity, refuse_comparison, run_cli_analytic  # noqa: F401
 from fixtures.planar import planar_sweep_raw, raw_analytic
+
+pytestmark = pytest.mark.usefixtures("cache_git_identity")
 
 # Generous synthetic ratings, so the planar flip fixture is feasible rather than unassessed.
 SYN_HW = {"id": "synthetic-actuator-v0", "max_push": 1e9, "max_pull": 1e9, "force_unit": "N",

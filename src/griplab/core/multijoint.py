@@ -39,7 +39,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.optimize import linprog, lsq_linear
 
 from griplab.core.actuator import ActuatorGeometry
 from griplab.core.case import Candidate, Hardware, Scope, Tolerances
@@ -259,6 +258,20 @@ def _l1_exact(
     if res.status == 2:  # infeasible: the bounds (or the rows) make an exact solution impossible
         return None
     raise _SolverFailure(f"linear program did not finish (status {res.status}: {res.message})")
+
+
+def linprog(*args, **kwargs):
+    """``scipy.optimize.linprog``, imported on first use: only a coupled solve needs it."""
+    from scipy.optimize import linprog as solve
+
+    return solve(*args, **kwargs)
+
+
+def lsq_linear(*args, **kwargs):
+    """``scipy.optimize.lsq_linear``, imported on first use like ``linprog``."""
+    from scipy.optimize import lsq_linear as solve
+
+    return solve(*args, **kwargs)
 
 
 def _bounded_least_squares(R: np.ndarray, tau: np.ndarray, lo: np.ndarray, hi: np.ndarray):

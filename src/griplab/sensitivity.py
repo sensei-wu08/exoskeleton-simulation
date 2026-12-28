@@ -18,7 +18,8 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,8 +70,10 @@ def _sampling_sensitivity(
     factor: int = 2,
     *,
     coarse: RunResult | None = None,
+    fine: RunResult | None = None,
 ) -> SamplingSensitivity:
-    """``sampling_sensitivity``, taking an already-made run of ``case`` as ``coarse``."""
+    """``sampling_sensitivity``, taking already-made runs of ``case`` (``coarse``) and of its refined
+    case (``fine``)."""
     if case.scope.solver == "coupled":
         raise GripLabError(
             Reason.UNSUPPORTED_SCOPE,
@@ -80,12 +83,11 @@ def _sampling_sensitivity(
         )
     if case.pose_range is None:
         raise GripLabError(Reason.MISSING_FIELD, "the case has no pose_range to refine", "pose_range")
-    raw = dict(case.raw)
-    raw["pose_range"] = refine_pose_range(case.pose_range, factor)
-    fine_case = dataclasses.replace(parse_case(raw), model=case.model)
+    fine_case = _refined(case, factor)
     if coarse is None:
         coarse = run_pipeline(case, backend_factory())
-    fine = run_pipeline(fine_case, backend_factory())
+    if fine is None:
+        fine = run_pipeline(fine_case, backend_factory())
     return SamplingSensitivity(
         factor=factor,
         n_coarse_poses=len(case.poses),
@@ -95,6 +97,106 @@ def _sampling_sensitivity(
         coarse=coarse,
         fine=fine,
     )
+
+
+def _refined(case: Case, factor: int) -> Case:
+    raw = dict(case.raw)
+    raw["pose_range"] = refine_pose_range(case.pose_range, factor)
+    return dataclasses.replace(parse_case(raw), model=case.model)
+
+
+# ------------------------------------------------------------------ repeated runs
+#
+# Several of the report's runs ask the backend exactly what an earlier run asked: a residual or
+# near-zero-R override changes only how the answers are judged, and so does a ground-frame load's
+# magnitude or direction. Such a run is answered from memory. An answer is reused only when the
+# whole sequence of calls since the backend was made is the same, because OpenSim's assembler
+# carries its history into later answers: reusing across sequences would change computed numbers.
+
+
+class _Step:
+    """One remembered call: its answer, and the calls that have followed it."""
+
+    def __init__(self, answer=None):
+        self.answer = answer
+        self.next: dict[tuple, _Step] = {}
+
+
+class _ReplayBackend:
+    """A backend that answers from ``root`` while its calls repeat a remembered sequence.
+
+    The wrapped backend is left alone until the sequence does something new; it is then given
+    every call it was spared, in order, so it stands where it would have stood. An error is never
+    remembered.
+    """
+
+    def __init__(self, inner: KinematicsBackend, root: _Step):
+        self._inner = inner
+        self._step: _Step | None = root  # None after an error: every call goes straight through
+        self._spared: list[tuple[_Step, str, tuple, dict]] = []
+        self._states: dict[_Step, object] = {}  # the wrapped backend's saved states
+
+    def __getattr__(self, name: str):  # names, ranges, bodies, source: the wrapped backend's
+        return getattr(self._inner, name)
+
+    def _run(self, step: _Step | None, method: str, args: tuple, kwargs: dict):
+        if method == "restore_state":
+            args = (self._states[args[0]],)
+        answer = getattr(self._inner, method)(*args, **kwargs)
+        if method == "save_state":
+            self._states[step] = answer
+            return step  # the caller holds the step, which a replayed run can also give
+        return answer
+
+    def _call(self, key: tuple, method: str, *args, **kwargs):
+        here = self._step
+        step = None if here is None else here.next.get((method, *key))
+        if step is not None:
+            self._spared.append((step, method, args, kwargs))
+            self._step = step
+        else:
+            step = _Step()
+            self._step = None
+            for spared in self._spared:
+                self._run(*spared)
+            self._spared.clear()
+            step.answer = self._run(step, method, args, kwargs)
+            if here is not None:
+                here.next[(method, *key)] = step
+                self._step = step
+        answer = step.answer
+        return answer.copy() if hasattr(answer, "copy") else answer
+
+    def set_pose(self, values_rad, *, check_range: bool = True):
+        key = (tuple(values_rad.items()), check_range)
+        return self._call(key, "set_pose", dict(values_rad), check_range=check_range)
+
+    def current_pose(self):
+        return self._call((), "current_pose")
+
+    def save_state(self):
+        return self._call((), "save_state")
+
+    def restore_state(self, state) -> None:
+        self._call((state,), "restore_state", state)
+
+    def point_in_ground(self, body, local):
+        return self._call((body, tuple(local)), "point_in_ground", body, local)
+
+    def vector_to_ground(self, frame, vec):
+        if frame == "ground":  # handed back unchanged without touching the model
+            return self._inner.vector_to_ground(frame, vec)
+        return self._call((frame, tuple(vec)), "vector_to_ground", frame, vec)
+
+    def point_jacobian(self, body, local, coordinates, step):
+        key = (body, tuple(local), tuple(coordinates), step)
+        return self._call(key, "point_jacobian", body, local, coordinates, step)
+
+
+def _replaying(factory: Callable[[], KinematicsBackend]) -> Callable[[], KinematicsBackend]:
+    """``factory``, with every backend it makes sharing one memory of call sequences."""
+    root = _Step()
+    return lambda: _ReplayBackend(factory(), root)
 
 
 # ====================================================================== the report
@@ -389,13 +491,24 @@ def _peak_and_stroke(summary) -> tuple[Q, Q]:
     )
 
 
-def _refinement_section(case: Case, factory, coarse: RunResult | None = None) -> list[str]:
+def _fine_run(model_file: Path, case: Case, factor: int) -> RunResult:
+    """The refined sweep on its own copy of the model, for another process."""
+    from griplab.osim.backend import OpenSimBackend
+    from griplab.osim.model import load_model
+
+    lm = load_model(model_file, case.model.sha256, case.model.allow_hash_mismatch)
+    return run_pipeline(_refined(case, factor), OpenSimBackend(lm))
+
+
+def _refinement_section(
+    case: Case, factory, coarse: RunResult | None = None, fine: Mapping[int, RunResult] | None = None
+) -> list[str]:
     coord = case.scope.target_coordinates[0]
     rows: list[Row] = []
     events: list[str] = []
     note = ""
     for factor in REFINEMENT_FACTORS:
-        sens = _sampling_sensitivity(case, factory, factor, coarse=coarse)
+        sens = _sampling_sensitivity(case, factory, factor, coarse=coarse, fine=(fine or {}).get(factor))
         note = sens.note
         label = f"pose sampling x{factor}"
         counts = f"{sens.n_coarse_poses} poses coarse, {sens.n_fine_poses} fine"
@@ -680,7 +793,7 @@ def _header(
     ]
 
 
-def run_report(backend: str, out: Path, model: Path | None = None) -> None:
+def run_report(backend: str, out: Path, model: Path | None = None, *, parallel: bool = False) -> None:
     """Run the sensitivity runs and write the report to ``out`` (markdown, UTF-8).
 
     ``backend`` is "opensim" (the real model: ``cases/first_case_pip_synthetic.json`` and
@@ -688,11 +801,13 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
     then GRIPLAB_MODEL, and hash-checked against the case's pinned hash) or "analytic" (the analytic
     fixture case, and the same case with a PIP_flex 0-90 deg sweep; no model). Raises GripLabError
     (INVALID_INPUT for an unknown backend or an unsafe ``out``, the CLI's model errors otherwise)
-    before anything is written.
+    before anything is written. ``parallel`` runs the refined sweeps of the real model in processes of
+    their own; every run has a fresh model either way, so the report is the same.
     """
     if backend not in BACKENDS:
         raise GripLabError(Reason.INVALID_INPUT, f"backend must be one of {BACKENDS}, got {backend!r}", "backend")
     out = Path(out).resolve()
+    model_file: Path | None = None
     if backend == "analytic":
         from griplab.core.analytic import PlanarFinger
 
@@ -724,8 +839,19 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         ]
     base = _probe(single, factory)  # the one default run of the single-pose case
     header = _header(backend, backend_source, single, sweep, model_lines, files)
-    derivative = _derivative_step_section(single, factory, base)
-    default_sweep = run_pipeline(sweep, factory())  # shared by the two sections that need it
+    pool = ProcessPoolExecutor(len(REFINEMENT_FACTORS)) if parallel and model_file else None
+    try:
+        futures = {f: pool.submit(_fine_run, model_file, sweep, f) for f in REFINEMENT_FACTORS} if pool else {}
+        # fresh runs: its 5e-06 row checks that the default pair is reproduced
+        derivative = _derivative_step_section(single, factory, base)
+        factory = _replaying(factory)
+        default_sweep = run_pipeline(sweep, factory())  # shared by the two sections that need it
+        thresholds = _threshold_sections(sweep, factory, default_run=default_sweep)
+        physical = _physical_section(single, factory, base)
+        fine = {f: future.result() for f, future in futures.items()}
+    finally:
+        if pool:
+            pool.shutdown()
     text = "\n".join(
         [
             *header,
@@ -735,11 +861,11 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
             "means the answer depends on a numerical choice, not on the hand or the actuator.",
             "",
             *derivative,
-            *_refinement_section(sweep, factory, coarse=default_sweep),
-            *_threshold_sections(sweep, factory, default_run=default_sweep),
+            *_refinement_section(sweep, factory, coarse=default_sweep, fine=fine),
+            *thresholds,
             "## Physical-assumption sensitivity",
             "",
-            *_physical_section(single, factory, base),
+            *physical,
         ]
     )
     try:

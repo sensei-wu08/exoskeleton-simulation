@@ -20,6 +20,9 @@ needs_opensim_import = pytest.mark.skipif(
     reason="opensim is not importable here, so the 'opensim present, model unset/present' scenarios cannot be exercised",
 )
 
+# One worker under xdist: `child_runs` starts every throwaway run once per process that uses it.
+pytestmark = pytest.mark.xdist_group("opensim_gate")
+
 CONFTEST = Path(__file__).with_name("conftest.py")
 
 PYTEST_INI = "[pytest]\nmarkers =\n    opensim: needs opensim\n"
@@ -78,7 +81,7 @@ def _run(tmp_path, *args, model=None, parent=None):
     (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_dummy.py").write_text(DUMMY)
     env = _child_env(parent) if model is None else _child_env(parent, GRIPLAB_MODEL=str(model))
-    return _pytest_child(tmp_path, args, env)
+    return tmp_path, args, env
 
 
 # Settings an outer run might carry, given to the "leaked" scenarios as their parent environment.
@@ -91,10 +94,34 @@ LEAKED = {
 }
 
 
+class _ChildRuns(dict):
+    """name -> future of that scenario's child pytest run.
+
+    Scenarios that come out as the same invocation (same arguments, environment and folder
+    contents) share one child. That is what a "leaked" scenario is when nothing leaks; one leaked
+    variable makes its environment differ, so it gets its own run.
+    """
+
+    def __init__(self, scenarios, folder_for, pool):
+        super().__init__()
+        self.scenarios, self.folder_for, self.pool = scenarios, folder_for, pool
+        self.started = {}
+
+    def __missing__(self, name):
+        runner, args, kwargs = self.scenarios[name]
+        cwd, argv, env = runner(self.folder_for(name), *args, **kwargs)
+        files = {p.relative_to(cwd).as_posix(): p.read_bytes() for p in cwd.rglob("*") if p.is_file()}
+        key = (tuple(argv), tuple(sorted(env.items())), tuple(sorted(files.items())))
+        if key not in self.started:
+            self.started[key] = self.pool.submit(_pytest_child, cwd, argv, env)
+        self[name] = self.started[key]
+        return self[name]
+
+
 @pytest.fixture(scope="module")
 def child_runs(tmp_path_factory):
-    """Every throwaway pytest run of this module, started together: each only reads its own folder
-    and is given its own environment, so none of them touches os.environ."""
+    """The throwaway pytest runs of this module. Each only reads its own folder and is given its
+    own environment, so none of them touches os.environ. They are all started together."""
     parent = {**os.environ, **LEAKED}
     missing = tmp_path_factory.mktemp("missing")
     scenarios = {
@@ -114,10 +141,10 @@ def child_runs(tmp_path_factory):
         },
     }
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return {
-            name: pool.submit(runner, missing if name == "missing" else tmp_path_factory.mktemp(name), *args, **kwargs)
-            for name, (runner, args, kwargs) in scenarios.items()
-        }
+        runs = _ChildRuns(scenarios, lambda name: missing if name == "missing" else tmp_path_factory.mktemp(name), pool)
+        for name in scenarios:
+            runs[name]
+        yield runs
 
 
 @needs_opensim_import
@@ -148,7 +175,7 @@ def _run_present(tmp_path):
     (tmp_path / "test_ok.py").write_text(
         "import pytest\n\n@pytest.mark.opensim\ndef test_runs(model_path):\n    assert model_path.name == 'fake.osim'\n"
     )
-    return _pytest_child(tmp_path, ["--require-opensim"], _child_env(GRIPLAB_MODEL=str(model)))
+    return tmp_path, ["--require-opensim"], _child_env(GRIPLAB_MODEL=str(model))
 
 
 @needs_opensim_import
@@ -170,7 +197,7 @@ def _run_unmarked(tmp_path, *args, parent=None):
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
     (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_unmarked.py").write_text(UNMARKED_DUMMY)
-    return _pytest_child(tmp_path, args, _child_env(parent))
+    return tmp_path, args, _child_env(parent)
 
 
 def test_unmarked_model_path_user_skips_without_flag(child_runs):
@@ -206,7 +233,7 @@ def _run_with_stub(tmp_path, *args, parent=None):
     shutil.copy(CONFTEST, work / "conftest.py")
     (work / "pytest.ini").write_text(PYTEST_INI)
     (work / "test_dummy.py").write_text(DUMMY)
-    return _pytest_child(work, args, _child_env(parent, PYTHONPATH=str(stub_dir)))
+    return work, args, _child_env(parent, PYTHONPATH=str(stub_dir))
 
 
 def test_stubbed_opensim_import_failure_skips_without_flag(child_runs):
@@ -253,7 +280,7 @@ def _run_session(tmp_path, *args, parent=None):
     shutil.copy(CONFTEST, tmp_path / "conftest.py")
     (tmp_path / "pytest.ini").write_text(PYTEST_INI)
     (tmp_path / "test_session.py").write_text(SESSION_DUMMY)
-    return _pytest_child(tmp_path, args, _child_env(parent))
+    return tmp_path, args, _child_env(parent)
 
 
 def test_session_fixture_users_skip_without_flag(child_runs):

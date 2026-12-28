@@ -16,8 +16,10 @@ from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import Check, Feasibility, GripLabError, Outcome, Reason
 from griplab.pipeline import per_pose_rows, run_pipeline
-from fixtures.helpers import run_cli_analytic
+from fixtures.helpers import cache_git_identity, run_cli_analytic  # noqa: F401
 from fixtures.planar import make_endpoints_coincident, planar_sweep_raw, raw_analytic
+
+pytestmark = pytest.mark.usefixtures("cache_git_identity")
 
 NO_FEASIBLE = "COMPLETED, NO FEASIBLE CANDIDATE:"
 # Generous ratings: every pose and the whole motion are feasible.

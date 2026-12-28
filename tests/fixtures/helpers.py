@@ -1,9 +1,22 @@
 """Test helpers shared by more than one test module (one copy each)."""
+import functools
 import json
+
+import pytest
 
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.states import GripLabError, Reason, Source
+from griplab.osim import environment
+
+
+@pytest.fixture(scope="module")
+def cache_git_identity():
+    """One ``git`` call per argument list in a module, not two subprocesses per run. Import it and
+    name it in ``pytestmark``, only where no test changes the repository or patches ``_git``."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(environment, "_git", functools.cache(environment._git))
+        yield
 
 
 class ComputedFinger(PlanarFinger):

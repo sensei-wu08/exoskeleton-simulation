@@ -7,7 +7,6 @@ Geometry used below (planar finger at MCP 0, PIP 30, DIP 20 deg, probed once):
 """
 import copy
 import csv
-import functools
 import json
 import os
 import subprocess
@@ -17,14 +16,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.helpers import BoomFinger, ComputedFinger, SkewedJacobianFinger
+from fixtures.helpers import BoomFinger, ComputedFinger, SkewedJacobianFinger, cache_git_identity  # noqa: F401
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import load_case, parse_case
 from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
-from griplab.osim import environment
 from griplab.pipeline import coupled_reasons, per_pose_rows, run_pipeline
 from griplab.core.sweep import series_rows
 from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256
@@ -34,14 +32,7 @@ POSE = {"MCP2_flex": 0, "PIP_flex": 30, "DIP_flex": 20}
 TARGETS = ["PIP_flex", "DIP_flex"]
 COUPLED_REASON = "coupled solver: candidates are solved together, not compared"
 
-
-@pytest.fixture(scope="module", autouse=True)
-def _cache_git_identity():
-    """One ``git`` call per argument list in this module, not two subprocesses per run. No test
-    here changes the repository or patches ``_git``."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(environment, "_git", functools.cache(environment._git))
-        yield
+pytestmark = pytest.mark.usefixtures("cache_git_identity")
 
 
 def cand(cid, a_body, a_pt, b_body, b_pt, direction="both"):
@@ -106,6 +97,13 @@ def test_pipeline_coupled_planar():  # G9.6
     assert f == pytest.approx(np.linalg.solve(R, tau), rel=1e-6)
     assert s.diagnostics == () and s.feasibility is Feasibility.FEASIBLE
     assert max(abs(r) for r in s.residual_Nm) <= 1e-9
+
+
+def test_a_coupled_run_without_scipy_fails_instead_of_reporting_unsolved_poses(monkeypatch):
+    monkeypatch.setitem(sys.modules, "scipy.optimize", None)  # importing it now raises
+    run = run_pipeline(coupled_analytic_case(), PlanarFinger())
+    assert run.execution is Execution.FAILED and run.poses == []
+    assert any("ModuleNotFoundError" in line for line in run.logs)
 
 
 def test_coupled_matrix_rows_follow_the_target_order_not_the_backend_order():

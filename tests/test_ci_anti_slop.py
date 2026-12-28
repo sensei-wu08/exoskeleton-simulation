@@ -1,7 +1,10 @@
 """scripts/ci_anti_slop.py, run against real temporary git repositories."""
+import hashlib
+import os
 import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -38,18 +41,25 @@ BASE_FILES = {
 }
 
 
-def _git(repo: Path, *args: str, stdin: bytes = b"") -> None:
-    subprocess.run(["git", *args], cwd=repo, input=stdin, capture_output=True, check=True)
+def _git(repo: Path, *args: str, env: dict | None = None) -> None:
+    subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, check=True)
 
 
 class Repo:
-    """A git repository whose commits are written by one ``git fast-import`` each (no checkout)."""
+    """A real git repository whose commits are written straight into ``.git``: no process per commit.
+
+    The loose objects and branch files are the ones ``git fast-import`` would make, so every commit
+    has the same ID. Only ``init`` and ``checkout`` run git.
+    """
 
     def __init__(self, path: Path):
         self.path = path
         self.current = "main"
-        _git(path, "init", "-q", "-b", "main", "--template=")
-        _git(path, "config", "core.ignorecase", "false")  # keep the case of every path as written
+        self._branches: dict[str, tuple[str, dict[str, bytes]]] = {}  # name -> (commit ID, path -> blob ID)
+        formats = {"GIT_DEFAULT_HASH": "sha1", "GIT_DEFAULT_REF_FORMAT": "files"}  # what _commit writes
+        _git(path, "init", "-q", "-b", "main", "--template=", env={**os.environ, **formats})
+        with (path / ".git" / "config").open("a") as config:
+            config.write("[core]\n\tignorecase = false\n")  # keep the case of every path as written
         self.branch("main", BASE_FILES, start=None)
 
     def branch(self, name: str, files: dict, start: str | None = "main") -> None:
@@ -62,16 +72,46 @@ class Repo:
 
     def _commit(self, files: dict, parent: str | None) -> None:
         """Bytes are kept as they are; None deletes the file."""
-        ref = f"refs/heads/{self.current}"
-        stream = [f"commit {ref}\ncommitter t <t@example.invalid> 0 +0000\ndata 0\n".encode()]
-        stream += [f"from refs/heads/{parent}^0\n".encode()] if parent else []
+        parent_id, blobs = self._branches[parent] if parent else (None, {})
+        blobs = dict(blobs)
         for name, content in files.items():
             if content is None:
-                stream.append(f"D {name}\n".encode())
-                continue
-            data = content if isinstance(content, bytes) else content.encode("utf-8")
-            stream.append(f"M 644 inline {name}\ndata {len(data)}\n".encode() + data + b"\n")
-        _git(self.path, "fast-import", "--quiet", "--force", stdin=b"".join(stream))
+                del blobs[name]
+            else:
+                blobs[name] = self._object(b"blob", content if isinstance(content, bytes) else content.encode("utf-8"))
+        who = "t <t@example.invalid> 0 +0000"
+        lines = [f"tree {self._tree(blobs).hex()}", *([f"parent {parent_id}"] if parent_id else [])]
+        lines += [f"author {who}", f"committer {who}", "", ""]
+        commit_id = self._object(b"commit", "\n".join(lines).encode()).hex()
+        ref = self.path / ".git" / "refs" / "heads" / self.current
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        ref.write_bytes(f"{commit_id}\n".encode())
+        self._branches[self.current] = (commit_id, blobs)
+
+    def _tree(self, blobs: dict[str, bytes]) -> bytes:
+        entries: dict[str, bytes] = {}
+        folders: dict[str, dict[str, bytes]] = {}
+        for name, blob in blobs.items():
+            head, slash, rest = name.partition("/")
+            if slash:
+                folders.setdefault(head, {})[rest] = blob
+            else:
+                entries[head] = b"100644 " + head.encode() + b"\0" + blob
+        assert not entries.keys() & folders.keys(), "a path cannot be both a file and a folder"
+        for folder, inside in folders.items():
+            entries[folder + "/"] = b"40000 " + folder.encode() + b"\0" + self._tree(inside)
+        # git orders the entries by name, a folder as if its name ended in "/"
+        return self._object(b"tree", b"".join(entries[key] for key in sorted(entries, key=str.encode)))
+
+    def _object(self, kind: bytes, data: bytes) -> bytes:
+        """Store one loose object and return its binary ID."""
+        raw = kind + b" %d\0" % len(data) + data
+        digest = hashlib.sha1(raw, usedforsecurity=False).digest()
+        path = self.path / ".git" / "objects" / digest.hex()[:2] / digest.hex()[2:]
+        if not path.exists():
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(zlib.compress(raw, 1))
+        return digest
 
     def checkout(self) -> None:
         _git(self.path, "checkout", "-q", "-f", self.current)

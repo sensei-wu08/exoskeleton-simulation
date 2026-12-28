@@ -704,11 +704,25 @@ def test_body_frame_sweep_declares_no_reference():
     assert ground.load.force_frame == "ground" and ground.model.reference_sha256 is not None
 
 
+def _real_sweep(lm, case_name):
+    from model_helpers import backend_for, model_copy
+
+    case = load_case(REPO / "cases" / case_name)
+    return case, run_pipeline(case, backend_for(lm, model_copy(lm)))
+
+
+@pytest.fixture(scope="module")
+def ground_sweep(lm):
+    """(case, run) of the ground-frame PIP sweep on a private copy of the model, run once for the
+    tests below. Read-only. None when gated under --require-opensim, like `lm`."""
+    return None if lm is None else _real_sweep(lm, "first_case_pip_sweep.json")
+
+
 @pytest.mark.opensim
-def test_real_model_pip_dorsal_flips_between_60_and_90(tmp_path, model_path, fresh_backend):
-    case = load_case(REPO / "cases" / "first_case_pip_sweep.json")
+@pytest.mark.xdist_group("ground_sweep")
+def test_real_model_pip_dorsal_flips_between_60_and_90(tmp_path, model_path, ground_sweep):
+    case, run = ground_sweep
     assert case.load.force_frame == "ground"
-    run = run_pipeline(case, fresh_backend)
     assert run.execution.value == "completed" and not run.partial
     (s,) = run.summaries
     assert s.n_poses == 20 and s.n_failed == 0
@@ -724,12 +738,9 @@ def test_real_model_pip_dorsal_flips_between_60_and_90(tmp_path, model_path, fre
 
 
 @pytest.mark.opensim
-def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm):
-    from model_helpers import backend_for, model_copy
-
-    def pip_torques(case_name):
-        case = load_case(REPO / "cases" / case_name)
-        run = run_pipeline(case, backend_for(lm, model_copy(lm)))
+@pytest.mark.xdist_group("ground_sweep")
+def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm, ground_sweep):
+    def pip_torques(case, run):
         assert not run.partial
         i = case.scope.demand_coordinates.index("PIP_flex")
         taus = [p.demand.holding_Nm[i] for p in run.poses if p.pose_id.startswith("grid")]
@@ -737,8 +748,8 @@ def test_body_frame_sweep_differs_from_ground_sweep(tmp_path, model_path, lm):
                            environment={}, reference=resolve_reference(case))
         return taus, rep["load"]["force_frame"], run
 
-    body, body_frame, body_run = pip_torques("first_case_pip_sweep_bodyload.json")
-    ground, ground_frame, _ = pip_torques("first_case_pip_sweep.json")
+    body, body_frame, body_run = pip_torques(*_real_sweep(lm, "first_case_pip_sweep_bodyload.json"))
+    ground, ground_frame, _ = pip_torques(*ground_sweep)
     assert body_frame == "Iphalanx3" and ground_frame == "ground"
     assert len(body) == len(ground) == 19
     assert max(body) - min(body) <= 1e-9

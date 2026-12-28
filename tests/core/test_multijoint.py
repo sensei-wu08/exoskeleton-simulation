@@ -7,6 +7,8 @@ a different optimal vertex on another platform.
 import itertools
 import json
 import math
+import subprocess
+import sys
 from dataclasses import replace
 
 import numpy as np
@@ -350,6 +352,11 @@ def test_evaluate_coupled_calls_an_in_tolerance_set_feasible():
         [geo("a"), geo("b", r=(0.0, 0.0))], [cand("a"), cand("b")],
     )
     assert s.status == "exact" and s.feasibility is Feasibility.FEASIBLE
+
+
+def test_importing_the_solver_does_not_load_scipy():
+    code = "import sys, griplab.core.multijoint; sys.exit('scipy' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
 
 
 def test_a_failed_solve_has_its_own_reason_everywhere(monkeypatch):

@@ -94,7 +94,7 @@ def _hold_in_child(name: str, **env: str) -> subprocess.Popen:
 
 
 def test_mutex_excludes_another_process_and_frees_when_it_dies(tmp_path):
-    name = f"orca-test-{tmp_path.name}"
+    name = f"orca-test-{os.getpid()}-{tmp_path.name}"
     # Another worktree has its own temporary folder; the lock must not depend on it.
     child = _hold_in_child(name, TMP=str(tmp_path), TEMP=str(tmp_path), TMPDIR=str(tmp_path))
     try:

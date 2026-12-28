@@ -35,7 +35,7 @@ def opensim_text(lm, tmp_path_factory) -> str:
     if lm is None:  # --require-opensim without a model: the test bodies are already failures
         return ""
     out = tmp_path_factory.mktemp("opensim-report") / "s.md"
-    run_report(backend="opensim", out=out, model=lm.path)
+    run_report(backend="opensim", out=out, model=lm.path, parallel=True)
     return read(out)
 
 
@@ -314,6 +314,7 @@ def test_script_wrapper_reports_an_error_with_a_nonzero_exit(tmp_path):
 
 
 @pytest.mark.opensim
+@pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
 def test_sensitivity_report_on_the_real_model(opensim_text):
     text = opensim_text
     assert "## Numerical sensitivity" in text and "## Physical-assumption sensitivity" in text
@@ -327,6 +328,7 @@ def test_sensitivity_report_on_the_real_model(opensim_text):
 
 
 @pytest.mark.opensim
+@pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
 def test_report_does_not_print_an_absolute_model_path(opensim_text, lm):
     text, model_path = opensim_text, lm.path
     assert ":\\" not in text and "/Users/" not in text
@@ -379,3 +381,120 @@ def test_script_help_says_an_existing_out_file_is_overwritten():
     )
     assert done.returncode == 0
     assert "overwritten" in " ".join(done.stdout.split())
+
+
+# ------------------------------------------------------------------ repeated runs
+
+
+def _counting_finger():
+    asked = []
+
+    class Counting(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            asked.append("set_pose")
+            return super().set_pose(values_rad, check_range=check_range)
+
+        def point_jacobian(self, body, local, coordinates, step):
+            asked.append("jacobian")
+            return super().point_jacobian(body, local, coordinates, step)
+
+    return Counting, asked
+
+
+def test_a_run_that_repeats_an_earlier_one_asks_the_backend_nothing():
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    stricter = sensitivity._with_tolerances(sweep, residual_Nm=1e-8)
+    heavier = sensitivity._with_load(sweep, force_N=tuple(2 * f for f in sweep.load.force_N))
+    fresh = [run_pipeline(c, PlanarFinger()) for c in (sweep, stricter, heavier)]
+    counting, asked = _counting_finger()
+    factory = sensitivity._replaying(counting)
+    first = run_pipeline(sweep, factory())
+    n_first = len(asked)
+    assert n_first > 0 and first.poses == fresh[0].poses
+    for case, expected in zip((sweep, stricter, heavier), fresh):
+        assert run_pipeline(case, factory()).poses == expected.poses
+    assert len(asked) == n_first
+
+
+@pytest.mark.parametrize("change", ["attachment", "step"])
+def test_a_run_that_departs_from_an_earlier_one_gives_the_backend_every_call(change):
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    other = {
+        "attachment": sensitivity._with_attachment(sweep, "B", 0, sensitivity.POSITION_STEP_M),
+        "step": sensitivity._with_tolerances(sweep, steps_rad=(2e-4, 1e-4)),
+    }[change]
+    counting, asked = _counting_finger()
+    run_pipeline(other, counting())
+    alone = list(asked)
+    factory = sensitivity._replaying(counting)
+    run_pipeline(sweep, factory())
+    asked.clear()
+    assert run_pipeline(other, factory()).poses == run_pipeline(other, PlanarFinger()).poses
+    assert asked == alone  # calls made from memory are replayed, never dropped
+
+
+def test_a_refused_call_is_refused_again_on_replay():
+    factory = sensitivity._replaying(PlanarFinger)
+    pose = {n: 0.0 for n in PlanarFinger().independent_coordinates()}
+    for _ in range(2):
+        backend = factory()
+        backend.set_pose(pose)
+        with pytest.raises(GripLabError) as ei:
+            backend.set_pose(dict(pose, PIP_flex=100.0))
+        assert ei.value.reason is Reason.INVALID_INPUT
+        assert backend.current_pose() == pose
+
+
+POSE_A, POSE_B = {"PIP_flex": 0.1}, {"PIP_flex": 0.2}
+
+
+class _Echo:
+    """A backend whose every answer names the call it was asked, so a mixed-up answer shows."""
+
+    def __init__(self, asked):
+        self.asked = asked
+
+    def __getattr__(self, method):
+        def call(*args, **kwargs):
+            self.asked.append((method, repr(args), repr(kwargs)))
+            return {"answer": self.asked[-1]}
+
+        return call
+
+
+@pytest.mark.parametrize("method, first, second", [
+    ("set_pose", ((POSE_A,), {}), ((POSE_B,), {})),
+    ("set_pose", ((POSE_A,), {"check_range": True}), ((POSE_A,), {"check_range": False})),
+    ("point_in_ground", (("b1", (0, 0, 0)), {}), (("b2", (0, 0, 0)), {})),
+    ("point_in_ground", (("b1", (0, 0, 0)), {}), (("b1", (0, 0, 1)), {})),
+    ("vector_to_ground", (("b1", (0, 0, 1)), {}), (("b2", (0, 0, 1)), {})),
+    ("vector_to_ground", (("b1", (0, 0, 1)), {}), (("b1", (0, 0, 2)), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b2", (0, 0, 0), ("c1",), 1e-5), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b1", (0, 0, 1), ("c1",), 1e-5), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b1", (0, 0, 0), ("c2",), 1e-5), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b1", (0, 0, 0), ("c1",), 5e-6), {})),
+])
+def test_a_call_that_differs_in_one_argument_is_never_answered_from_memory(method, first, second):
+    asked = []
+    factory = sensitivity._replaying(lambda: _Echo(asked))
+    answers = [getattr(factory(), method)(*args, **kwargs) for args, kwargs in (first, second, first)]
+    assert len(asked) == 2 and answers[0] != answers[1] and answers[2] == answers[0]
+
+
+def test_changing_an_answer_does_not_change_what_is_remembered():
+    factory = sensitivity._replaying(lambda: _Echo([]))
+    factory().current_pose()["answer"] = "changed by the caller"
+    assert factory().current_pose()["answer"] != "changed by the caller"
+
+
+def test_a_replayed_run_goes_back_to_the_state_it_saved():
+    factory = sensitivity._replaying(PlanarFinger)
+    zero = {n: 0.0 for n in PlanarFinger().independent_coordinates()}
+    poses = [dict(zero, PIP_flex=0.1), dict(zero, PIP_flex=0.2)]
+    for back_to in (0, 1, 0):
+        backend, states = factory(), []
+        for pose in poses:
+            backend.set_pose(pose)
+            states.append(backend.save_state())
+        backend.restore_state(states[back_to])
+        assert backend.current_pose() == poses[back_to]
