@@ -422,7 +422,7 @@ def test_every_way_of_writing_a_real_test_covers_a_criterion(repo, capsys):
         ("():\n", "():\n    # AC-7\n", False),
         ("def test_old_ac_7():\n", "@pytest.mark.usefixtures('y')\ndef test_old_ac_7():\n    # AC-7\n", True),
     ],
-    ids=["comment-only", "old-number", "new-assertion", "new-code", "decorator", "comment", "new-decorator-and-comment"],
+    ids=["comment-only", "old-number", "new-assertion", "new-code", "decorator", "comment", "decorator-and-comment"],
 )
 def test_an_earlier_test_covers_a_criterion_only_with_new_code_and_an_added_number(repo, old, new, covered):
     source = "def test_old_ac_7():\n    '''AC-7 of an earlier spec.'''\n    # AC-7 again\n    assert f()\n"
