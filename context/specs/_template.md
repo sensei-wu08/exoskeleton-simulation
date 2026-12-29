@@ -6,8 +6,8 @@ File name: `context/specs/<slug>.md`, for the branch `feat/<slug>`, `fix/<slug>`
 
 ## Acceptance Criteria
 
-Number them. On a `feat/` branch every `AC-#` must appear in the name, docstring or a comment of a
-test that the same PR adds.
+Number them. On a `feat/` branch every `AC-#` must be on an added line in the name, docstring or
+inner comment of a test that pytest runs, that asserts, and whose code is new in the same PR.
 
 - **AC-1**: <given this input, the result is that; include the unit and the state or reason>
 - **AC-2**: <what happens when an input is unknown, missing or out of range>
