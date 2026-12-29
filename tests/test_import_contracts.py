@@ -1,5 +1,5 @@
 """The "must not import" column of the Layers table in context/ARCHITECTURE.md is enforced."""
-import ast
+import contextlib
 import os
 import re
 import shutil
@@ -15,97 +15,94 @@ PACKAGE = REPO_ROOT / "src/griplab"
 OUTER = ("results", "pipeline", "reference", "report")
 
 
-def _imports_on_load(node):
-    """Names imported when the module is imported: function bodies and `if TYPE_CHECKING:` do not run."""
-    if isinstance(node, ast.Import):
-        yield from (alias.name for alias in node.names)
-    elif isinstance(node, ast.ImportFrom):
-        base = ".".join(filter(None, ["griplab" if node.level else "", node.module]))
-        yield from (f"{base}.{alias.name}" for alias in node.names)
-    elif isinstance(node, ast.Call):
-        called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-        if called in ("import_module", "__import__") and node.args and isinstance(node.args[0], ast.Constant):
-            name = node.args[0].value
-            yield "griplab" + name if name.startswith(".") else name
-    skipped = []
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-        skipped = node.body if isinstance(node.body, list) else [node.body]
-    elif isinstance(node, ast.If) and getattr(node.test, "attr", getattr(node.test, "id", "")) == "TYPE_CHECKING":
-        skipped = node.body
-    for child in ast.iter_child_nodes(node):
-        if child not in skipped:
-            yield from _imports_on_load(child)
+# The recorder finds nothing, so it changes no import, and it also sees those that fail and are caught.
+PROBE = """
+import importlib, sys
+asked = set()
+class Recorder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name.split(".")[0] == "opensim" or f"{name}.".startswith("griplab.osim."):
+            asked.add(name)
+sys.meta_path.insert(0, Recorder)
+importlib.import_module(sys.argv[1])
+print(chr(10) + "asked:", *sorted(asked))
+"""
 
 
-def _opensim_on_load(source):
-    return [n for n in _imports_on_load(ast.parse(source)) if re.match(r"(opensim|griplab\.osim)(\.|$)", n)]
-
-
-@pytest.mark.parametrize("source", [
-    "import opensim",
-    "import griplab.osim.model",
-    "from griplab import osim",
-    "from griplab.osim.model import load_model",
-    "from . import osim",
-    "from .osim import model",
-    "if flag:\n    import opensim",
-    "try:\n    import opensim\nexcept ImportError:\n    pass",
-    "class A:\n    import opensim",
-    "if TYPE_CHECKING:\n    pass\nelse:\n    import opensim",
-    'importlib.import_module("opensim")',
-    'x = __import__("opensim")',
-    'import_module(".osim", "griplab")',
-    'def f(x=importlib.import_module("opensim")):\n    pass',
-])
-def test_an_import_that_runs_on_load_is_found(source):
-    """AC-3."""
-    assert _opensim_on_load(source)
-
-
-@pytest.mark.parametrize("source", [
-    "def f():\n    import opensim",
-    "async def f():\n    from griplab import osim",
-    "class A:\n    def f(self):\n        import opensim",
-    'f = lambda: importlib.import_module("opensim")',
-    "if TYPE_CHECKING:\n    import opensim",
-    "if typing.TYPE_CHECKING:\n    from griplab import osim",
-    "from griplab import doctor\nimport opensimulator",
-])
-def test_an_import_that_does_not_run_on_load_is_allowed(source):
-    """AC-3."""
-    assert _opensim_on_load(source) == []
-
-
-@pytest.mark.parametrize("module", ["cli.py", "sensitivity.py"])
-def test_cli_and_sensitivity_do_not_load_opensim_on_import(module):
-    """AC-3."""
-    assert _opensim_on_load((PACKAGE / module).read_text(encoding="utf-8")) == []
+def _asked_on_import(module, path):
+    """What importing ``module`` from ``path`` in a fresh process asks for of OpenSim and griplab.osim."""
+    done = subprocess.run(
+        [sys.executable, "-c", PROBE, module], cwd=path, env={**os.environ, "PYTHONPATH": str(path)},
+        capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return next(line for line in done.stdout.splitlines() if line.startswith("asked:")).split()[1:]
 
 
 @pytest.fixture(scope="module")
-def lint(tmp_path_factory):
-    """Run the repository's contracts on one copy of the package, with code appended to some modules."""
-    pytest.importorskip("importlinter", reason="import-linter is in the quality group (CI job ci-quality)")
+def package_copy(tmp_path_factory):
     copy = tmp_path_factory.mktemp("contracts")
     shutil.copytree(PACKAGE, copy / "griplab", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(REPO_ROOT / "pyproject.toml", copy)
-    config = tomllib.loads((copy / "pyproject.toml").read_text(encoding="utf-8"))
+    return copy
+
+
+@contextlib.contextmanager
+def _appended(copy, added):
+    """``added`` is {module path: code}, appended to those modules of the copy for the block."""
+    originals = {path: (copy / "griplab" / path).read_text(encoding="utf-8") for path in added}
+    try:
+        for path, code in added.items():
+            (copy / "griplab" / path).write_text(f"{originals[path]}\n{code}\n", encoding="utf-8")
+        yield
+    finally:
+        for path, text in originals.items():
+            (copy / "griplab" / path).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("module", ["griplab.cli", "griplab.sensitivity"])
+def test_cli_and_sensitivity_do_not_load_opensim_on_import(module):
+    """AC-3."""
+    assert _asked_on_import(module, PACKAGE.parent) == []
+
+
+def test_the_probe_sees_the_imports_that_run(package_copy):
+    """AC-3."""
+    added = {
+        "cli.py": """import importlib
+try:
+    import opensim
+except ImportError:
+    pass
+def _helper():
+    import griplab.osim.audit
+_helper()
+importlib.import_module(name=".".join(["griplab", "osim", "component"]))""",
+        "sensitivity.py": "def _never_called():\n    import opensim\n    import griplab.osim.audit",
+    }
+    with _appended(package_copy, added):
+        ran = _asked_on_import("griplab.cli", package_copy)
+        not_run = _asked_on_import("griplab.sensitivity", package_copy)
+    assert {"opensim", "griplab.osim.audit", "griplab.osim.component"} <= set(ran)
+    assert not_run == []
+
+
+@pytest.fixture(scope="module")
+def lint(package_copy):
+    """Run the repository's contracts on the copy of the package, with code appended to some modules."""
+    pytest.importorskip("importlinter", reason="import-linter is in the quality group (CI job ci-quality)")
+    config = tomllib.loads((package_copy / "pyproject.toml").read_text(encoding="utf-8"))
     ids = {c["name"]: c["id"] for c in config["tool"]["importlinter"]["contracts"]}
 
     def run(added):
-        """``added`` is {module path: code}. Returns the exit code, the broken triples and the output."""
-        originals = {path: (copy / "griplab" / path).read_text(encoding="utf-8") for path in added}
-        try:
-            for path, code in added.items():
-                (copy / "griplab" / path).write_text(f"{originals[path]}\n{code}\n", encoding="utf-8")
+        """``added`` as for ``_appended``. Returns the exit code, the broken triples and the output."""
+        with _appended(package_copy, added):
             done = subprocess.run(
                 [sys.executable, "-c", "from importlinter.cli import lint_imports_command as c; c()", "--no-cache"],
-                cwd=copy, env={**os.environ, "PYTHONPATH": str(copy), "PYTHONIOENCODING": "utf-8", "COLUMNS": "200"},
-                capture_output=True, encoding="utf-8", timeout=120, check=False,
+                cwd=package_copy, capture_output=True, encoding="utf-8", timeout=120, check=False,
+                env={**os.environ, "PYTHONPATH": str(package_copy), "PYTHONIOENCODING": "utf-8", "COLUMNS": "200"},
             )
-        finally:
-            for path, text in originals.items():
-                (copy / "griplab" / path).write_text(text, encoding="utf-8")
         broken, contract = set(), None
         for line in done.stdout.splitlines():
             contract = ids.get(line.strip(), contract)
@@ -137,6 +134,12 @@ def test_allowed_imports_keep_every_contract(lint, added):
         {"core/units.py": "import griplab.reference, griplab.sensitivity, griplab.doctor"},
         {("core-no-orchestration", "griplab.core", f"griplab.{m}") for m in ("reference", "sensitivity", "doctor")},
         id="core",
+    ),
+    # core.compare and core.sweep may import results, so the core contract cannot see beyond it.
+    pytest.param(
+        {"results.py": "import griplab.reference, griplab.sensitivity, griplab.doctor"},
+        {("results-no-orchestration", "griplab.results", f"griplab.{m}") for m in ("reference", "sensitivity", "doctor")},
+        id="results",
     ),
     pytest.param(
         {f"{m}.py": "import opensim" for m in (*OUTER, "cli", "sensitivity")},
