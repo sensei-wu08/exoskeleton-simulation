@@ -30,7 +30,7 @@ After stage 4, a pose that matches the first case is also checked against the pr
 |---|---|---|
 | `src/griplab/core/` | Pure NumPy/SciPy maths, no file output | `opensim`, `griplab.osim`, `griplab.cli`, `griplab.pipeline`, `griplab.report`, `griplab.reference`, `griplab.sensitivity`, `griplab.doctor` |
 | `src/griplab/osim/` | Everything that touches OpenSim; `opensim` is imported lazily | - |
-| `src/griplab/results.py` | Plain run-record dataclasses | `opensim`, `griplab.osim` |
+| `src/griplab/results.py` | Plain run-record dataclasses | `opensim`, `griplab.osim`, `griplab.cli`, `griplab.pipeline`, `griplab.report`, `griplab.reference`, `griplab.sensitivity`, `griplab.doctor` |
 | `src/griplab/pipeline.py` | Runs the stages through the backend protocol in `core/backend.py` | `opensim`, `griplab.osim` |
 | `src/griplab/{reference,report}.py` | Reference check, result bundle | `opensim`, `griplab.osim` |
 | `src/griplab/sensitivity.py` | Sensitivity report | `opensim` directly; `griplab.osim` at module level |
@@ -38,7 +38,7 @@ After stage 4, a pose that matches the first case is also checked against the pr
 
 `lint-imports` (contracts in `pyproject.toml`) enforces this table, also through other modules except
 where it says directly. It cannot tell module level from a function body:
-`tests/test_import_contracts.py` checks that for `cli.py` and `sensitivity.py`.
+`tests/test_import_contracts.py` imports `cli.py` and `sensitivity.py` in fresh processes to check that.
 
 `core/compare.py` and `core/sweep.py` do import the run records from `griplab.results`. That is
 existing code, kept as it is; do not add more imports from `core` to the modules above it.

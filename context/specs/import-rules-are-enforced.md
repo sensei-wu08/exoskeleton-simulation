@@ -6,13 +6,13 @@ slip into code that has to run without it.
 
 ## Acceptance Criteria
 
-- **AC-1**: an added forbidden import makes `lint-imports` exit 1 and name the broken contract: core to
-  `reference`, `sensitivity` or `doctor`; `results`, `pipeline`, `reference` or `report` to `opensim` or
+- **AC-1**: an added forbidden import makes `lint-imports` exit 1 and name the broken contract: core or `results`
+  to `reference`, `sensitivity` or `doctor`; `results`, `pipeline`, `reference` or `report` to `opensim` or
   `griplab.osim`, also through another module; `cli` or `sensitivity` to `opensim` directly.
 - **AC-2**: the unchanged package keeps every contract, as do `griplab.osim` imported inside a function of
   `cli` or `sensitivity`, `core.compare` with `results` and `pipeline` with `core.solver1d`.
-- **AC-3**: an import of `opensim` or `griplab.osim` that runs when `cli.py` or `sensitivity.py` is imported
-  fails a test; one inside a function or under `if TYPE_CHECKING:` does not.
+- **AC-3**: importing `cli.py` or `sensitivity.py` in a fresh process asks for neither `opensim` nor
+  `griplab.osim`, however an import that runs is written; a function that is not called asks for nothing.
 
 ## Files to Read
 
@@ -24,7 +24,7 @@ slip into code that has to run without it.
 
 - `lint-imports`: every contract kept
 - `pytest tests/test_import_contracts.py`: passes; without import-linter the tool cases are skipped
-- `pytest --require-opensim`: 0 failed; of the new file, only the five tool cases skip without import-linter (they run in `ci-quality`)
+- `pytest --require-opensim`: 0 failed; of the new file, only the six tool cases skip without import-linter (they run in `ci-quality`)
 - Shipped-case numbers: unchanged (no change under `src/`)
 
 ## Property Invariants (Hypothesis)

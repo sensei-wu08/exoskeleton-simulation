@@ -70,11 +70,9 @@ def test_cli_and_sensitivity_do_not_load_opensim_on_import(module):
 def test_the_probe_sees_the_imports_that_run(package_copy):
     """AC-3."""
     added = {
-        "cli.py": """import importlib
-try:
+        "cli.py": """import contextlib, importlib
+with contextlib.suppress(ImportError):
     import opensim
-except ImportError:
-    pass
 def _helper():
     import griplab.osim.audit
 _helper()
@@ -83,9 +81,8 @@ importlib.import_module(name=".".join(["griplab", "osim", "component"]))""",
     }
     with _appended(package_copy, added):
         ran = _asked_on_import("griplab.cli", package_copy)
-        not_run = _asked_on_import("griplab.sensitivity", package_copy)
+        assert _asked_on_import("griplab.sensitivity", package_copy) == []
     assert {"opensim", "griplab.osim.audit", "griplab.osim.component"} <= set(ran)
-    assert not_run == []
 
 
 @pytest.fixture(scope="module")
@@ -117,8 +114,7 @@ def lint(package_copy):
 @pytest.mark.parametrize("added", [
     pytest.param({}, id="unchanged"),
     pytest.param({
-        "cli.py": "def _probe():\n    import griplab.osim.model",
-        "sensitivity.py": "def _probe():\n    import griplab.osim.model",
+        **{f"{m}.py": "def _probe():\n    import griplab.osim.model" for m in ("cli", "sensitivity")},
         "core/compare.py": "import griplab.results",
         "pipeline.py": "import griplab.core.solver1d",
     }, id="allowed"),
