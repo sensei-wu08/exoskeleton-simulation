@@ -366,7 +366,7 @@ def test_only_a_real_test_covers_a_criterion(repo, capsys):
         "loose comment": "# AC-0\n\n\ndef test_n():\n    assert f()\n",
         "comment above a def": "# AC-0\n" + "def test_n():\n    assert f()\n",
         "helper function": "def check():\n" + BODY,
-        "nested function": "def test_n():\n    def test_inner():\n        assert f()  # AC-0\n",
+        "nested function": "def build():\n    def test_inner():\n        assert f()  # AC-0\n",
         "other class": "class Helpers:\n" + METHOD,
         "class in other class": "class Helpers:\n    class TestN:\n        def test_n(self):\n            assert f()  # AC-0\n",
         "class with __init__": "class TestN:\n    def __init__(self):\n        pass\n\n" + METHOD,
@@ -411,15 +411,21 @@ def test_every_way_of_writing_a_real_test_covers_a_criterion(repo, capsys):
     assert _uncovered(repo, capsys, cases) == set()
 
 
-@pytest.mark.parametrize(("old", "new", "covered"), [
-    ("    assert f()\n", "    # AC-7\n    assert f()\n", False),
-    ("    assert f()\n", "    assert f()\n\n    assert g()\n", False),  # the number was already there
-    ("    assert f()\n", "    assert f()\n    assert g()  # AC-7\n", True),
-    ("    assert f()\n", "    # AC-7\n    assert f()\n    assert g()\n", True),
-    ("def test_old", "@pytest.mark.parametrize('x', [1])\ndef test_old", False),
-], ids=["comment-only", "old-number", "new-assertion", "new-code-and-comment", "decorator-without-number"])
+@pytest.mark.parametrize(
+    ("old", "new", "covered"),
+    [
+        ("    assert f()\n", "    # AC-7\n    assert f()\n", False),
+        ("    assert f()\n", "    assert f()\n\n    assert g()\n", False),  # the number was already there
+        ("    assert f()\n", "    assert f()\n    assert g()  # AC-7\n", True),
+        ("    assert f()\n", "    # AC-7\n    assert f()\n    assert g()\n", True),
+        ("def test_old", "@pytest.mark.parametrize('x', [1])\ndef test_old", False),
+        ("():\n", "():\n    # AC-7\n", False),
+        ("def test_old_ac_7():\n", "@pytest.mark.usefixtures('y')\ndef test_old_ac_7():\n    # AC-7\n", True),
+    ],
+    ids=["comment-only", "old-number", "new-assertion", "new-code", "decorator", "comment", "new-decorator-and-comment"],
+)
 def test_an_earlier_test_covers_a_criterion_only_with_new_code_and_an_added_number(repo, old, new, covered):
-    source = "def test_old():\n    '''AC-7 of an earlier spec.'''\n    assert f()\n"
+    source = "def test_old_ac_7():\n    '''AC-7 of an earlier spec.'''\n    # AC-7 again\n    assert f()\n"
     repo.branch("base", {"tests/test_earlier.py": source})
     files = {"context/specs/new.md": "- AC-7: d\n", "tests/test_earlier.py": source.replace(old, new)}
     repo.branch("feat/new", files, start="base")

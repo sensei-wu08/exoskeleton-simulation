@@ -275,33 +275,50 @@ def check_spec_file(path: str, head: Commit, added: dict[str, set[int]], *, is_f
     if not wanted:
         return [f"{path} lists no AC-# acceptance criterion"]
     covered: set[int] = set()
+    assertions = Assertions(head)
     for name, source in head.read(name for name in added if name.startswith("tests/")).items():
-        covered |= criteria_named_in(source, added[name])
+        covered |= criteria_named_in(name, source, added[name], assertions)
     return [
-        f"AC-{n} in {path} is not named by any test this pull request adds (name, docstring or comment)"
+        f"AC-{n} in {path} is not covered: a criterion counts only when its number is on an added line in the name, "
+        "docstring or inner comment of a test that pytest collects from a test_*.py or *_test.py file under tests/, "
+        "that asserts something, is not always skipped and gained code in this pull request"
         for n in sorted(wanted - covered)
     ]
 
 
-def criteria_named_in(source: bytes, added: set[int]) -> set[int]:
+def criteria_named_in(path: str, source: bytes, added: set[int], assertions: Assertions) -> set[int]:
     """Criteria on added lines only: every spec numbers from AC-1, so older tests name the same numbers."""
+    name = PurePosixPath(path).name
+    if not (name.startswith("test_") or name.endswith("_test.py")):  # pytest's default files; all are .py here
+        return set()
     try:
-        tree, comments = ast.parse(source), list(comments_in(source))
+        tree = ast.parse(source)
+        comments = {line: text for line, text in comments_in(source) if line in added}
     except (SyntaxError, ValueError, tokenize.TokenError):
         return set()  # a changed file that does not parse is reported by check_added_lines
+    module = Module(path, tree)
+    if always_skipped(pytestmarks(tree.body), module):
+        return set()
     lines = source.decode(errors="replace").splitlines()
-    texts = [text for line, text in comments if line in added]
-    numbers: list[str] = []
-    for test in collectable_tests(tree).values():
+    covered: set[int] = set()
+    for test in counted_tests(tree.body, module):
+        span = range(test.lineno, (test.end_lineno or test.lineno) + 1)
+        doc = range(0)
+        if ast.get_docstring(test) is not None:
+            doc = range(test.body[0].lineno, (test.body[0].end_lineno or test.body[0].lineno) + 1)
+        first = min([test.lineno, *(mark.lineno for mark in test.decorator_list)])
+        if not any(
+            n not in doc and lines[n - 1].strip() and not lines[n - 1].lstrip().startswith("#")
+            for n in added.intersection(range(first, span.stop))
+        ):
+            continue  # only comments or the docstring of an earlier test changed
+        texts = [comments[n] for n in span if n in comments] + [lines[n - 1] for n in doc if n in added]
+        numbers = [number for text in texts for number in _CRITERION.findall(text)]
         if test.lineno in added:
             numbers += _CRITERION_IN_NAME.findall(test.name)
-        if ast.get_docstring(test) is not None:
-            docstring = test.body[0]
-            within = range(docstring.lineno, (docstring.end_lineno or docstring.lineno) + 1)
-            texts += [lines[n - 1] for n in within if n in added]
-    for text in texts:
-        numbers += _CRITERION.findall(text)
-    return {int(number) for number in numbers}
+        if numbers and assertions.made_by(test, module):
+            covered.update(map(int, numbers))
+    return covered
 
 
 # ------------------------------------------------------------------ repository-wide caps
@@ -380,6 +397,68 @@ class Module:
         """The dotted name with its import undone: ``later`` is ``pytest.xfail`` if imported as that."""
         first, dot, rest = dotted_name(node).partition(".")
         return self._imports.get(first, first) + dot + rest
+
+
+def constant_truth(node: ast.expr) -> bool | None:
+    """The truth of a literal condition, or None. Unlike ``truth``, this is the value it has when run."""
+    if isinstance(node, ast.Constant) and not isinstance(node.value, str):  # pytest evaluates a string condition
+        return bool(node.value)
+    return None
+
+
+def pytestmarks(body: list[ast.stmt]) -> list[ast.expr]:
+    """The marks assigned to ``pytestmark`` in a module or class body."""
+    marks: list[ast.expr] = []
+    for node in body:
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in targets):
+                marks += node.value.elts if isinstance(node.value, ast.List | ast.Tuple) else [node.value]
+    return marks
+
+
+def always_skipped(marks: list[ast.expr], module: Module) -> bool:
+    for mark in marks:
+        call = mark if isinstance(mark, ast.Call) else None
+        name = module.full_name(call.func if call else mark)
+        if matches(name, "mark.skip") or matches(name, "unittest.skip"):
+            return True
+        if matches(name, "mark.skipif") or matches(name, "unittest.skipIf"):
+            conditions = [*call.args, *(k.value for k in call.keywords if k.arg == "condition")] if call else []
+            if not conditions or any(constant_truth(condition) for condition in conditions):
+                return True
+    return False
+
+
+def counted_tests(body: Sequence[ast.AST], module: Module) -> Iterator[FunctionNode]:
+    """The tests that can cover a criterion: those pytest collects by its default rules and does not always skip.
+
+    Narrower than ``collectable_tests``, which the honesty checks use so that no test escapes them.
+    """
+    for node in body:
+        if isinstance(node, FunctionNode):
+            skip_calls = (
+                module.full_name(statement.value.func)
+                for statement in node.body
+                if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
+            )
+            if (
+                node.name.startswith("test")
+                and not always_skipped(node.decorator_list, module)
+                and not any(matches(name, "pytest.skip") or name == "self.skipTest" for name in skip_calls)
+            ):
+                yield node
+        elif isinstance(node, ast.ClassDef):
+            constructed = any(isinstance(n, FunctionNode) and n.name in {"__init__", "__new__"} for n in node.body)
+            marks = [*node.decorator_list, *pytestmarks(node.body)]
+            if node.name.startswith("Test") and not constructed and not always_skipped(marks, module):
+                yield from counted_tests(node.body, module)
+        elif isinstance(node, ast.If):
+            condition = constant_truth(node.test)
+            yield from counted_tests(node.body if condition is not False else [], module)
+            yield from counted_tests(node.orelse if condition is not True else [], module)
+        else:  # try, with, loops and match, with their handlers and cases
+            yield from counted_tests(list(ast.iter_child_nodes(node)), module)
 
 
 class Assertions:
