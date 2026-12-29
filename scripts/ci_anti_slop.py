@@ -19,6 +19,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
+import copy
+import functools
 import io
 import os
 import re
@@ -246,7 +249,9 @@ def spec_path_for(branch: str) -> str | None:
     return f"context/specs/{slug}.md" if _SLUG.fullmatch(slug) else None
 
 
-def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tuple[str, list[str]]:
+def check_spec(
+    pr: PullRequest, head: Commit, added: dict[str, set[int]], base_loader: Callable[[], Commit]
+) -> tuple[str, list[str]]:
     """(how the spec rule was met, problems)."""
     if reason := exemption(pr):
         return reason, []
@@ -262,10 +267,12 @@ def check_spec(pr: PullRequest, head: Commit, added: dict[str, set[int]]) -> tup
         return "", [f"{path} is missing, and {why}"]
     if path not in {change.path for change in pr.changes}:
         return "", [f"{path} is not added or modified in this pull request, and {why}"]
-    return path, check_spec_file(path, head, added, is_feature=pr.branch.startswith("feat/"))
+    return path, check_spec_file(path, head, added, base_loader, is_feature=pr.branch.startswith("feat/"))
 
 
-def check_spec_file(path: str, head: Commit, added: dict[str, set[int]], *, is_feature: bool) -> list[str]:
+def check_spec_file(
+    path: str, head: Commit, added: dict[str, set[int]], base_loader: Callable[[], Commit], *, is_feature: bool
+) -> list[str]:
     spec = head.read([path])[path].decode(errors="replace")
     if not spec.strip():
         return [f"{path} is empty"]
@@ -276,17 +283,37 @@ def check_spec_file(path: str, head: Commit, added: dict[str, set[int]], *, is_f
         return [f"{path} lists no AC-# acceptance criterion"]
     covered: set[int] = set()
     assertions = Assertions(head)
-    for name, source in head.read(name for name in added if name.startswith("tests/")).items():
-        covered |= criteria_named_in(name, source, added[name], assertions)
+    paths = [name for name in added if name.startswith("tests/")]
+    before = tree_shapes(base_loader().read(paths).values()) if paths else set[str]()
+    for name, source in head.read(paths).items():
+        covered |= criteria_named_in(name, source, added[name], assertions, before)
     return [
         f"AC-{n} in {path} is not covered: a criterion counts only when its number is on an added line in the name, "
         "docstring or inner comment of a test that pytest collects from a test_*.py or *_test.py file under tests/, "
-        "that asserts something, is not always skipped and gained code in this pull request"
+        "that asserts something, is not always skipped and has code that no earlier test had, for example "
+        f"`def test_ac_{n}_rejects_empty_input()`"
         for n in sorted(wanted - covered)
     ]
 
 
-def criteria_named_in(path: str, source: bytes, added: set[int], assertions: Assertions) -> set[int]:
+def tree_shape(test: FunctionNode) -> str:
+    """The test's syntax tree without positions, its own name and bare constants such as the docstring."""
+    body = [n for n in test.body if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]
+    nameless = copy.copy(test)
+    nameless.name, nameless.body = "", body
+    return ast.dump(nameless)
+
+
+def tree_shapes(sources: Iterable[bytes]) -> set[str]:
+    shapes: set[str] = set()
+    for source in sources:
+        with contextlib.suppress(SyntaxError, ValueError):  # a base file that does not parse has no tests to compare
+            nodes = ast.walk(ast.parse(source))
+            shapes |= {tree_shape(n) for n in nodes if isinstance(n, FunctionNode) and n.name.startswith("test")}
+    return shapes
+
+
+def criteria_named_in(path: str, source: bytes, added: set[int], assertions: Assertions, before: set[str]) -> set[int]:
     """Criteria on added lines only: every spec numbers from AC-1, so older tests name the same numbers."""
     name = PurePosixPath(path).name
     if not (name.startswith("test_") or name.endswith("_test.py")):  # pytest's default files; all are .py here
@@ -297,22 +324,17 @@ def criteria_named_in(path: str, source: bytes, added: set[int], assertions: Ass
     except (SyntaxError, ValueError, tokenize.TokenError):
         return set()  # a changed file that does not parse is reported by check_added_lines
     module = Module(path, tree)
-    if always_skipped(pytestmarks(tree.body), module):
+    if switched_off(tree.body, module) or skips_outright(tree.body, module):
         return set()
     lines = source.decode(errors="replace").splitlines()
     covered: set[int] = set()
     for test in counted_tests(tree.body, module):
-        span = range(test.lineno, (test.end_lineno or test.lineno) + 1)
-        doc = range(0)
+        if tree_shape(test) in before:
+            continue  # an earlier test, moved, renamed, reformatted or with new words only
+        texts = [comments[n] for n in range(test.lineno, (test.end_lineno or test.lineno) + 1) if n in comments]
         if ast.get_docstring(test) is not None:
-            doc = range(test.body[0].lineno, (test.body[0].end_lineno or test.body[0].lineno) + 1)
-        first = min([test.lineno, *(mark.lineno for mark in test.decorator_list)])
-        if not any(
-            n not in doc and lines[n - 1].strip() and not lines[n - 1].lstrip().startswith("#")
-            for n in added.intersection(range(first, span.stop))
-        ):
-            continue  # only comments or the docstring of an earlier test changed
-        texts = [comments[n] for n in span if n in comments] + [lines[n - 1] for n in doc if n in added]
+            doc = test.body[0]
+            texts += [lines[n - 1] for n in range(doc.lineno, (doc.end_lineno or doc.lineno) + 1) if n in added]
         numbers = [number for text in texts for number in _CRITERION.findall(text)]
         if test.lineno in added:
             numbers += _CRITERION_IN_NAME.findall(test.name)
@@ -406,28 +428,47 @@ def constant_truth(node: ast.expr) -> bool | None:
     return None
 
 
-def pytestmarks(body: list[ast.stmt]) -> list[ast.expr]:
-    """The marks assigned to ``pytestmark`` in a module or class body."""
-    marks: list[ast.expr] = []
+def assigned(body: list[ast.stmt], name: str) -> list[ast.expr]:
+    """The values a module or class body assigns to ``name``; a list or tuple counts as its items."""
+    values: list[ast.expr] = []
     for node in body:
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in targets):
-                marks += node.value.elts if isinstance(node.value, ast.List | ast.Tuple) else [node.value]
-    return marks
+            if any(isinstance(target, ast.Name) and target.id == name for target in targets):
+                values += node.value.elts if isinstance(node.value, ast.List | ast.Tuple) else [node.value]
+    return values
 
 
 def always_skipped(marks: list[ast.expr], module: Module) -> bool:
+    """True if one of these decorators or ``pytestmark`` entries means the test never runs."""
     for mark in marks:
         call = mark if isinstance(mark, ast.Call) else None
         name = module.full_name(call.func if call else mark)
-        if matches(name, "mark.skip") or matches(name, "unittest.skip"):
+        if any(matches(name, known) for known in ("mark.skip", "unittest.skip", "pytest.fixture")):
             return True
+        keywords = {k.arg: k.value for k in call.keywords} if call else {}
+        conditions = [*call.args, *(value for arg, value in keywords.items() if arg == "condition")] if call else []
         if matches(name, "mark.skipif") or matches(name, "unittest.skipIf"):
-            conditions = [*call.args, *(k.value for k in call.keywords if k.arg == "condition")] if call else []
             if not conditions or any(constant_truth(condition) for condition in conditions):
                 return True
+        elif matches(name, "unittest.skipUnless"):
+            if conditions and constant_truth(conditions[0]) is False:
+                return True
+        elif matches(name, "mark.xfail") and "run" in keywords and constant_truth(keywords["run"]) is False:
+            return True
     return False
+
+
+def switched_off(body: list[ast.stmt], module: Module) -> bool:
+    """A module or class body that turns its tests off with ``pytestmark`` or ``__test__``."""
+    disabled = any(constant_truth(value) is False for value in assigned(body, "__test__"))
+    return disabled or always_skipped(assigned(body, "pytestmark"), module)
+
+
+def skips_outright(body: list[ast.stmt], module: Module) -> bool:
+    """A skip call as a plain statement, so that nothing decides whether it runs."""
+    calls = (n.value.func for n in body if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call))
+    return any(matches(name, "pytest.skip") or name == "self.skipTest" for name in map(module.full_name, calls))
 
 
 def counted_tests(body: Sequence[ast.AST], module: Module) -> Iterator[FunctionNode]:
@@ -437,21 +478,13 @@ def counted_tests(body: Sequence[ast.AST], module: Module) -> Iterator[FunctionN
     """
     for node in body:
         if isinstance(node, FunctionNode):
-            skip_calls = (
-                module.full_name(statement.value.func)
-                for statement in node.body
-                if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
-            )
-            if (
-                node.name.startswith("test")
-                and not always_skipped(node.decorator_list, module)
-                and not any(matches(name, "pytest.skip") or name == "self.skipTest" for name in skip_calls)
-            ):
+            skipped = always_skipped(node.decorator_list, module) or skips_outright(node.body, module)
+            if node.name.startswith("test") and not skipped:
                 yield node
         elif isinstance(node, ast.ClassDef):
             constructed = any(isinstance(n, FunctionNode) and n.name in {"__init__", "__new__"} for n in node.body)
-            marks = [*node.decorator_list, *pytestmarks(node.body)]
-            if node.name.startswith("Test") and not constructed and not always_skipped(marks, module):
+            off = always_skipped(node.decorator_list, module) or switched_off(node.body, module)
+            if node.name.startswith("Test") and not constructed and not off:
                 yield from counted_tests(node.body, module)
         elif isinstance(node, ast.If):
             condition = constant_truth(node.test)
@@ -691,9 +724,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point), from_this_repo)
         added = head.added_lines(fork_point, [c.path for c in pr.changes if c.path.endswith(".py")])
         head.read(_prefetch_paths(branch, added))
-        spec, problems = check_spec(pr, head, added)
+        base_loader = functools.cache(lambda: Commit.at_sha(args.repo, fork_point))
+        spec, problems = check_spec(pr, head, added, base_loader)
         problems += check_context(head)
-        problems += check_added_lines(lambda: Commit.at_sha(args.repo, fork_point), head, added)
+        problems += check_added_lines(base_loader, head, added)
     except GitError as exc:
         say(f"{prefix}anti-slop: {exc}")
         return 2

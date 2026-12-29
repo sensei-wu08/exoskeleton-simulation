@@ -385,8 +385,6 @@ def test_only_a_real_test_covers_a_criterion(repo, capsys):
         "unittest skipIf True": "@unittest.skipIf(True, 'r')\n" + TEST,
         "skip call": "def test_n():\n    pytest.skip('r')\n" + BODY,
         "skipTest call": "class TestN:\n    def test_n(self):\n        self.skipTest('r')\n        assert f()  # AC-0\n",
-    }
-    refused |= {
         "fixture": "@pytest.fixture\n" + TEST,
         "aliased fixture": "from pytest import fixture as fx\n@fx()\n" + TEST,
         "module __test__": "__test__ = False\n" + TEST,
@@ -417,8 +415,6 @@ def test_every_way_of_writing_a_real_test_covers_a_criterion(repo, capsys):
         "if": "if WIN:\n    def test_n():\n        assert f()  # AC-0\n",
         "else of if False": "if False:\n    pass\nelse:\n    def test_n():\n        assert f()  # AC-0\n",
         "try": "try:\n    import x\nexcept ImportError:\n    pass\nelse:\n    def test_n():\n        assert f()  # AC-0\n",
-    }
-    allowed |= {
         "takes a fixture": "def test_n(tmp_path):\n" + BODY,
         "xfail": "@pytest.mark.xfail(reason='r')\n" + TEST,
         "importorskip": "pytest.importorskip('x')\n" + TEST,
@@ -442,17 +438,6 @@ def test_every_way_of_writing_a_real_test_covers_a_criterion(repo, capsys):
         ("    assert f()\n", "    assert g()  # AC-7\n", True),
         ("def test_old_ac_7():\n", "@pytest.mark.usefixtures('y')\ndef test_old_ac_7():\n    # AC-7\n", True),
     ],
-    ids=[
-        "comment-only",
-        "old-number",
-        "new-assertion",
-        "new-code",
-        "decorator",
-        "comment",
-        "trailing-comment",
-        "changed-line",
-        "decorator-and-comment",
-    ],
 )
 def test_an_earlier_test_covers_a_criterion_only_with_new_code_and_an_added_number(repo, old, new, covered):
     source = "def test_old_ac_7():\n    '''AC-7 of an earlier spec.'''\n    # AC-7 again\n    assert f()\n"
@@ -468,17 +453,14 @@ OLD = "@pytest.mark.parametrize('x', [1])\ndef test_old(x):\n    assert f(x)\n"
 @pytest.mark.parametrize(
     ("path", "new", "covered"),
     [
-        ("test_a.py", OLD.replace("[1]", "[1, 2]") + "    # AC-7\n    assert x\n", True),
         ("test_a.py", OLD.replace("[1])", "[1, 2])  # AC-7"), False),  # outside the test
-        ("test_a.py", OLD.replace("[1]", "[1, 2]").replace("f(x)", "f(x)  # AC-7"), True),
-        ("test_a.py", OLD.replace("f(x)", "f(\n        x,\n    )  # AC-7"), False),
-        ("test_a.py", OLD.replace("test_old", "test_ac_7_renamed"), False),
-        ("test_b.py", OLD.replace("f(x)", "f(x)  # AC-7"), False),
-        ("test_b.py", OLD + "    assert x  # AC-7\n", True),
-        ("test_a.py", OLD + "\n\ndef test_new(): '''AC-7.'''; assert g()\n", True),
+        ("test_a.py", OLD.replace("[1]", "[1, 2]").replace("f(x)", "f(x)  # AC-7"), True),  # a new parametrize value
+        ("test_a.py", OLD.replace("f(x)", "f(\n        x,\n    )  # AC-7"), False),  # reformatted
+        ("test_a.py", OLD.replace("test_old", "test_ac_7_renamed"), False),  # renamed
+        ("test_b.py", OLD.replace("f(x)", "f(x)  # AC-7"), False),  # moved
+        ("test_b.py", OLD + "    assert x  # AC-7\n", True),  # moved, with a new assertion
+        ("test_a.py", OLD + "\n\ndef test_new(): '''AC-7.'''; assert g()\n", True),  # new, on one line
     ],
-    ids=["value", "value-comment-outside", "value-and-comment", "reformatted", "renamed", "moved",
-         "moved-and-asserting", "one-line"],
 )
 def test_a_test_gained_code_only_if_no_earlier_test_has_the_same_tree(repo, path, new, covered):
     repo.branch("base", {"tests/test_a.py": OLD})
