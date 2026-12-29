@@ -1,8 +1,10 @@
 """The sensitivity report (G11): numerical and physical-assumption sections."""
 import dataclasses
+import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -383,6 +385,51 @@ def test_sensitivity_report_on_the_real_model(opensim_text):
 
 @pytest.mark.opensim
 @pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
+def test_the_real_models_refined_sweeps_report_their_own_numbers(opensim_text):
+    """Values from the report made in one process, before the sweeps had processes of their own."""
+    for factor, poses, peak_N in ((2, 38, 339.766), (4, 74, 1442.19)):
+        (row,) = (ln for ln in opensim_text.splitlines() if ln.startswith(f"| pose sampling x{factor} | pip-dorsal: peak force"))
+        assert float(row.split("|")[3]) == pytest.approx(peak_N, rel=1e-5) and f"{poses} fine" in row
+
+
+@pytest.mark.opensim
+def test_a_refined_sweep_whose_process_fails_stops_the_report(lm, tmp_path, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("planted worker failure")
+
+    monkeypatch.setattr(sensitivity, "_refinement_pool", lambda: ThreadPoolExecutor(2))
+    monkeypatch.setattr(sensitivity, "_fine_run", fail)
+    for section in ("_derivative_step_section", "_threshold_sections", "_physical_section"):
+        monkeypatch.setattr(sensitivity, section, lambda *args, **kwargs: [])
+    with pytest.raises(RuntimeError, match="planted worker failure"):
+        run_report(backend="opensim", out=tmp_path / "s.md", model=lm.path)
+    assert list(tmp_path.iterdir()) == []
+
+
+POOL_SCRIPT = """
+import os, time
+from griplab.sensitivity import _refinement_pool
+if __name__ == "__main__":
+    pool = _refinement_pool()
+    print(pool.submit(os.getpid).result(), flush=True)
+    pool.submit(time.sleep, 120).result()
+"""
+
+
+def test_killing_the_report_ends_its_processes(tmp_path):
+    script = tmp_path / "pool.py"
+    script.write_text(POOL_SCRIPT, encoding="utf-8")
+    parent = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, text=True)
+    worker = int(parent.stdout.readline())
+    parent.kill()
+    try:
+        parent.communicate(timeout=20)  # returns once no process holds the pipe
+    except subprocess.TimeoutExpired:
+        os.kill(worker, 9)
+        pytest.fail("a worker outlived the report")
+
+
+@pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
 def test_report_does_not_print_an_absolute_model_path(opensim_text, lm):
     text, model_path = opensim_text, lm.path
     assert ":\\" not in text and "/Users/" not in text
@@ -550,6 +597,31 @@ def test_a_call_that_differs_in_one_argument_is_never_answered_from_memory(metho
     factory = sensitivity._replaying(lambda: _Echo(asked))
     answers = [getattr(factory(), method)(*args, **kwargs) for args, kwargs in (first, second, first)]
     assert len(asked) == 2 and answers[0] != answers[1] and answers[2] == answers[0]
+
+
+def test_nothing_is_answered_from_memory_after_an_error():
+    class Refusing(_Echo):
+        def vector_to_ground(self, frame, vec):
+            raise GripLabError(Reason.INVALID_INPUT, "refused")
+
+    asked = []
+    factory = sensitivity._replaying(lambda: Refusing(asked))
+    first, second = factory(), factory()
+    first.current_pose()
+    first.point_in_ground("b1", (0, 0, 0))
+    second.current_pose()
+    with pytest.raises(GripLabError):
+        second.vector_to_ground("b1", (0, 0, 1))
+    second.point_in_ground("b1", (0, 0, 0))  # the same call, but no longer the same history
+    assert [method for method, *_ in asked].count("point_in_ground") == 2
+
+
+def test_the_derivative_step_rows_are_never_answered_from_memory(tmp_path, monkeypatch):
+    made, real = [], sensitivity._derivative_step_section
+    monkeypatch.setattr(sensitivity, "_derivative_step_section",
+                        lambda case, factory, base: made.append(factory()) or real(case, factory, base))
+    run_report(backend="analytic", out=tmp_path / "s.md")
+    assert [type(backend) for backend in made] == [PlanarFinger]
 
 
 def test_changing_an_answer_does_not_change_what_is_remembered():

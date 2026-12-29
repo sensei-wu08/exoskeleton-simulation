@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import multiprocessing
+import os
+import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -522,6 +525,22 @@ def _fine_run(model_file: Path, case: Case, factor: int) -> RunResult:
     return run_pipeline(_refined(case, factor), OpenSimBackend(lm))
 
 
+def _exit_with_parent() -> None:
+    """End this worker process when the report's process dies: a killed parent cannot stop it."""
+    parent = multiprocessing.parent_process()
+
+    def watch() -> None:
+        if parent is not None:
+            parent.join()
+            os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _refinement_pool() -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(len(REFINEMENT_FACTORS), initializer=_exit_with_parent)
+
+
 def _refinement_section(
     case: Case, factory, coarse: RunResult | None = None, fine: Mapping[int, RunResult] | None = None
 ) -> list[str]:
@@ -870,7 +889,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         ]
     base = _probe(single, factory)  # the one default run of the single-pose case
     header = _header(backend, backend_source, single, sweep, model_lines, files)
-    pool = ProcessPoolExecutor(len(REFINEMENT_FACTORS)) if model_file else None
+    pool = _refinement_pool() if model_file else None
     try:
         futures = {f: pool.submit(_fine_run, model_file, sweep, f) for f in REFINEMENT_FACTORS} if pool else {}
         # fresh runs: its 5e-06 row checks that the default pair is reproduced

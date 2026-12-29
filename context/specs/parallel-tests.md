@@ -6,7 +6,7 @@ and assertion kept. No force result changes.
 ## Acceptance Criteria
 
 - **AC-1**: `pytest --require-opensim -n 8 --dist loadgroup` passes with the same tests as a serial
-  run. Tests that share an expensive fixture, or start many child processes, carry an `xdist_group`.
+  run. Tests that share an expensive fixture or one set of child runs carry an `xdist_group`.
 - **AC-2**: The sensitivity report's text is the same as before, apart from the date and git lines,
   on both backends. The real model's refined sweeps always run in their own processes, so the tests
   check the path the script uses.
