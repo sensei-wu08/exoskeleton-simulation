@@ -9,9 +9,10 @@ commit, never from the working tree. Exit codes: 0 clean, 1 problems found (all 
 
 Two kinds of rule:
 
-* the pull request adds or updates context/specs/<slug>.md, unless it is a release, a GitHub revert
-  (both from this repository only) or a small fix/chore that touches no protected path; a feature's
-  acceptance criteria are named by tests in the same pull request;
+* the pull request adds or updates context/specs/<slug>.md, unless it is a release from dev to main,
+  a GitHub revert whose content git confirms (both only when --head-repo and GITHUB_REPOSITORY name the
+  same repository) or a small fix/chore that touches no protected path; a feature's acceptance criteria
+  are named by tests in the same pull request;
 * repository-wide size caps on context/, and checks on the lines the diff adds.
 """
 
@@ -56,11 +57,17 @@ PROTECTED = (
     "scripts/ci_anti_slop.py",
     "pyproject.toml",
     "tests/conftest.py",
+    "scripts/worktree_setup.py",
+    "scripts/worktree_setup.ps1",
+    "scripts/worktree_setup.sh",
+    "scripts/sandbox_env.py",
+    "scripts/sandbox_run.py",
 )
 
 _HUNK = re.compile(rb"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _SLUG = re.compile(r"[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)*")
 _REVERT_BRANCH = re.compile(r"revert-\d+-")
+_REVERTED = re.compile(rb"This reverts commit ([0-9a-f]{40})(?![0-9a-f])")
 _CRITERION = re.compile(r"\bAC-(\d+)\b")
 _CRITERION_IN_NAME = re.compile(r"(?:^|_)ac_?(\d+)(?=_|$)")
 _BARE_NOQA = re.compile(r"#\s*(?:(?:ruff|flake8)\s*:\s*)?noqa\b(?!\s*:\s*[A-Z]+\d+)", re.IGNORECASE)
@@ -93,6 +100,10 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 class GitError(Exception):
     """Git could not answer, so nothing can be said about the change."""
 
+    def __init__(self, message: str, returncode: int | None = None):
+        super().__init__(message)
+        self.returncode = returncode
+
 
 @dataclass(frozen=True)
 class Change:
@@ -107,6 +118,7 @@ class PullRequest:
     title: str
     changes: tuple[Change, ...]
     from_this_repo: bool
+    revert_obstacle: str | None  # why a pull request named as a revert is not one
 
 
 class Commit:
@@ -144,7 +156,8 @@ class Commit:
             raise GitError(f"cannot run git: {exc}") from exc
         if done.returncode != 0:
             detail = done.stderr.decode(errors="replace").strip()
-            raise GitError(f"git cannot resolve {what or args[0]}" + (f": {detail}" if detail else ""))
+            message = f"git cannot resolve {what or args[0]}" + (f": {detail}" if detail else "")
+            raise GitError(message, done.returncode)
         return done.stdout
 
     def read(self, paths: Iterable[str]) -> dict[str, bytes]:
@@ -214,15 +227,41 @@ def exemption(pr: PullRequest) -> str | None:
     """Why this pull request needs no spec whatever its size, or None."""
     if not pr.changes:
         return "no changes"
-    return special_kind(pr) if pr.from_this_repo else None
+    return special_kind(pr) if pr.from_this_repo and not pr.revert_obstacle else None
 
 
 def special_kind(pr: PullRequest) -> str | None:
-    """A release or a revert, going by names that anyone can give a branch in a fork."""
+    """A release or a revert, going by names alone; ``exemption`` asks for more."""
     if pr.branch == "dev" and pr.base_branch == "main":
         return "release from dev to main"
-    if pr.title.startswith('Revert "') and _REVERT_BRANCH.match(pr.branch):
-        return "GitHub revert"
+    return "GitHub revert" if is_named_revert(pr.title, pr.branch) else None
+
+
+def is_named_revert(title: str, branch: str) -> bool:
+    return title.startswith('Revert "') and _REVERT_BRANCH.match(branch) is not None
+
+
+def revert_obstacle(head: Commit, fork_point: str) -> str | None:
+    """Why the head is not exactly the revert of the one commit its messages name, or None."""
+    named = set(_REVERTED.findall(head.git("log", "--format=%B", f"{fork_point}..{head.sha}")))
+    if len(named) != 1:
+        return f"its commit messages name {len(named)} reverted commits, not one"
+    reverted = named.pop().decode()
+    # A listing answers "no" by leaving the commit out, so a failing git still raises.
+    history = head.git("rev-list", "--parents", fork_point).decode().splitlines()
+    parents = {commit: before for commit, *before in map(str.split, history)}
+    if reverted not in parents:
+        return f"{reverted} is not an earlier commit of the base branch"
+    if not parents[reverted]:
+        return f"{reverted} has no parent to go back to"
+    try:
+        merged = head.git("merge-tree", "--write-tree", f"--merge-base={reverted}", fork_point, parents[reverted][0])
+    except GitError as exc:
+        if exc.returncode != 1:  # 1 is a conflict; anything else is a git that could not answer
+            raise
+        return f"reverting {reverted} conflicts with later changes"
+    if merged.split()[0] != head.git("rev-parse", f"{head.sha}^{{tree}}").strip():
+        return f"the content is not exactly the revert of {reverted}"
     return None
 
 
@@ -230,7 +269,8 @@ def fast_track_obstacles(pr: PullRequest) -> list[str]:
     """Why the pull request is not a small, safe fix or chore; empty when it is one."""
     obstacles: list[str] = []
     if kind := special_kind(pr):
-        obstacles.append(f"a {kind} from another repository is not exempt")
+        fork = f"a {kind} from another repository is not exempt (a local run names it: --head-repo, GITHUB_REPOSITORY)"
+        obstacles.append(pr.revert_obstacle or fork)
     if pr.branch.partition("/")[0] not in {"fix", "chore"}:
         obstacles.append("only fix/<slug> and chore/<slug> branches qualify")
     if len(pr.changes) > FAST_TRACK_FILES:
@@ -695,11 +735,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def is_from_this_repo(head_repo: str, env: Mapping[str, str]) -> bool:
-    """Compare with GITHUB_REPOSITORY. In Actions an unknown source counts as another repository."""
+    """True only if both names are known and equal: an unknown source counts as another repository."""
     this_repo = env.get("GITHUB_REPOSITORY", "")
-    if not head_repo and not this_repo and env.get("GITHUB_ACTIONS") != "true":
-        return True  # a local run
-    return bool(head_repo) and head_repo.lower() == this_repo.lower()
+    return bool(this_repo) and head_repo.lower() == this_repo.lower()
 
 
 def say(text: str) -> None:
@@ -721,7 +759,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         fork_point = head.git("merge-base", args.base, head.sha, what=f"a merge base with {args.base}").decode().strip()
         branch = args.branch or head.git("rev-parse", "--abbrev-ref", "HEAD").decode().strip()
         from_this_repo = is_from_this_repo(args.head_repo, os.environ)
-        pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point), from_this_repo)
+        named = from_this_repo and is_named_revert(args.pr_title, branch)  # only then is git asked about a revert
+        why = revert_obstacle(head, fork_point) if named else None
+        pr = PullRequest(branch, args.base_branch, args.pr_title, head.changes_since(fork_point), from_this_repo, why)
         added = head.added_lines(fork_point, [c.path for c in pr.changes if c.path.endswith(".py")])
         head.read(_prefetch_paths(branch, added))
         base_loader = functools.cache(lambda: Commit.at_sha(args.repo, fork_point))

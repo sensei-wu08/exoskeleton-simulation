@@ -71,8 +71,8 @@ class Repo:
         self.current = name
         self._commit(files, start, message, merge)
 
-    def commit(self, files: dict, message: str = "") -> None:
-        self._commit(files, self.current, message)
+    def commit(self, files: dict) -> None:
+        self._commit(files, self.current)
 
     def sha(self, name: str) -> str:
         return self._branches[name][0]
@@ -203,27 +203,24 @@ def test_fast_track_never_covers_a_protected_path(repo, capsys):
     assert "protected path tests/test_free.py" not in out
 
 
-@pytest.mark.parametrize("spell", [str, str.upper], ids=["as-written", "other-case"])
 @pytest.mark.parametrize("name", [
     "worktree_setup.py", "worktree_setup.ps1", "worktree_setup.sh", "sandbox_env.py", "sandbox_run.py",
 ])
-def test_a_small_fix_to_a_sandbox_or_worktree_script_needs_a_spec(repo, capsys, name, spell):
-    path = spell(f"scripts/{name}")
-    repo.branch("fix/script", {path: "z = 1\n"})
-    assert repo.check() == 1
-    assert f"protected path {path}" in capsys.readouterr().out
+def test_a_small_fix_to_a_sandbox_or_worktree_script_needs_a_spec(repo, capsys, name):
+    for path in (f"scripts/{name}", f"Scripts/{name.upper()}"):
+        repo.branch("fix/script", {path: "z = 1\n"})
+        assert repo.check() == 1
+        assert f"protected path {path}" in capsys.readouterr().out
 
 
 def test_the_architecture_map_lists_the_same_protected_paths():
     text = (SCRIPTS.parent / "context" / "ARCHITECTURE.md").read_text(encoding="utf-8")
     section = text.split("## Protected and high-risk paths")[1].split("\n## ")[0]
     listed = set()
-    for line in (line for line in section.splitlines() if line.startswith("- ")):
-        for entry in re.findall(r"`([^`]+)`", line):
-            if not entry.endswith("/"):
-                start, _, rest = entry.partition("{")
-                names, brace, end = rest.partition("}")
-                listed |= {start + n + end for n in names.split(",")} if brace else {entry}
+    for entry in re.findall(r"`([^`]+)`", "".join(re.findall(r"^- .*", section, re.MULTILINE))):
+        start, _, rest = entry.partition("{")
+        names, _, end = rest.partition("}")
+        listed |= {start + name + end for name in names.split(",") if not entry.endswith("/")}
     assert listed == set(ci_anti_slop.PROTECTED)
 
 
@@ -291,13 +288,11 @@ UNDO = {"a.txt": None, "src/a.py": "x = 1\n"}  # takes back the commit _trunk ma
 
 @pytest.fixture
 def ours(repo, monkeypatch):
-    """The shared repository, in a run that knows which repository it checks."""
     monkeypatch.setenv("GITHUB_REPOSITORY", "Owner/repo")
     return repo
 
 
-def _trunk(repo) -> str:
-    """Branch ``trunk``: main and one commit, whose ID is returned."""
+def _trunk(repo) -> str:  # main and one commit, on a branch of its own
     repo.branch("trunk", {"a.txt": BIG, "src/a.py": "x = 2\n"})
     return repo.sha("trunk")
 
@@ -306,9 +301,9 @@ def _reverts(*commits: str) -> str:
     return 'Revert "feat: x"\n\n' + "".join(f"This reverts commit {sha}.\n" for sha in commits)
 
 
-def _check_revert(repo, files: dict, message: str, base: str = "trunk") -> int:
-    repo.branch("revert-12-feat/x", files, start=base, message=message)
-    return repo.check("--base", base, *TITLE, *OURS)
+def _check_revert(repo, files: dict, message: str) -> int:
+    repo.branch("revert-12-feat/x", files, start="trunk", message=message)
+    return repo.check("--base", "trunk", *TITLE, *OURS)
 
 
 def test_release_from_dev_to_main_needs_no_spec_but_dev_elsewhere_does(ours):
@@ -333,7 +328,6 @@ def test_a_fork_cannot_use_the_release_and_revert_exemptions(repo, capsys, monke
     commit = _trunk(repo)
     repo.branch(branch, UNDO, start="trunk", message=_reverts(commit))
     options = ("--base", "trunk", "--pr-title", title)
-    # A run that does not name both repositories knows neither to be this one.
     assert repo.check(*options) == 1
     assert repo.check(*options, *OURS) == 1
     monkeypatch.setenv("GITHUB_REPOSITORY", "Owner/repo")
@@ -361,9 +355,6 @@ def test_branch_and_title_come_from_the_actions_environment(ours, monkeypatch):
     assert ci_anti_slop.main(["--repo", str(ours.path), "--base", "trunk", "--head", "detached-name"]) == 0
 
 
-# ------------------------------------------------------------------ verified reverts
-
-
 @pytest.mark.parametrize(("files", "message", "why"), [
     ({"b.txt": BIG}, "{c}", "is not exactly the revert"),
     ({**UNDO, "src/a.py": "x = 1\nz = 1\n"}, "{c}", "is not exactly the revert"),
@@ -372,77 +363,47 @@ def test_branch_and_title_come_from_the_actions_environment(ours, monkeypatch):
     (UNDO, "", "name 0 reverted commits"),
     (UNDO, "{c} {other}", "name 2 reverted commits"),
     (UNDO, "{other}", "is not an earlier commit"),
-], ids=["other-change", "extra-line", "extra-file", "part-left-out", "none-named", "two-named", "no-such-commit"])
+])
 def test_only_the_exact_revert_is_exempt(ours, capsys, files, message, why):
     names = {"c": _trunk(ours), "other": "0" * 40}
     assert _check_revert(ours, files, _reverts(*message.format(**names).split())) == 1
     assert why in capsys.readouterr().out
 
 
-def test_a_commit_of_another_branch_cannot_be_reverted(ours, capsys):
+def test_a_history_that_cannot_give_the_revert_is_not_exempt(ours, capsys, monkeypatch):
     ours.branch("side", {"context/GOAL.md": "new\n"})
     ours.branch("trunk", {"context/GOAL.md": "new\n", "a.txt": BIG})  # the same change, landed apart
     # git would compute exactly this tree from "side", so only the ancestry says no.
     assert _check_revert(ours, {"context/GOAL.md": "goal\n"}, _reverts(ours.sha("side"))) == 1
     assert "is not an earlier commit" in capsys.readouterr().out
-
-
-def test_the_first_commit_cannot_be_reverted(ours, capsys):
-    _trunk(ours)
-    ours.branch("root", {}, start=None)
     first = ci_anti_slop.Commit(ours.path, "main").git("rev-list", "--max-parents=0", "main").decode().strip()
     assert _check_revert(ours, {"src/a.py": None}, _reverts(first)) == 1
     assert "has no parent" in capsys.readouterr().out
-
-
-def test_a_conflict_resolved_by_hand_is_not_exempt(ours, capsys):
     commit = _trunk(ours)
     ours.commit({"src/a.py": "x = 3\n"})
-    assert _check_revert(ours, UNDO, _reverts(commit)) == 1
+    assert _check_revert(ours, UNDO, _reverts(commit)) == 1  # the conflict is resolved by hand
     assert "conflicts" in capsys.readouterr().out
-
-
-def test_a_git_that_cannot_merge_is_exit_2(ours, monkeypatch):
-    commit = _trunk(ours)
-    run = subprocess.run
-
-    def broken(command, **options):
-        done = run(command, **options)
-        done.returncode = 128 if "merge-tree" in command else done.returncode
-        return done
-
-    monkeypatch.setattr(ci_anti_slop.subprocess, "run", broken)
+    run = subprocess.run  # last, a git that cannot merge has not said "no"
+    monkeypatch.setattr(ci_anti_slop.subprocess, "run", lambda command, **options: run(
+        ["git", "merge-tree", "--no-such-option"] if "merge-tree" in command else command, **options))
     assert _check_revert(ours, UNDO, _reverts(commit)) == 2
 
 
-def test_the_revert_of_an_older_commit_keeps_later_changes(ours):
-    commit = _trunk(ours)
-    ours.commit({"b.txt": "later\n"})
-    assert _check_revert(ours, UNDO, _reverts(commit)) == 0
-
-
-def test_the_revert_may_touch_protected_binary_and_executable_files(ours):
+def test_a_clean_revert_is_exempt_now_later_and_in_the_test_merge(ours):
     before = {"src/griplab/core/demand.py": "y = 1\n", "blob.bin": b"\0old", "run.sh": "run\n"}
     ours.branch("trunk", before)
-    after = {"src/griplab/core/demand.py": "y = 2\n", "blob.bin": b"\0new", "run.sh": Executable(b"run\n")}
-    ours.commit(after)
-    assert _check_revert(ours, before, _reverts(ours.sha("trunk"))) == 0
-
-
-def test_the_revert_of_a_merge_commit_is_against_its_first_parent(ours):
-    ours.branch("topic", {"a.txt": BIG})
-    ours.branch("trunk", {"b.txt": "1\n"})
-    ours.branch("trunk", {"a.txt": BIG}, start="trunk", merge="topic")
-    message = f"Revert\n\nThis reverts commit {ours.sha('trunk')}, reversing\nchanges made to X."
-    assert _check_revert(ours, {"a.txt": None}, message) == 0
-
-
-def test_the_test_merge_with_a_base_that_moved_on_is_still_the_revert(ours):
-    commit = _trunk(ours)
-    ours.branch("revert-12-feat/x", UNDO, start="trunk", message=_reverts(commit))
-    ours.branch("trunk", {"b.txt": "later\n"}, start="trunk")
-    ours.branch("test-merge", UNDO, start="trunk", merge="revert-12-feat/x", message="Merge x into y")
+    ours.commit({"src/griplab/core/demand.py": "y = 2\n", "blob.bin": b"\0new", "run.sh": Executable(b"run\n")})
+    message = _reverts(ours.sha("trunk"))
+    assert _check_revert(ours, before, message) == 0  # the newest commit
+    ours.commit({"b.txt": "later\n"})
+    assert _check_revert(ours, before, message) == 0  # an older one, with a later change beside it
+    ours.branch("trunk", {"c.txt": "later\n"}, start="trunk")  # the base moves on, then GitHub merges
+    ours.branch("test-merge", before, start="trunk", merge="revert-12-feat/x", message="Merge x into y")
     assert ours.check("--base", "trunk", "--branch", "revert-12-feat/x", *TITLE, *OURS) == 0
+    ours.branch("topic", {"a.txt": BIG})  # a merge commit is taken back against its first parent
+    ours.branch("trunk", {"a.txt": BIG}, merge="topic")
+    message = f"This reverts commit {ours.sha('trunk')}, reversing\nchanges made to X."
+    assert _check_revert(ours, {"a.txt": None}, message) == 0
 
 
 def test_a_branch_without_changes_passes(repo):
