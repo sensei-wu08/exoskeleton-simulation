@@ -40,7 +40,7 @@ _PATHS_PER_CALL = 100  # keeps the command line short enough for Windows
 FAST_TRACK_LINES = 50
 FAST_TRACK_FILES = 2
 MAX_TYPE_IGNORES = 2
-# Only the commits decide: not the working tree (attributes come from the empty tree), replacements or local settings.
+# Kept from deciding: working-tree attributes (the empty tree is the source), replacements and the settings below.
 _FIXED = ("--no-replace-objects", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
           "-c", f"core.attributesFile={os.devnull}", "-c", "merge.default=text", "-c", "merge.renormalize=false",
           "-c", "merge.renames=true", "-c", "merge.renameLimit=0", "-c", "merge.directoryRenames=conflict")

@@ -3,7 +3,7 @@
 The pull request check no longer believes a revert's name or guesses where a branch comes from. It also asks for a spec when the sandbox or worktree scripts change.
 ## Acceptance Criteria
 - **AC-1**: A pull request with a revert's title and branch name, from this repository, needs no spec only if the commit messages from the fork point to the head name exactly one commit C (`This reverts commit <40 hex digits>`), C is an ancestor of the fork point with a first parent, and `git merge-tree --write-tree --merge-base=C <fork point> C^1` prints the tree of the head.
-- **AC-2**: Otherwise, a conflict included, the ordinary spec rules apply and the message says why. Only the commits decide, not the working tree or local git state; a git that cannot answer is exit 2.
+- **AC-2**: Otherwise, a conflict included, the ordinary spec rules apply and the message says why. Working-tree attributes, replacement objects and grafts do not decide; a git that cannot answer is exit 2.
 - **AC-3**: The release and revert exemptions need the branch's repository and this one to be known and equal; a local run names them with `--head-repo` or `PR_HEAD_REPO`, and `GITHUB_REPOSITORY`.
 - **AC-4**: `scripts/worktree_setup.{py,ps1,sh}` and `scripts/sandbox_{env,run}.py` are protected paths, and `context/ARCHITECTURE.md` lists exactly the paths the check protects.
 ## Files to Read
