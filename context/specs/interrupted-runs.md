@@ -20,7 +20,8 @@ Known limits, all unchanged from `main`. The report is a developer tool that can
 - Ctrl-C while the finished report is being saved can leave the output file empty or cut short.
 - Ctrl-C while the refined sweeps' processes are starting can hang the report.
 - If only one refined sweep is interrupted, the report stops only after its other work has finished.
-- An interrupt that reaches a refined sweep's process after it has returned its result is not noticed.
+- An interrupt that reaches a refined sweep's process after it has returned its result can go unnoticed
+  once every result is in. While another sweep is still working, it can stop the report instead.
 - `lsq_linear` reaching its iteration limit still gives an `approximate` (so `infeasible`) result.
 
 ## Files to Read
