@@ -402,9 +402,9 @@ def solve_coupled(
             )
         tau = np.array([float(t) for t in tau_assist], dtype=np.float64)
         forces, status, objective = _solve_forces(R, tau, bounds, tol)
-    except (ImportError, AttributeError, TypeError):
-        raise  # broken software (such as a damaged SciPy) says nothing about the pose
-    except Exception as exc:  # a solver failure becomes an unassessed result with reason solver_failed
+    except (_SolverFailure, ArithmeticError, RuntimeError, ValueError) as exc:
+        # A numerical failure is an unassessed result with reason solver_failed. Any other error
+        # means broken software (such as a damaged SciPy), says nothing about the pose, and raises.
         return unassessed_solution(
             pose_id, coordinate_order, actuator_ids, (Reason.SOLVER_FAILED, *diagnostics),
             f"the solver failed: {type(exc).__name__}: {exc}", matrix=R, rank=rank,

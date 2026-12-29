@@ -15,13 +15,14 @@ reason; an unknown is shown as text, never as a number.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import math
 import multiprocessing
 import os
 import threading
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -546,8 +547,20 @@ def _exit_with_parent() -> None:
     threading.Thread(target=watch, daemon=True).start()
 
 
-def _refinement_pool() -> ProcessPoolExecutor:
-    return ProcessPoolExecutor(len(REFINEMENT_FACTORS), initializer=_exit_with_parent)
+@contextlib.contextmanager
+def _refinement_pool() -> Generator[ProcessPoolExecutor, None, None]:
+    """The refined sweeps' processes. An error or Ctrl-C ends them at once: waiting would hold up the
+    exit, or hang it if the pool had only partly started."""
+    others = set(multiprocessing.active_children())
+    pool = ProcessPoolExecutor(len(REFINEMENT_FACTORS), initializer=_exit_with_parent)
+    try:
+        yield pool
+    except BaseException:
+        for process in set(multiprocessing.active_children()) - others:
+            process.terminate()
+        raise
+    finally:
+        pool.shutdown()
 
 
 def _refinement_section(
@@ -898,8 +911,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         ]
     base = _probe(single, factory)  # the one default run of the single-pose case
     header = _header(backend, backend_source, single, sweep, model_lines, files)
-    pool = _refinement_pool() if model_file else None
-    try:
+    with _refinement_pool() if model_file else contextlib.nullcontext() as pool:
         futures = {f: pool.submit(_fine_run, model_file, sweep, f) for f in REFINEMENT_FACTORS} if pool else {}
         # fresh runs: its 5e-06 row checks that the default pair is reproduced
         derivative = _derivative_step_section(single, factory, base)
@@ -908,9 +920,6 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         thresholds = _threshold_sections(sweep, factory, default_run=default_sweep)
         physical = _physical_section(single, factory, base)
         fine = {f: future.result() for f, future in futures.items()}
-    finally:
-        if pool:
-            pool.shutdown()
     text = "\n".join(
         [
             *header,
@@ -929,6 +938,11 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
     )
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text, encoding="utf-8")
+        partial = out.with_name(f".{out.name}.tmp")  # so an interrupted write never damages ``out``
+        try:
+            partial.write_text(text, encoding="utf-8")
+            os.replace(partial, out)
+        finally:
+            partial.unlink(missing_ok=True)
     except OSError as exc:
         raise GripLabError(Reason.INVALID_INPUT, f"cannot write {out}: {exc}", "out") from None

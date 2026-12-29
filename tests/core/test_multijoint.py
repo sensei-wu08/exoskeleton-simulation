@@ -405,19 +405,25 @@ def test_unexpected_solver_failure_is_unassessed_with_a_message(monkeypatch):
     assert s.diagnostics  # never empty: a reason always comes with an unassessed result
 
 
-def _late_import(*args, **kwargs):
-    raise ImportError("planted: a part of SciPy is missing")
+@pytest.mark.parametrize("error", [ImportError, AttributeError, TypeError, NameError, OSError])
+@pytest.mark.parametrize("part", ["linprog", "lsq_linear"])
+def test_a_broken_scipy_raises_instead_of_reading_as_an_unsolved_pose(monkeypatch, part, error):
+    def broken(*args, **kwargs):
+        raise error("planted: SciPy is damaged")
+
+    monkeypatch.setattr(f"griplab.core.multijoint.{part}", broken)
+    with pytest.raises(error, match="planted"):
+        solve(np.array([[0.01, 0.0], [0.0, 0.0]]), [0.02, 0.01])  # not solvable, so both parts are used
 
 
-def _renamed_part(*args, **kwargs):
-    return math.no_such_function
+@pytest.mark.parametrize("error", [RuntimeError, ValueError, FloatingPointError, np.linalg.LinAlgError])
+def test_a_numerical_failure_is_still_an_unsolved_pose(monkeypatch, error):
+    def fails(*args, **kwargs):
+        raise error("planted: no convergence")
 
-
-@pytest.mark.parametrize("broken", [_late_import, _renamed_part, None], ids=["late import", "missing part", "not a function"])
-def test_a_broken_scipy_raises_instead_of_reading_as_an_unsolved_pose(monkeypatch, broken):
-    monkeypatch.setattr("griplab.core.multijoint.linprog", broken)
-    with pytest.raises((ImportError, AttributeError, TypeError)):
-        solve(np.diag([-0.01, -0.008]), [0.035, 0.01])
+    monkeypatch.setattr("griplab.core.multijoint.linprog", fails)
+    s = solve(np.diag([-0.01, -0.008]), [0.035, 0.01])
+    assert s.status == "unassessed" and s.diagnostics[0] is Reason.SOLVER_FAILED
 
 
 def test_unassessed_solution_helper_carries_diagnostics_and_message():
