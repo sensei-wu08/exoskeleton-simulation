@@ -3,7 +3,7 @@
 The pull request check no longer believes a revert's name or guesses where a branch comes from. It also asks for a spec when the sandbox or worktree scripts change.
 ## Acceptance Criteria
 - **AC-1**: A pull request with a revert's title and branch name, from this repository, needs no spec only if the commit messages from the fork point to the head name exactly one commit C (`This reverts commit <40 hex digits>`), C is an ancestor of the fork point with a first parent, and `git merge-tree --write-tree --merge-base=C <fork point> C^1` prints the tree of the head.
-- **AC-2**: Otherwise, a conflict included, the ordinary spec rules apply and the message says why. A git that cannot answer is exit 2.
+- **AC-2**: Otherwise, a conflict included, the ordinary spec rules apply and the message says why. Only the commits decide, not the working tree or local git state; a git that cannot answer is exit 2.
 - **AC-3**: The release and revert exemptions need the branch's repository and this one to be known and equal; a local run names them with `--head-repo` or `PR_HEAD_REPO`, and `GITHUB_REPOSITORY`.
 - **AC-4**: `scripts/worktree_setup.{py,ps1,sh}` and `scripts/sandbox_{env,run}.py` are protected paths, and `context/ARCHITECTURE.md` lists exactly the paths the check protects.
 ## Files to Read
@@ -12,13 +12,11 @@ The pull request check no longer believes a revert's name or guesses where a bra
 - `context/ARCHITECTURE.md`, "Protected and high-risk paths": the same list for people.
 ## What Done Looks Like
 - `python -m pytest tests/test_ci_anti_slop.py`: 0 failed.
-- `pytest --require-opensim`: not run. Shipped-case numbers: unchanged.
+- `pytest --require-opensim`: 0 failed. Shipped-case numbers: unchanged.
 ## Property Invariants (Hypothesis)
 - None, because each rule is a yes or no about one git history; examples cover both answers.
 ## Reuse & Boundary Plan
-- Reuses: `Commit.git`; git computes the revert, and no diff text is compared.
-- Layer: the CI script only, standard library.
-- Protected or high-risk paths touched: `scripts/ci_anti_slop.py`, which is what this spec covers.
-- Labels: none; no new result output.
+- Reuses: `Commit.git`; git computes the revert, no diff text is compared. Layer: the CI script, standard library.
+- Protected or high-risk paths touched: `scripts/ci_anti_slop.py`, covered by this spec. Labels: none.
 ## Target Size
-Expected: under 250 changed lines. Not included: proof of who wrote a revert, or any change to the CI workflow.
+Expected: at most 300 changed lines. Not included: proof of who wrote a revert, or any change to the CI workflow.

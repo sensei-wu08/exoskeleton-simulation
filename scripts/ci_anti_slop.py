@@ -9,10 +9,9 @@ commit, never from the working tree. Exit codes: 0 clean, 1 problems found (all 
 
 Two kinds of rule:
 
-* the pull request adds or updates context/specs/<slug>.md, unless it is a release from dev to main,
-  a GitHub revert whose content git confirms (both only when --head-repo and GITHUB_REPOSITORY name the
-  same repository) or a small fix/chore that touches no protected path; a feature's acceptance criteria
-  are named by tests in the same pull request;
+* the pull request adds or updates context/specs/<slug>.md, unless it is a release, a GitHub revert git
+  confirms (both from this repository only) or a small fix/chore that touches no protected path; a feature's
+  acceptance criteria are named by tests in the same pull request;
 * repository-wide size caps on context/, and checks on the lines the diff adds.
 """
 
@@ -41,6 +40,10 @@ _PATHS_PER_CALL = 100  # keeps the command line short enough for Windows
 FAST_TRACK_LINES = 50
 FAST_TRACK_FILES = 2
 MAX_TYPE_IGNORES = 2
+# Only the commits decide: not the working tree (attributes come from the empty tree), replacements or local settings.
+_FIXED = ("--no-replace-objects", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+          "-c", f"core.attributesFile={os.devnull}", "-c", "merge.default=text", "-c", "merge.renormalize=false",
+          "-c", "merge.renames=true", "-c", "merge.renameLimit=0", "-c", "merge.directoryRenames=conflict")
 # A trailing /** covers everything below the folder; any other entry is one exact path.
 PROTECTED = (
     "reference/first-case/**",
@@ -68,6 +71,7 @@ _HUNK = re.compile(rb"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 _SLUG = re.compile(r"[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)*")
 _REVERT_BRANCH = re.compile(r"revert-\d+-")
 _REVERTED = re.compile(rb"This reverts commit ([0-9a-f]{40})(?![0-9a-f])")
+_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")  # owner/name
 _CRITERION = re.compile(r"\bAC-(\d+)\b")
 _CRITERION_IN_NAME = re.compile(r"(?:^|_)ac_?(\d+)(?=_|$)")
 _BARE_NOQA = re.compile(r"#\s*(?:(?:ruff|flake8)\s*:\s*)?noqa\b(?!\s*:\s*[A-Z]+\d+)", re.IGNORECASE)
@@ -149,9 +153,11 @@ class Commit:
                 self.sizes[os.fsdecode(name)] = int(size)
 
     def git(self, *args: str, what: str = "", stdin: bytes = b"") -> bytes:
-        command = ["git", "-C", str(self._repo), "--literal-pathspecs", *args]
+        flags = ["--ignore-submodules=none"] if args[0] == "diff" else []  # not for .gitmodules or the config to say
+        command = ["git", "-C", str(self._repo), *_FIXED, "--literal-pathspecs", args[0], *flags, *args[1:]]
+        env = {**os.environ, "GIT_GRAFT_FILE": os.devnull}
         try:
-            done = subprocess.run(command, input=stdin, capture_output=True, check=False)  # noqa: S603 -- no shell
+            done = subprocess.run(command, input=stdin, env=env, capture_output=True, check=False)  # noqa: S603 -- no shell
         except OSError as exc:
             raise GitError(f"cannot run git: {exc}") from exc
         if done.returncode != 0:
@@ -269,8 +275,7 @@ def fast_track_obstacles(pr: PullRequest) -> list[str]:
     """Why the pull request is not a small, safe fix or chore; empty when it is one."""
     obstacles: list[str] = []
     if kind := special_kind(pr):
-        fork = f"a {kind} from another repository is not exempt (a local run names it: --head-repo, GITHUB_REPOSITORY)"
-        obstacles.append(pr.revert_obstacle or fork)
+        obstacles.append(pr.revert_obstacle or f"a {kind} from another repository is not exempt")
     if pr.branch.partition("/")[0] not in {"fix", "chore"}:
         obstacles.append("only fix/<slug> and chore/<slug> branches qualify")
     if len(pr.changes) > FAST_TRACK_FILES:
@@ -735,9 +740,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def is_from_this_repo(head_repo: str, env: Mapping[str, str]) -> bool:
-    """True only if both names are known and equal: an unknown source counts as another repository."""
+    """True only if both are the same owner/name: an unknown source counts as another repository."""
     this_repo = env.get("GITHUB_REPOSITORY", "")
-    return bool(this_repo) and head_repo.lower() == this_repo.lower()
+    return _REPOSITORY.fullmatch(this_repo) is not None and head_repo.lower() == this_repo.lower()
 
 
 def say(text: str) -> None:
