@@ -62,9 +62,18 @@ def sampling_sensitivity(
     case takes the coarse case's already-resolved ``model`` reference, so a relative model path
     is resolved the same way for both runs. The case is not modified.
     Raises GripLabError(MISSING_FIELD, ``pose_range``) when the case has no pose range, and
-    GripLabError(INVALID_INPUT) for a bad factor, both before anything runs.
+    GripLabError(INVALID_INPUT) for a bad factor, both before anything runs; and
+    GripLabError(CANCELLED) when a run is interrupted.
     """
     return _sampling_sensitivity(case, backend_factory, factor)
+
+
+def _run(case: Case, backend: KinematicsBackend) -> RunResult:
+    """``run_pipeline``, except that an interrupted run raises: part of a run is nothing to compare."""
+    run = run_pipeline(case, backend)
+    if Reason.CANCELLED.value in run.logs:
+        raise GripLabError(Reason.CANCELLED, "interrupted")
+    return run
 
 
 def _sampling_sensitivity(
@@ -88,9 +97,9 @@ def _sampling_sensitivity(
         raise GripLabError(Reason.MISSING_FIELD, "the case has no pose_range to refine", "pose_range")
     fine_case = _refined(case, factor)
     if coarse is None:
-        coarse = run_pipeline(case, backend_factory())
+        coarse = _run(case, backend_factory())
     if fine is None:
-        fine = run_pipeline(fine_case, backend_factory())
+        fine = _run(fine_case, backend_factory())
     return SamplingSensitivity(
         factor=factor,
         n_coarse_poses=len(case.poses),
@@ -289,7 +298,7 @@ def _probe(case: Case, factory: Callable[[], KinematicsBackend]) -> _Probe:
     torque, the first candidate's transmission R there and its required force.
 
     Failures are data in the run, not exceptions: they come back as text carrying the reason."""
-    run = run_pipeline(case, factory())
+    run = _run(case, factory())
     pose = run.poses[0] if run.poses else None
     if pose is None or pose.error is not None:
         why = (
@@ -522,7 +531,7 @@ def _fine_run(model_file: Path, case: Case, factor: int) -> RunResult:
     from griplab.osim.model import load_model
 
     lm = load_model(model_file, case.model.sha256, case.model.allow_hash_mismatch)
-    return run_pipeline(_refined(case, factor), OpenSimBackend(lm))
+    return _run(_refined(case, factor), OpenSimBackend(lm))
 
 
 def _exit_with_parent() -> None:
@@ -671,7 +680,7 @@ def _threshold_sections(case: Case, factory, default_run: RunResult) -> list[str
             run = (
                 default_run
                 if v == getattr(tol, field)
-                else run_pipeline(_with_tolerances(case, **{field: v}), factory())
+                else _run(_with_tolerances(case, **{field: v}), factory())
             )
             parts = []
             for cid in cids:
@@ -895,7 +904,7 @@ def run_report(backend: str, out: Path, model: Path | None = None) -> None:
         # fresh runs: its 5e-06 row checks that the default pair is reproduced
         derivative = _derivative_step_section(single, factory, base)
         factory = _replaying(factory)
-        default_sweep = run_pipeline(sweep, factory())  # shared by the two sections that need it
+        default_sweep = _run(sweep, factory())  # shared by the two sections that need it
         thresholds = _threshold_sections(sweep, factory, default_run=default_sweep)
         physical = _physical_section(single, factory, base)
         fine = {f: future.result() for f, future in futures.items()}

@@ -405,6 +405,27 @@ def test_unexpected_solver_failure_is_unassessed_with_a_message(monkeypatch):
     assert s.diagnostics  # never empty: a reason always comes with an unassessed result
 
 
+@pytest.mark.parametrize("error", [ImportError, AttributeError, TypeError, NameError, OSError])
+@pytest.mark.parametrize("part", ["linprog", "lsq_linear"])
+def test_a_broken_scipy_raises_instead_of_reading_as_an_unsolved_pose(monkeypatch, part, error):
+    def broken(*args, **kwargs):
+        raise error("planted: SciPy is damaged")
+
+    monkeypatch.setattr(f"griplab.core.multijoint.{part}", broken)
+    with pytest.raises(error, match="planted"):
+        solve(np.array([[0.01, 0.0], [0.0, 0.0]]), [0.02, 0.01])  # not solvable, so both parts are used
+
+
+@pytest.mark.parametrize("error", [RuntimeError, ValueError, FloatingPointError, np.linalg.LinAlgError])
+def test_a_numerical_failure_is_still_an_unsolved_pose(monkeypatch, error):
+    def fails(*args, **kwargs):
+        raise error("planted: no convergence")
+
+    monkeypatch.setattr("griplab.core.multijoint.linprog", fails)
+    s = solve(np.diag([-0.01, -0.008]), [0.035, 0.01])
+    assert s.status == "unassessed" and s.diagnostics[0] is Reason.SOLVER_FAILED
+
+
 def test_unassessed_solution_helper_carries_diagnostics_and_message():
     s = unassessed_solution(
         "p", C2, ("a", "b"), (Reason.COINCIDENT_ENDPOINTS,), "actuator 'b' failed: endpoints"

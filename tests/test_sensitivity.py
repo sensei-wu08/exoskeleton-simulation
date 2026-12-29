@@ -76,3 +76,16 @@ def test_refined_case_resolves_a_relative_model_path_like_the_coarse_case(tmp_pa
     s = sampling_sensitivity(case, PlanarFinger, factor=2)
     assert s.fine.case.model.path == s.coarse.case.model.path == case.model.path
     assert s.fine.case.model == case.model
+
+
+@pytest.mark.parametrize("interrupted", [0, 1], ids=["first sweep", "refined sweep"])
+def test_an_interrupted_sweep_is_never_compared(interrupted):
+    class Interrupted(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            raise KeyboardInterrupt
+
+    backends = [PlanarFinger(), PlanarFinger()]
+    backends[interrupted] = Interrupted()
+    with pytest.raises(GripLabError) as stopped:
+        sampling_sensitivity(parse_case(planar_sweep_raw()), iter(backends).__next__, factor=2)
+    assert stopped.value.reason is Reason.CANCELLED
