@@ -10,10 +10,6 @@ import argparse
 import sys
 from pathlib import Path
 
-from griplab.cli import exit_code_for
-from griplab.core.states import GripLabError
-from griplab.sensitivity import run_report
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
@@ -26,6 +22,11 @@ def main(argv: list[str] | None = None) -> int:
         help="the markdown report to write; an existing file at this path is overwritten",
     )
     args = parser.parse_args(argv)
+    # after parsing: these load the whole pipeline (SciPy included), which --help does not need
+    from griplab.cli import exit_code_for
+    from griplab.core.states import GripLabError
+    from griplab.sensitivity import run_report
+
     try:
         run_report(backend=args.backend, out=args.out, model=args.model)
     except GripLabError as exc:

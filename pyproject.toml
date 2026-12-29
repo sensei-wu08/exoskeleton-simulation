@@ -16,7 +16,7 @@ griplab = "griplab.cli:entry"
 
 [dependency-groups]
 # Test-only and pure tooling; none of it is needed to run griplab. CI installs both groups.
-test = ["pytest", "hypothesis"]
+test = ["pytest", "pytest-xdist", "hypothesis"]
 quality = ["ruff==0.17.8", "pyright==1.1.414", "import-linter==2.18", "pytest-cov", "diff-cover==12.0.0"]
 
 [tool.setuptools.packages.find]
@@ -26,6 +26,8 @@ where = ["src"]
 testpaths = ["tests"]
 markers = [
     "opensim: needs the opensim package and the Wrist_Model (GRIPLAB_MODEL); skipped otherwise, failed under --require-opensim",
+    # pytest-xdist's own marker, registered here too so that runs without it installed do not warn.
+    "xdist_group(name): with --dist loadgroup, tests of one group run on one worker",
 ]
 
 [tool.ruff]

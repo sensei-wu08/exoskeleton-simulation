@@ -7,14 +7,14 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 import threading
-import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+
+from fixtures.helpers import assert_dies
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
@@ -58,9 +58,7 @@ sys.exit(spec.get("exit", 0))
 LIMITS = sandbox_run.Limits(deadline_sec=30, min_free_mb=0, size_check_sec=0.1)
 
 
-@pytest.fixture
-def worktree(tmp_path):
-    root = tmp_path / "tree"
+def make_worktree(root: Path) -> Path:
     (root / "src" / "griplab").mkdir(parents=True)
     (root / "src" / "griplab" / "__init__.py").write_text("")
     (root / "src" / "griplab" / "cli.py").write_text(FAKE_CLI)
@@ -71,16 +69,25 @@ def worktree(tmp_path):
 
 
 @pytest.fixture
-def env(tmp_path):
+def worktree(tmp_path):
+    return make_worktree(tmp_path / "tree")
+
+
+def clean_env(state: Path) -> dict[str, str]:
     """The real environment without CI or any machine-local griplab setting."""
     dropped = {"CI", "GRIPLAB_MODEL", "GRIPLAB_PYTHON"}
     kept = {k: v for k, v in os.environ.items() if k not in dropped}
-    return {**kept, "ORCA_AI_OS_STATE_DIR": str(tmp_path / "state")}
+    return {**kept, "ORCA_AI_OS_STATE_DIR": str(state)}
+
+
+@pytest.fixture
+def env(tmp_path):
+    return clean_env(tmp_path / "state")
 
 
 @pytest.fixture
 def limits(tmp_path):
-    return replace(LIMITS, mutex_name=f"orca-test-{tmp_path.name}")
+    return replace(LIMITS, mutex_name=f"orca-test-{os.getpid()}-{tmp_path.name}")
 
 
 def add_case(root: Path, name: str, **spec) -> str:
@@ -108,29 +115,21 @@ def run(root, env, limits, *cases, backend="analytic", reset=False):
     return metrics
 
 
-def alive(pid: int) -> bool:
-    if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=True)
-        return str(pid) in out.stdout.split()
-    try:
-        # A killed orphan can stay a zombie until init reaps it; a zombie is dead.
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
-
-
-def assert_dies(pid: int) -> None:
-    give_up = time.monotonic() + 5
-    while alive(pid) and time.monotonic() < give_up:
-        time.sleep(0.1)
-    assert not alive(pid)
-
-
 # ------------------------------------------------------------------ passing runs
 
 
-def test_analytic_run_passes_and_the_unchecked_reference_is_unknown_not_zero(worktree, env, limits):
-    metrics = run(worktree, env, limits)
+@pytest.fixture(scope="module")
+def default_run(tmp_path_factory):
+    """One analytic run with every default, shared by the tests that only read its result."""
+    tmp_path = tmp_path_factory.mktemp("default_run")
+    root = make_worktree(tmp_path / "tree")
+    limits = replace(LIMITS, mutex_name=f"orca-test-{os.getpid()}-{tmp_path.name}")
+    return root, run(root, clean_env(tmp_path / "state"), limits)
+
+
+@pytest.mark.xdist_group("sandbox_default_run")
+def test_analytic_run_passes_and_the_unchecked_reference_is_unknown_not_zero(default_run):
+    _, metrics = default_run
     assert (metrics["schema_version"], metrics["status"], metrics["exit_code"]) == (1, "passed", 0)
     assert metrics["backend"] == "analytic"
     assert metrics["targets"]["cases_passed"] == {
@@ -142,8 +141,9 @@ def test_analytic_run_passes_and_the_unchecked_reference_is_unknown_not_zero(wor
     assert metrics["duration_sec"] > 0
 
 
-def test_child_runs_this_worktrees_code_with_temporaries_in_the_sandbox(worktree, env, limits):
-    metrics = run(worktree, env, limits)
+@pytest.mark.xdist_group("sandbox_default_run")
+def test_child_runs_this_worktrees_code_with_temporaries_in_the_sandbox(default_run):
+    worktree, metrics = default_run
     seen_path = next(p for p in metrics["artifacts"] if p.endswith("seen.json"))
     seen = json.loads((worktree / seen_path).read_text())
     assert Path(seen["PYTHONPATH"]) == worktree / "src"
@@ -151,8 +151,10 @@ def test_child_runs_this_worktrees_code_with_temporaries_in_the_sandbox(worktree
     assert (seen["MPLBACKEND"], seen["backend"]) == ("Agg", "analytic")
 
 
-def test_artifacts_are_repo_relative_posix_paths_that_exist(worktree, env, limits):
-    artifacts = run(worktree, env, limits)["artifacts"]
+@pytest.mark.xdist_group("sandbox_default_run")
+def test_artifacts_are_repo_relative_posix_paths_that_exist(default_run):
+    worktree, metrics = default_run
+    artifacts = metrics["artifacts"]
     assert ".sandbox/artifacts/metrics.json" in artifacts
     assert any(p.startswith(".sandbox/artifacts/runs/analytic_case/") for p in artifacts)
     assert all((worktree / p).is_file() for p in artifacts)

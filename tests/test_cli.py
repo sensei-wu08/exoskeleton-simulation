@@ -1,6 +1,5 @@
 """The griplab CLI: exit codes, head line, bundle, input errors and environment (smoke, audit, model path)."""
 import csv
-import functools
 import json
 import os
 import re
@@ -12,14 +11,13 @@ from pathlib import Path
 import pytest
 
 from fixtures.helpers import (
-    BoomFinger, ComputedFinger, SkewedJacobianFinger, refuse_comparison, set_dotted,
+    BoomFinger, ComputedFinger, SkewedJacobianFinger, cache_git_identity, refuse_comparison, set_dotted,  # noqa: F401
 )
 from fixtures.planar import FLIP_GRID, make_endpoints_coincident, raw_analytic, sweep_raw
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import Check, GripLabError, Outcome, Reason, Source
-from griplab.osim import environment
 from griplab.pipeline import run_pipeline
 
 REPO = Path(__file__).resolve().parent.parent
@@ -29,14 +27,7 @@ ZERO = {"MCP2_flex": 0, "PIP_flex": 0, "DIP_flex": 0}
 GOOD_SHA = "ab" * 32
 ORIGINAL_MODEL_SHA = "66488a7819cecac562bda9c59b935c1e4c7b78c7bdb21d2ef44e23f6198c1996"
 
-
-@pytest.fixture(scope="module", autouse=True)
-def _cache_git_identity():
-    """One ``git`` call per argument list in this module, not two subprocesses per run. No test
-    here changes the repository or patches ``_git``."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(environment, "_git", functools.cache(environment._git))
-        yield
+pytestmark = pytest.mark.usefixtures("cache_git_identity")
 
 
 def write_case(tmp_path: Path, poses=None, name="case.json", **overrides) -> Path:
@@ -1170,14 +1161,23 @@ def test_model_path_order_flag_then_case_then_env(tmp_path, monkeypatch):
     assert cli.resolve_model_path(without, None) == env_model.resolve()
 
 
-def test_python_m_griplab_cli_runs(tmp_path):
+@pytest.fixture(scope="module")
+def python_m_run(tmp_path_factory):
+    """One real ``python -m griplab.cli run``, shared by the two tests that look at it."""
+    out = tmp_path_factory.mktemp("python_m")
     done = subprocess.run(
-        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(tmp_path),
+        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(out),
          "--backend", "analytic"],
-        capture_output=True, text=True, cwd=REPO,
+        capture_output=True, cwd=REPO,
     )
+    return done, out
+
+
+@pytest.mark.xdist_group("python_m_run")
+def test_python_m_griplab_cli_runs(python_m_run):
+    done, out = python_m_run
     assert done.returncode == 0, done.stdout + done.stderr
-    assert len(bundles(tmp_path)) == 1
+    assert len(bundles(out)) == 1
 
 
 def test_cli_module_does_not_import_opensim_for_analytic_runs(tmp_path):
@@ -1256,12 +1256,9 @@ def test_entry_configures_streams_as_utf8_replace(monkeypatch):
     assert calls == [{"encoding": "utf-8", "errors": "replace"}] * 2
 
 
-def test_python_m_prints_units_as_utf8(tmp_path):
-    done = subprocess.run(
-        [sys.executable, "-m", "griplab.cli", "run", str(FIXTURE), "--out", str(tmp_path),
-         "--backend", "analytic"],
-        capture_output=True, cwd=REPO,
-    )
+@pytest.mark.xdist_group("python_m_run")
+def test_python_m_prints_units_as_utf8(python_m_run):
+    done, _ = python_m_run
     assert done.returncode == 0
     assert "N·m".encode("utf-8") in done.stdout
 

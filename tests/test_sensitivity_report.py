@@ -1,17 +1,23 @@
 """The sensitivity report (G11): numerical and physical-assumption sections."""
 import dataclasses
+import os
 import re
+import signal
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from fixtures.helpers import alive, assert_dies
 from fixtures.planar import make_endpoints_coincident, raw_analytic
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
 from griplab.core.states import GripLabError, Reason, Source
 from griplab.pipeline import run_pipeline
+from griplab.report import to_jsonable
 from griplab.sensitivity import run_report
 from griplab import sensitivity
 
@@ -367,6 +373,7 @@ def test_script_wrapper_reports_an_error_with_a_nonzero_exit(tmp_path):
 
 
 @pytest.mark.opensim
+@pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
 def test_sensitivity_report_on_the_real_model(opensim_text):
     text = opensim_text
     assert "## Numerical sensitivity" in text and "## Physical-assumption sensitivity" in text
@@ -380,6 +387,67 @@ def test_sensitivity_report_on_the_real_model(opensim_text):
 
 
 @pytest.mark.opensim
+@pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
+def test_the_real_models_refined_sweeps_report_their_own_numbers(opensim_text):
+    """Values from the report made in one process, before the sweeps had processes of their own."""
+    for factor, poses, peak_N in ((2, 38, 339.766), (4, 74, 1442.19)):
+        (row,) = (ln for ln in opensim_text.splitlines() if ln.startswith(f"| pose sampling x{factor} | pip-dorsal: peak force"))
+        assert float(row.split("|")[3]) == pytest.approx(peak_N, rel=1e-5) and f"{poses} fine" in row
+
+
+@pytest.mark.opensim
+def test_a_refined_sweep_whose_process_fails_stops_the_report(lm, tmp_path, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("planted worker failure")
+
+    monkeypatch.setattr(sensitivity, "_refinement_pool", lambda: ThreadPoolExecutor(2))
+    monkeypatch.setattr(sensitivity, "_fine_run", fail)
+    for section in ("_derivative_step_section", "_threshold_sections", "_physical_section"):
+        monkeypatch.setattr(sensitivity, section, lambda *args, **kwargs: [])
+    with pytest.raises(RuntimeError, match="planted worker failure"):
+        run_report(backend="opensim", out=tmp_path / "s.md", model=lm.path)
+    assert list(tmp_path.iterdir()) == []
+
+
+POOL_SCRIPT = """
+import os, sys, time
+from pathlib import Path
+from griplab.sensitivity import _refinement_pool
+
+def hold():
+    Path(sys.argv[1], str(os.getpid())).touch()
+    time.sleep(60)
+
+if __name__ == "__main__":
+    pool = _refinement_pool()
+    for task in [pool.submit(hold), pool.submit(hold)]:
+        task.result()
+"""
+
+
+def test_killing_the_report_ends_its_processes(tmp_path):
+    script, pids = tmp_path / "pool.py", tmp_path / "pids"
+    script.write_text(POOL_SCRIPT, encoding="utf-8")
+    pids.mkdir()
+    parent = subprocess.Popen([sys.executable, str(script), str(pids)])
+    workers: list[int] = []
+    try:
+        give_up = time.monotonic() + 30
+        while len(workers) < 2 and time.monotonic() < give_up:
+            time.sleep(0.1)
+            workers = [int(p.name) for p in pids.iterdir()]
+        assert len(workers) == 2 and parent.pid not in workers  # both busy, in processes of their own
+        parent.kill()
+        for pid in workers:
+            assert_dies(pid, seconds=20)
+    finally:
+        parent.kill()
+        parent.wait()
+        for pid in filter(alive, workers):
+            os.kill(pid, signal.SIGTERM)
+
+
+@pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
 def test_report_does_not_print_an_absolute_model_path(opensim_text, lm):
     text, model_path = opensim_text, lm.path
     assert ":\\" not in text and "/Users/" not in text
@@ -432,3 +500,185 @@ def test_script_help_says_an_existing_out_file_is_overwritten():
     )
     assert done.returncode == 0
     assert "overwritten" in " ".join(done.stdout.split())
+
+
+# ------------------------------------------------------------------ repeated runs
+
+
+def _counting_finger():
+    asked = []
+
+    class Counting(PlanarFinger):
+        def set_pose(self, values_rad, *, check_range=True):
+            asked.append("set_pose")
+            return super().set_pose(values_rad, check_range=check_range)
+
+        def point_jacobian(self, body, local, coordinates, step):
+            asked.append("jacobian")
+            return super().point_jacobian(body, local, coordinates, step)
+
+    return Counting, asked
+
+
+def _values(node, path=""):
+    items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else None
+    if items is None:
+        return {path: node}
+    return {k: v for name, child in items for k, v in _values(child, f"{path}/{name}").items()}
+
+
+def assert_same_poses(got, expected):
+    """Every number within 1e-9, everything else equal."""
+    got, expected = _values(to_jsonable(got)), _values(to_jsonable(expected))
+    assert got.keys() == expected.keys()
+    for path, value in expected.items():
+        close = pytest.approx(value, rel=0, abs=1e-9) if isinstance(value, float) else value
+        assert got[path] == close, path
+
+
+def test_a_run_that_repeats_an_earlier_one_asks_the_backend_nothing():
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    stricter = sensitivity._with_tolerances(sweep, residual_Nm=1e-8)
+    heavier = sensitivity._with_load(sweep, force_N=tuple(2 * f for f in sweep.load.force_N))
+    fresh = [run_pipeline(c, PlanarFinger()) for c in (sweep, stricter, heavier)]
+    counting, asked = _counting_finger()
+    factory = sensitivity._replaying(counting)
+    first = run_pipeline(sweep, factory())
+    n_first = len(asked)
+    assert n_first > 0
+    assert_same_poses(first.poses, fresh[0].poses)
+    for case, expected in zip((sweep, stricter, heavier), fresh):
+        assert_same_poses(run_pipeline(case, factory()).poses, expected.poses)
+    assert len(asked) == n_first
+
+
+@pytest.mark.parametrize("change", ["attachment", "step"])
+def test_a_run_that_departs_from_an_earlier_one_gives_the_backend_every_call(change):
+    sweep = parse_case(sensitivity._analytic_sweep_raw())
+    other = {
+        "attachment": sensitivity._with_attachment(sweep, "B", 0, sensitivity.POSITION_STEP_M),
+        "step": sensitivity._with_tolerances(sweep, steps_rad=(2e-4, 1e-4)),
+    }[change]
+    counting, asked = _counting_finger()
+    run_pipeline(other, counting())
+    alone = list(asked)
+    factory = sensitivity._replaying(counting)
+    run_pipeline(sweep, factory())
+    asked.clear()
+    assert_same_poses(run_pipeline(other, factory()).poses, run_pipeline(other, PlanarFinger()).poses)
+    assert asked == alone  # calls made from memory are replayed, never dropped
+
+
+def test_a_refused_call_is_refused_again_on_replay():
+    factory = sensitivity._replaying(PlanarFinger)
+    pose = {n: 0.0 for n in PlanarFinger().independent_coordinates()}
+    for _ in range(2):
+        backend = factory()
+        backend.set_pose(pose)
+        with pytest.raises(GripLabError) as ei:
+            backend.set_pose(dict(pose, PIP_flex=100.0))
+        assert ei.value.reason is Reason.INVALID_INPUT
+        assert backend.current_pose() == pose
+
+
+POSE_A, POSE_B = {"PIP_flex": 0.1}, {"PIP_flex": 0.2}
+
+
+class _Echo:
+    """A backend whose every answer names the call it was asked, so a mixed-up answer shows."""
+
+    def __init__(self, asked):
+        self.asked = asked
+
+    def __getattr__(self, method):
+        def call(*args, **kwargs):
+            self.asked.append((method, repr(args), repr(kwargs)))
+            return {"answer": self.asked[-1]}
+
+        return call
+
+
+@pytest.mark.parametrize("method, first, second", [
+    ("set_pose", ((POSE_A,), {}), ((POSE_B,), {})),
+    ("set_pose", ((POSE_A,), {"check_range": True}), ((POSE_A,), {"check_range": False})),
+    ("point_in_ground", (("b1", (0, 0, 0)), {}), (("b2", (0, 0, 0)), {})),
+    ("point_in_ground", (("b1", (0, 0, 0)), {}), (("b1", (0, 0, 1)), {})),
+    ("vector_to_ground", (("b1", (0, 0, 1)), {}), (("b2", (0, 0, 1)), {})),
+    ("vector_to_ground", (("b1", (0, 0, 1)), {}), (("b1", (0, 0, 2)), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b2", (0, 0, 0), ("c1",), 1e-5), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b1", (0, 0, 1), ("c1",), 1e-5), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b1", (0, 0, 0), ("c2",), 1e-5), {})),
+    ("point_jacobian", (("b1", (0, 0, 0), ("c1",), 1e-5), {}), (("b1", (0, 0, 0), ("c1",), 5e-6), {})),
+])
+def test_a_call_that_differs_in_one_argument_is_never_answered_from_memory(method, first, second):
+    asked = []
+    factory = sensitivity._replaying(lambda: _Echo(asked))
+    answers = [getattr(factory(), method)(*args, **kwargs) for args, kwargs in (first, second, first)]
+    assert len(asked) == 2 and answers[0] != answers[1] and answers[2] == answers[0]
+
+
+def test_nothing_is_answered_from_memory_after_an_error():
+    class Refusing(_Echo):
+        def vector_to_ground(self, frame, vec):
+            raise GripLabError(Reason.INVALID_INPUT, "refused")
+
+    asked = []
+    factory = sensitivity._replaying(lambda: Refusing(asked))
+    first, second = factory(), factory()
+    first.current_pose()
+    first.point_in_ground("b1", (0, 0, 0))
+    second.current_pose()
+    with pytest.raises(GripLabError):
+        second.vector_to_ground("b1", (0, 0, 1))
+    second.point_in_ground("b1", (0, 0, 0))  # the same call, but no longer the same history
+    assert [method for method, *_ in asked].count("point_in_ground") == 2
+
+
+def test_every_derivative_step_row_is_a_fresh_run(tmp_path, monkeypatch):
+    runs, section, run = [], sensitivity._derivative_step_section, sensitivity.run_pipeline
+
+    def recorded_section(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(sensitivity, "run_pipeline", lambda case, backend: runs.append((case, backend)) or run(case, backend))
+            return section(*args)
+
+    monkeypatch.setattr(sensitivity, "_derivative_step_section", recorded_section)
+    run_report(backend="analytic", out=tmp_path / "s.md")
+    assert [case.tolerances.steps_rad for case, _ in runs] == [(2 * s, s) for s in sensitivity.DERIVATIVE_STEPS_RAD]
+    assert (1e-5, 5e-6) in [case.tolerances.steps_rad for case, _ in runs]  # the default pair is run again too
+    assert all(type(backend) is PlanarFinger for _, backend in runs)  # not one that answers from memory
+    assert len({id(backend) for _, backend in runs}) == len(runs)
+
+
+def test_changing_an_answer_does_not_change_what_is_remembered():
+    factory = sensitivity._replaying(lambda: _Echo([]))
+    factory().current_pose()["answer"] = "changed by the caller"
+    assert factory().current_pose()["answer"] != "changed by the caller"
+
+
+def test_a_replayed_run_refuses_a_method_it_does_not_remember():
+    backend = sensitivity._replaying(PlanarFinger)()
+    with pytest.raises(AttributeError):  # the wrapped backend may not stand at the current pose
+        backend.analytic_point_jacobian("Iphalanx3", (0, 0, 0), ["PIP_flex"])
+
+
+def test_changing_an_argument_after_the_call_does_not_change_the_call():
+    factory = sensitivity._replaying(PlanarFinger)
+    factory().point_jacobian("Iphalanx2", (0, 0, 0), ["PIP_flex"], 1e-5)
+    backend, names = factory(), ["PIP_flex"]
+    backend.point_jacobian("Iphalanx2", (0, 0, 0), names, 1e-5)
+    names[0] = "changed by the caller"
+    assert backend.current_pose() == PlanarFinger().current_pose()
+
+
+def test_a_replayed_run_goes_back_to_the_state_it_saved():
+    factory = sensitivity._replaying(PlanarFinger)
+    zero = {n: 0.0 for n in PlanarFinger().independent_coordinates()}
+    poses = [dict(zero, PIP_flex=0.1), dict(zero, PIP_flex=0.2)]
+    for back_to in (0, 1, 0):
+        backend, states = factory(), []
+        for pose in poses:
+            backend.set_pose(pose)
+            states.append(backend.save_state())
+        backend.restore_state(states[back_to])
+        assert backend.current_pose() == poses[back_to]

@@ -7,7 +7,6 @@ Geometry used below (planar finger at MCP 0, PIP 30, DIP 20 deg, probed once):
 """
 import copy
 import csv
-import functools
 import json
 import os
 import subprocess
@@ -17,14 +16,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.helpers import BoomFinger, ComputedFinger, SkewedJacobianFinger
+from fixtures.helpers import BoomFinger, ComputedFinger, SkewedJacobianFinger, cache_git_identity  # noqa: F401
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import load_case, parse_case
 from griplab.core.states import Execution, Feasibility, Outcome, Reason, Source
-from griplab.osim import environment
 from griplab.pipeline import coupled_reasons, per_pose_rows, run_pipeline
 from griplab.core.sweep import series_rows
 from griplab.report import PER_POSE_COLUMNS, build_report, input_sha256
@@ -34,14 +32,7 @@ POSE = {"MCP2_flex": 0, "PIP_flex": 30, "DIP_flex": 20}
 TARGETS = ["PIP_flex", "DIP_flex"]
 COUPLED_REASON = "coupled solver: candidates are solved together, not compared"
 
-
-@pytest.fixture(scope="module", autouse=True)
-def _cache_git_identity():
-    """One ``git`` call per argument list in this module, not two subprocesses per run. No test
-    here changes the repository or patches ``_git``."""
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(environment, "_git", functools.cache(environment._git))
-        yield
+pytestmark = pytest.mark.usefixtures("cache_git_identity")
 
 
 def cand(cid, a_body, a_pt, b_body, b_pt, direction="both"):
