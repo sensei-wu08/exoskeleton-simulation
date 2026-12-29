@@ -24,7 +24,7 @@ slip into code that has to run without it.
 
 - `lint-imports`: every contract kept
 - `pytest tests/test_import_contracts.py`: passes; without import-linter the tool cases are skipped
-- `pytest --require-opensim`: 0 failed, 0 skipped
+- `pytest --require-opensim`: 0 failed; of the new file, only the five tool cases skip without import-linter (they run in `ci-quality`)
 - Shipped-case numbers: unchanged (no change under `src/`)
 
 ## Property Invariants (Hypothesis)
