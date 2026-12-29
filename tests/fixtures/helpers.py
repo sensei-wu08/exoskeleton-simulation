@@ -1,6 +1,10 @@
 """Test helpers shared by more than one test module (one copy each)."""
 import functools
 import json
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +21,24 @@ def cache_git_identity():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(environment, "_git", functools.cache(environment._git))
         yield
+
+
+def alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=True)
+        return str(pid) in out.stdout.split()
+    try:
+        # A killed orphan can stay a zombie until init reaps it; a zombie is dead.
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def assert_dies(pid: int, seconds: float = 5) -> None:
+    give_up = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < give_up:
+        time.sleep(0.1)
+    assert not alive(pid)
 
 
 class ComputedFinger(PlanarFinger):

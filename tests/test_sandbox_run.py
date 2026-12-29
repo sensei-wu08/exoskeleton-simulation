@@ -7,14 +7,14 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 import threading
-import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+
+from fixtures.helpers import assert_dies
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
@@ -113,24 +113,6 @@ def run(root, env, limits, *cases, backend="analytic", reset=False):
     metrics = metrics_of(root)
     assert metrics["exit_code"] == code
     return metrics
-
-
-def alive(pid: int) -> bool:
-    if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=True)
-        return str(pid) in out.stdout.split()
-    try:
-        # A killed orphan can stay a zombie until init reaps it; a zombie is dead.
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
-
-
-def assert_dies(pid: int) -> None:
-    give_up = time.monotonic() + 5
-    while alive(pid) and time.monotonic() < give_up:
-        time.sleep(0.1)
-    assert not alive(pid)
 
 
 # ------------------------------------------------------------------ passing runs

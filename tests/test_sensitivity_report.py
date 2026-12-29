@@ -2,13 +2,16 @@
 import dataclasses
 import os
 import re
+import signal
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from fixtures.helpers import alive, assert_dies
 from fixtures.planar import make_endpoints_coincident, raw_analytic
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
@@ -407,26 +410,41 @@ def test_a_refined_sweep_whose_process_fails_stops_the_report(lm, tmp_path, monk
 
 
 POOL_SCRIPT = """
-import os, time
+import os, sys, time
+from pathlib import Path
 from griplab.sensitivity import _refinement_pool
+
+def hold():
+    Path(sys.argv[1], str(os.getpid())).touch()
+    time.sleep(60)
+
 if __name__ == "__main__":
     pool = _refinement_pool()
-    print(pool.submit(os.getpid).result(), flush=True)
-    pool.submit(time.sleep, 120).result()
+    for task in [pool.submit(hold), pool.submit(hold)]:
+        task.result()
 """
 
 
 def test_killing_the_report_ends_its_processes(tmp_path):
-    script = tmp_path / "pool.py"
+    script, pids = tmp_path / "pool.py", tmp_path / "pids"
     script.write_text(POOL_SCRIPT, encoding="utf-8")
-    parent = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, text=True)
-    worker = int(parent.stdout.readline())
-    parent.kill()
+    pids.mkdir()
+    parent = subprocess.Popen([sys.executable, str(script), str(pids)])
+    workers: list[int] = []
     try:
-        parent.communicate(timeout=20)  # returns once no process holds the pipe
-    except subprocess.TimeoutExpired:
-        os.kill(worker, 9)
-        pytest.fail("a worker outlived the report")
+        give_up = time.monotonic() + 30
+        while len(workers) < 2 and time.monotonic() < give_up:
+            time.sleep(0.1)
+            workers = [int(p.name) for p in pids.iterdir()]
+        assert len(workers) == 2 and parent.pid not in workers  # both busy, in processes of their own
+        parent.kill()
+        for pid in workers:
+            assert_dies(pid, seconds=20)
+    finally:
+        parent.kill()
+        parent.wait()
+        for pid in filter(alive, workers):
+            os.kill(pid, signal.SIGTERM)
 
 
 @pytest.mark.xdist_group("sensitivity_real")  # one report build, not one per worker
@@ -616,12 +634,20 @@ def test_nothing_is_answered_from_memory_after_an_error():
     assert [method for method, *_ in asked].count("point_in_ground") == 2
 
 
-def test_the_derivative_step_rows_are_never_answered_from_memory(tmp_path, monkeypatch):
-    made, real = [], sensitivity._derivative_step_section
-    monkeypatch.setattr(sensitivity, "_derivative_step_section",
-                        lambda case, factory, base: made.append(factory()) or real(case, factory, base))
+def test_every_derivative_step_row_is_a_fresh_run(tmp_path, monkeypatch):
+    runs, section, run = [], sensitivity._derivative_step_section, sensitivity.run_pipeline
+
+    def recorded_section(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(sensitivity, "run_pipeline", lambda case, backend: runs.append((case, backend)) or run(case, backend))
+            return section(*args)
+
+    monkeypatch.setattr(sensitivity, "_derivative_step_section", recorded_section)
     run_report(backend="analytic", out=tmp_path / "s.md")
-    assert [type(backend) for backend in made] == [PlanarFinger]
+    assert [case.tolerances.steps_rad for case, _ in runs] == [(2 * s, s) for s in sensitivity.DERIVATIVE_STEPS_RAD]
+    assert (1e-5, 5e-6) in [case.tolerances.steps_rad for case, _ in runs]  # the default pair is run again too
+    assert all(type(backend) is PlanarFinger for _, backend in runs)  # not one that answers from memory
+    assert len({id(backend) for _, backend in runs}) == len(runs)
 
 
 def test_changing_an_answer_does_not_change_what_is_remembered():
