@@ -340,7 +340,9 @@ def test_a_docstring_line_added_to_an_earlier_test_does_not_cover_a_criterion(re
     shipped = BASE_FILES["tests/test_shipped.py"].replace(old, new)
     repo.branch("feat/new", {"context/specs/new.md": "- AC-7: d\n", "tests/test_shipped.py": shipped})
     assert repo.check() == 1
-    assert "AC-7 in context/specs/new.md is not covered: a criterion counts only" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "AC-7 in context/specs/new.md is not covered: a criterion counts only" in out
+    assert "`def test_ac_7_rejects_empty_input()`" in out
 
 
 def _uncovered(repo, capsys, cases: dict) -> set:
@@ -384,6 +386,16 @@ def test_only_a_real_test_covers_a_criterion(repo, capsys):
         "skip call": "def test_n():\n    pytest.skip('r')\n" + BODY,
         "skipTest call": "class TestN:\n    def test_n(self):\n        self.skipTest('r')\n        assert f()  # AC-0\n",
     }
+    refused |= {
+        "fixture": "@pytest.fixture\n" + TEST,
+        "aliased fixture": "from pytest import fixture as fx\n@fx()\n" + TEST,
+        "module __test__": "__test__ = False\n" + TEST,
+        "class __test__": "class TestN:\n    __test__ = False\n" + METHOD,
+        "module skip": "pytest.skip('r', allow_module_level=True)\n" + TEST,
+        "aliased module skip": "from pytest import skip\nskip('r', allow_module_level=True)\n" + TEST,
+        "xfail run=False": "@pytest.mark.xfail(reason='r', run=False)\n" + TEST,
+        "skipUnless False": "from unittest import skipUnless\n@skipUnless(False, 'r')\n" + TEST,
+    }
     cases = {name: (source, None) for name, source in refused.items()}
     cases |= {"helper file": (TEST, "helpers.py"), "not a test file": (TEST, "tests_c.py")}
     assert set(cases) - _uncovered(repo, capsys, cases) == set()
@@ -406,6 +418,12 @@ def test_every_way_of_writing_a_real_test_covers_a_criterion(repo, capsys):
         "else of if False": "if False:\n    pass\nelse:\n    def test_n():\n        assert f()  # AC-0\n",
         "try": "try:\n    import x\nexcept ImportError:\n    pass\nelse:\n    def test_n():\n        assert f()  # AC-0\n",
     }
+    allowed |= {
+        "takes a fixture": "def test_n(tmp_path):\n" + BODY,
+        "xfail": "@pytest.mark.xfail(reason='r')\n" + TEST,
+        "importorskip": "pytest.importorskip('x')\n" + TEST,
+        "conditional skipUnless": "@unittest.skipUnless(WIN, 'r')\n" + TEST,
+    }
     cases = {name: (source, None) for name, source in allowed.items()}
     cases["suffix file name"] = (TEST, "c_test.py")
     assert _uncovered(repo, capsys, cases) == set()
@@ -420,15 +438,52 @@ def test_every_way_of_writing_a_real_test_covers_a_criterion(repo, capsys):
         ("    assert f()\n", "    # AC-7\n    assert f()\n    assert g()\n", True),
         ("def test_old", "@pytest.mark.parametrize('x', [1])\ndef test_old", False),
         ("():\n", "():\n    # AC-7\n", False),
+        ("    assert f()\n", "    assert f()  # AC-7\n", False),
+        ("    assert f()\n", "    assert g()  # AC-7\n", True),
         ("def test_old_ac_7():\n", "@pytest.mark.usefixtures('y')\ndef test_old_ac_7():\n    # AC-7\n", True),
     ],
-    ids=["comment-only", "old-number", "new-assertion", "new-code", "decorator", "comment", "decorator-and-comment"],
+    ids=[
+        "comment-only",
+        "old-number",
+        "new-assertion",
+        "new-code",
+        "decorator",
+        "comment",
+        "trailing-comment",
+        "changed-line",
+        "decorator-and-comment",
+    ],
 )
 def test_an_earlier_test_covers_a_criterion_only_with_new_code_and_an_added_number(repo, old, new, covered):
     source = "def test_old_ac_7():\n    '''AC-7 of an earlier spec.'''\n    # AC-7 again\n    assert f()\n"
     repo.branch("base", {"tests/test_earlier.py": source})
     files = {"context/specs/new.md": "- AC-7: d\n", "tests/test_earlier.py": source.replace(old, new)}
     repo.branch("feat/new", files, start="base")
+    assert repo.check("--base", "base") == (0 if covered else 1)
+
+
+OLD = "@pytest.mark.parametrize('x', [1])\ndef test_old(x):\n    assert f(x)\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "new", "covered"),
+    [
+        ("test_a.py", OLD.replace("[1]", "[1, 2]") + "    # AC-7\n    assert x\n", True),
+        ("test_a.py", OLD.replace("[1])", "[1, 2])  # AC-7"), False),  # outside the test
+        ("test_a.py", OLD.replace("[1]", "[1, 2]").replace("f(x)", "f(x)  # AC-7"), True),
+        ("test_a.py", OLD.replace("f(x)", "f(\n        x,\n    )  # AC-7"), False),
+        ("test_a.py", OLD.replace("test_old", "test_ac_7_renamed"), False),
+        ("test_b.py", OLD.replace("f(x)", "f(x)  # AC-7"), False),
+        ("test_b.py", OLD + "    assert x  # AC-7\n", True),
+        ("test_a.py", OLD + "\n\ndef test_new(): '''AC-7.'''; assert g()\n", True),
+    ],
+    ids=["value", "value-comment-outside", "value-and-comment", "reformatted", "renamed", "moved",
+         "moved-and-asserting", "one-line"],
+)
+def test_a_test_gained_code_only_if_no_earlier_test_has_the_same_tree(repo, path, new, covered):
+    repo.branch("base", {"tests/test_a.py": OLD})
+    files = {"tests/test_a.py": None, f"tests/{path}": new}
+    repo.branch("feat/new", {"context/specs/new.md": "- AC-7: d\n", **files}, start="base")
     assert repo.check("--base", "base") == (0 if covered else 1)
 
 
