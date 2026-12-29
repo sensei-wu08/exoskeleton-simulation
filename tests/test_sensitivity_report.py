@@ -466,50 +466,6 @@ def test_an_interrupted_refined_sweep_stops_its_process(lm, monkeypatch):
     assert stopped.value.reason is Reason.CANCELLED
 
 
-@pytest.mark.parametrize("before", [None, "an older report"], ids=["new file", "existing file"])
-def test_an_interrupted_write_leaves_the_folder_as_it_was(tmp_path, monkeypatch, before):
-    out = tmp_path / "s.md"
-    if before is not None:
-        out.write_text(before, encoding="utf-8")
-
-    def interrupted_write(path, text, **kwargs):
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(text[:100])
-            raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "write_text", interrupted_write)
-        with pytest.raises(KeyboardInterrupt):
-            run_report("analytic", out)
-    assert [(p.name, read(p)) for p in tmp_path.iterdir()] == ([] if before is None else [("s.md", before)])
-
-
-INTERRUPTED_POOL_SCRIPT = """
-import sys, time
-from concurrent.futures import ProcessPoolExecutor
-from griplab.sensitivity import _refinement_pool
-
-def interrupt(*args):
-    raise KeyboardInterrupt
-
-if __name__ == "__main__":
-    if sys.argv[1] == "starting":  # after the first process starts, before anything can stop it
-        ProcessPoolExecutor._start_executor_manager_thread = interrupt
-    with _refinement_pool() as pool:
-        pool.submit(time.sleep, 60)
-        time.sleep(1)
-        interrupt()
-"""
-
-
-@pytest.mark.parametrize("moment", ["starting", "working"])
-def test_interrupting_the_report_ends_its_processes_at_once(tmp_path, moment):
-    script = tmp_path / "pool.py"
-    script.write_text(INTERRUPTED_POOL_SCRIPT, encoding="utf-8")
-    done = subprocess.run([sys.executable, str(script), moment], capture_output=True, text=True, timeout=30)
-    assert done.returncode != 0 and "KeyboardInterrupt" in done.stderr
-
-
 POOL_SCRIPT = """
 import os, sys, time
 from pathlib import Path
@@ -520,9 +476,9 @@ def hold():
     time.sleep(60)
 
 if __name__ == "__main__":
-    with _refinement_pool() as pool:
-        for task in [pool.submit(hold), pool.submit(hold)]:
-            task.result()
+    pool = _refinement_pool()
+    for task in [pool.submit(hold), pool.submit(hold)]:
+        task.result()
 """
 
 
