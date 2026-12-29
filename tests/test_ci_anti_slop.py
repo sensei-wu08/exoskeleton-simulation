@@ -45,6 +45,10 @@ def _git(repo: Path, *args: str, env: dict | None = None) -> None:
     subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, check=True)
 
 
+class Executable(bytes):
+    """File contents to commit with mode 100755."""
+
+
 class Repo:
     """A real git repository whose commits are written straight into ``.git``: no process per commit.
 
@@ -55,22 +59,25 @@ class Repo:
     def __init__(self, path: Path):
         self.path = path
         self.current = "main"
-        self._branches: dict[str, tuple[str, dict[str, bytes]]] = {}  # name -> (commit ID, path -> blob ID)
+        self._branches: dict[str, tuple[str, dict[str, bytes]]] = {}  # name -> (commit ID, path -> mode and blob ID)
         formats = {"GIT_DEFAULT_HASH": "sha1", "GIT_DEFAULT_REF_FORMAT": "files"}  # what _commit writes
         _git(path, "init", "-q", "-b", "main", "--template=", env={**os.environ, **formats})
         with (path / ".git" / "config").open("a") as config:
             config.write("[core]\n\tignorecase = false\n")  # keep the case of every path as written
         self.branch("main", BASE_FILES, start=None)
 
-    def branch(self, name: str, files: dict, start: str | None = "main") -> None:
+    def branch(self, name: str, files: dict, start: str | None = "main", message: str = "", merge: str = "") -> None:
         """Create or reset branch ``name`` at ``start`` (None: no parent) and commit ``files`` on it."""
         self.current = name
-        self._commit(files, start)
+        self._commit(files, start, message, merge)
 
-    def commit(self, files: dict) -> None:
-        self._commit(files, self.current)
+    def commit(self, files: dict, message: str = "") -> None:
+        self._commit(files, self.current, message)
 
-    def _commit(self, files: dict, parent: str | None) -> None:
+    def sha(self, name: str) -> str:
+        return self._branches[name][0]
+
+    def _commit(self, files: dict, parent: str | None, message: str = "", merge: str = "") -> None:
         """Bytes are kept as they are; None deletes the file."""
         parent_id, blobs = self._branches[parent] if parent else (None, {})
         blobs = dict(blobs)
@@ -78,10 +85,13 @@ class Repo:
             if content is None:
                 del blobs[name]
             else:
-                blobs[name] = self._object(b"blob", content if isinstance(content, bytes) else content.encode("utf-8"))
+                mode = b"100755" if isinstance(content, Executable) else b"100644"
+                data = content if isinstance(content, bytes) else content.encode("utf-8")
+                blobs[name] = (mode, self._object(b"blob", data))
         who = "t <t@example.invalid> 0 +0000"
         lines = [f"tree {self._tree(blobs).hex()}", *([f"parent {parent_id}"] if parent_id else [])]
-        lines += [f"author {who}", f"committer {who}", "", ""]
+        lines += [f"parent {self.sha(merge)}"] if merge else []
+        lines += [f"author {who}", f"committer {who}", "", message]
         commit_id = self._object(b"commit", "\n".join(lines).encode()).hex()
         ref = self.path / ".git" / "refs" / "heads" / self.current
         ref.parent.mkdir(parents=True, exist_ok=True)
@@ -96,7 +106,7 @@ class Repo:
             if slash:
                 folders.setdefault(head, {})[rest] = blob
             else:
-                entries[head] = b"100644 " + head.encode() + b"\0" + blob
+                entries[head] = blob[0] + b" " + head.encode() + b"\0" + blob[1]
         assert not entries.keys() & folders.keys(), "a path cannot be both a file and a folder"
         for folder, inside in folders.items():
             entries[folder + "/"] = b"40000 " + folder.encode() + b"\0" + self._tree(inside)
@@ -193,6 +203,30 @@ def test_fast_track_never_covers_a_protected_path(repo, capsys):
     assert "protected path tests/test_free.py" not in out
 
 
+@pytest.mark.parametrize("spell", [str, str.upper], ids=["as-written", "other-case"])
+@pytest.mark.parametrize("name", [
+    "worktree_setup.py", "worktree_setup.ps1", "worktree_setup.sh", "sandbox_env.py", "sandbox_run.py",
+])
+def test_a_small_fix_to_a_sandbox_or_worktree_script_needs_a_spec(repo, capsys, name, spell):
+    path = spell(f"scripts/{name}")
+    repo.branch("fix/script", {path: "z = 1\n"})
+    assert repo.check() == 1
+    assert f"protected path {path}" in capsys.readouterr().out
+
+
+def test_the_architecture_map_lists_the_same_protected_paths():
+    text = (SCRIPTS.parent / "context" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    section = text.split("## Protected and high-risk paths")[1].split("\n## ")[0]
+    listed = set()
+    for line in (line for line in section.splitlines() if line.startswith("- ")):
+        for entry in re.findall(r"`([^`]+)`", line):
+            if not entry.endswith("/"):
+                start, _, rest = entry.partition("{")
+                names, brace, end = rest.partition("}")
+                listed |= {start + n + end for n in names.split(",")} if brace else {entry}
+    assert listed == set(ci_anti_slop.PROTECTED)
+
+
 def test_one_protected_path_is_enough_to_need_a_spec(repo):
     repo.branch("fix/sneaky", {"src/griplab/core/demand.py": "z = 1\n"})
     assert repo.check() == 1
@@ -249,10 +283,38 @@ def test_an_uncommitted_spec_does_not_count(own_repo):
     assert own_repo.check() == 1
 
 
-def test_release_from_dev_to_main_needs_no_spec_but_dev_elsewhere_does(repo):
-    repo.branch("dev", {"a.txt": "1\n" * 200})
-    assert repo.check("--base-branch", "main") == 0
-    assert repo.check("--base-branch", "release") == 1
+OURS = ("--head-repo", "owner/Repo")
+TITLE = ("--pr-title", 'Revert "feat: x"')
+BIG = "1\n" * 200
+UNDO = {"a.txt": None, "src/a.py": "x = 1\n"}  # takes back the commit _trunk makes
+
+
+@pytest.fixture
+def ours(repo, monkeypatch):
+    """The shared repository, in a run that knows which repository it checks."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", "Owner/repo")
+    return repo
+
+
+def _trunk(repo) -> str:
+    """Branch ``trunk``: main and one commit, whose ID is returned."""
+    repo.branch("trunk", {"a.txt": BIG, "src/a.py": "x = 2\n"})
+    return repo.sha("trunk")
+
+
+def _reverts(*commits: str) -> str:
+    return 'Revert "feat: x"\n\n' + "".join(f"This reverts commit {sha}.\n" for sha in commits)
+
+
+def _check_revert(repo, files: dict, message: str, base: str = "trunk") -> int:
+    repo.branch("revert-12-feat/x", files, start=base, message=message)
+    return repo.check("--base", base, *TITLE, *OURS)
+
+
+def test_release_from_dev_to_main_needs_no_spec_but_dev_elsewhere_does(ours):
+    ours.branch("dev", {"a.txt": BIG})
+    assert ours.check("--base-branch", "main", *OURS) == 0
+    assert ours.check("--base-branch", "release", *OURS) == 1
 
 
 @pytest.mark.parametrize(("branch", "title", "code"), [
@@ -260,20 +322,25 @@ def test_release_from_dev_to_main_needs_no_spec_but_dev_elsewhere_does(repo):
     ("feat/x", 'Revert "feat: x"', 1),
     ("revert-12-feat/x", "Something else", 1),
 ])
-def test_a_revert_needs_both_the_github_title_and_branch(repo, branch, title, code):
-    repo.branch(branch, {"a.txt": "1\n" * 200})
-    assert repo.check("--pr-title", title) == code
+def test_a_revert_needs_both_the_github_title_and_branch(ours, branch, title, code):
+    commit = _trunk(ours)
+    ours.branch(branch, UNDO, start="trunk", message=_reverts(commit))
+    assert ours.check("--base", "trunk", "--pr-title", title, *OURS) == code
 
 
 @pytest.mark.parametrize(("branch", "title"), [("dev", ""), ("revert-12-feat/x", 'Revert "feat: x"')])
 def test_a_fork_cannot_use_the_release_and_revert_exemptions(repo, capsys, monkeypatch, branch, title):
-    repo.branch(branch, {"a.txt": "1\n" * 200})
-    options = ("--pr-title", title)
-    assert repo.check(*options, "--head-repo", "someone/fork") == 1
+    commit = _trunk(repo)
+    repo.branch(branch, UNDO, start="trunk", message=_reverts(commit))
+    options = ("--base", "trunk", "--pr-title", title)
+    # A run that does not name both repositories knows neither to be this one.
+    assert repo.check(*options) == 1
+    assert repo.check(*options, *OURS) == 1
     monkeypatch.setenv("GITHUB_REPOSITORY", "Owner/repo")
+    assert repo.check(*options) == 1
     assert repo.check(*options, "--head-repo", "someone/fork") == 1
     assert "another repository" in capsys.readouterr().out
-    assert repo.check(*options, "--head-repo", "owner/Repo") == 0
+    assert repo.check(*options, "--head-repo", "owner/repo") == 0
     monkeypatch.setenv("PR_HEAD_REPO", "owner/repo")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     assert repo.check(*options) == 0
@@ -285,11 +352,97 @@ def test_in_actions_an_unknown_head_repository_gets_no_exemption(repo, monkeypat
     assert repo.check() == 1
 
 
-def test_branch_and_title_come_from_the_actions_environment(repo, monkeypatch):
-    repo.branch("detached-name", {"a.txt": "1\n" * 200})
+def test_branch_and_title_come_from_the_actions_environment(ours, monkeypatch):
+    commit = _trunk(ours)
+    ours.branch("detached-name", UNDO, start="trunk", message=_reverts(commit))
     monkeypatch.setenv("GITHUB_HEAD_REF", "revert-3-x")
     monkeypatch.setenv("PR_TITLE", 'Revert "x"')
-    assert ci_anti_slop.main(["--repo", str(repo.path), "--base", "main", "--head", "detached-name"]) == 0
+    monkeypatch.setenv("PR_HEAD_REPO", "owner/repo")
+    assert ci_anti_slop.main(["--repo", str(ours.path), "--base", "trunk", "--head", "detached-name"]) == 0
+
+
+# ------------------------------------------------------------------ verified reverts
+
+
+@pytest.mark.parametrize(("files", "message", "why"), [
+    ({"b.txt": BIG}, "{c}", "is not exactly the revert"),
+    ({**UNDO, "src/a.py": "x = 1\nz = 1\n"}, "{c}", "is not exactly the revert"),
+    ({**UNDO, "b.txt": "1\n"}, "{c}", "is not exactly the revert"),
+    ({"a.txt": None}, "{c}", "is not exactly the revert"),
+    (UNDO, "", "name 0 reverted commits"),
+    (UNDO, "{c} {other}", "name 2 reverted commits"),
+    (UNDO, "{other}", "is not an earlier commit"),
+], ids=["other-change", "extra-line", "extra-file", "part-left-out", "none-named", "two-named", "no-such-commit"])
+def test_only_the_exact_revert_is_exempt(ours, capsys, files, message, why):
+    names = {"c": _trunk(ours), "other": "0" * 40}
+    assert _check_revert(ours, files, _reverts(*message.format(**names).split())) == 1
+    assert why in capsys.readouterr().out
+
+
+def test_a_commit_of_another_branch_cannot_be_reverted(ours, capsys):
+    ours.branch("side", {"context/GOAL.md": "new\n"})
+    ours.branch("trunk", {"context/GOAL.md": "new\n", "a.txt": BIG})  # the same change, landed apart
+    # git would compute exactly this tree from "side", so only the ancestry says no.
+    assert _check_revert(ours, {"context/GOAL.md": "goal\n"}, _reverts(ours.sha("side"))) == 1
+    assert "is not an earlier commit" in capsys.readouterr().out
+
+
+def test_the_first_commit_cannot_be_reverted(ours, capsys):
+    _trunk(ours)
+    ours.branch("root", {}, start=None)
+    first = ci_anti_slop.Commit(ours.path, "main").git("rev-list", "--max-parents=0", "main").decode().strip()
+    assert _check_revert(ours, {"src/a.py": None}, _reverts(first)) == 1
+    assert "has no parent" in capsys.readouterr().out
+
+
+def test_a_conflict_resolved_by_hand_is_not_exempt(ours, capsys):
+    commit = _trunk(ours)
+    ours.commit({"src/a.py": "x = 3\n"})
+    assert _check_revert(ours, UNDO, _reverts(commit)) == 1
+    assert "conflicts" in capsys.readouterr().out
+
+
+def test_a_git_that_cannot_merge_is_exit_2(ours, monkeypatch):
+    commit = _trunk(ours)
+    run = subprocess.run
+
+    def broken(command, **options):
+        done = run(command, **options)
+        done.returncode = 128 if "merge-tree" in command else done.returncode
+        return done
+
+    monkeypatch.setattr(ci_anti_slop.subprocess, "run", broken)
+    assert _check_revert(ours, UNDO, _reverts(commit)) == 2
+
+
+def test_the_revert_of_an_older_commit_keeps_later_changes(ours):
+    commit = _trunk(ours)
+    ours.commit({"b.txt": "later\n"})
+    assert _check_revert(ours, UNDO, _reverts(commit)) == 0
+
+
+def test_the_revert_may_touch_protected_binary_and_executable_files(ours):
+    before = {"src/griplab/core/demand.py": "y = 1\n", "blob.bin": b"\0old", "run.sh": "run\n"}
+    ours.branch("trunk", before)
+    after = {"src/griplab/core/demand.py": "y = 2\n", "blob.bin": b"\0new", "run.sh": Executable(b"run\n")}
+    ours.commit(after)
+    assert _check_revert(ours, before, _reverts(ours.sha("trunk"))) == 0
+
+
+def test_the_revert_of_a_merge_commit_is_against_its_first_parent(ours):
+    ours.branch("topic", {"a.txt": BIG})
+    ours.branch("trunk", {"b.txt": "1\n"})
+    ours.branch("trunk", {"a.txt": BIG}, start="trunk", merge="topic")
+    message = f"Revert\n\nThis reverts commit {ours.sha('trunk')}, reversing\nchanges made to X."
+    assert _check_revert(ours, {"a.txt": None}, message) == 0
+
+
+def test_the_test_merge_with_a_base_that_moved_on_is_still_the_revert(ours):
+    commit = _trunk(ours)
+    ours.branch("revert-12-feat/x", UNDO, start="trunk", message=_reverts(commit))
+    ours.branch("trunk", {"b.txt": "later\n"}, start="trunk")
+    ours.branch("test-merge", UNDO, start="trunk", merge="revert-12-feat/x", message="Merge x into y")
+    assert ours.check("--base", "trunk", "--branch", "revert-12-feat/x", *TITLE, *OURS) == 0
 
 
 def test_a_branch_without_changes_passes(repo):
@@ -807,6 +960,7 @@ def test_main_skips_base_commit_and_batches_reads_when_no_tests_changed(repo, mo
     assert subs.count("rev-parse") == 1
     assert subs.count("ls-tree") == 1
     assert subs.count("cat-file") == 1
+    assert not {"log", "rev-list", "merge-tree"} & set(subs)  # only a revert pays for these
 
 
 def test_main_reuses_fork_point_sha_and_skips_empty_base_cat_file_for_new_test(repo, monkeypatch):
