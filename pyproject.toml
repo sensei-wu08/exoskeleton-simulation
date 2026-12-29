@@ -167,7 +167,7 @@ forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report"]
 
 [[tool.importlinter.contracts]]
 id = "outer-no-opensim"
-name = "The run records and the modules around them never reach opensim or griplab.osim"
+name = "Results, pipeline, reference and report never reach OpenSim"
 type = "forbidden"
 source_modules = ["griplab.results", "griplab.pipeline", "griplab.reference", "griplab.report"]
 forbidden_modules = ["opensim", "griplab.osim"]

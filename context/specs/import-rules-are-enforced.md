@@ -40,5 +40,5 @@ slip into code that has to run without it.
 
 ## Target Size
 
-Expected: about 210 lines. Not included: a rule for `doctor`, which has no row in the table and probes
+Expected: about 235 lines. Not included: a rule for `doctor`, which has no row in the table and probes
 `opensim` by name at run time.

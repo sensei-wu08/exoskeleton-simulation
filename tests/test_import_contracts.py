@@ -84,7 +84,7 @@ def test_cli_and_sensitivity_do_not_load_opensim_on_import(module):
 
 @pytest.fixture(scope="module")
 def lint(tmp_path_factory):
-    """Run the repository's contracts on one copy of the package, with lines appended to some modules."""
+    """Run the repository's contracts on one copy of the package, with code appended to some modules."""
     pytest.importorskip("importlinter", reason="import-linter is in the quality group (CI job ci-quality)")
     copy = tmp_path_factory.mktemp("contracts")
     shutil.copytree(PACKAGE, copy / "griplab", ignore=shutil.ignore_patterns("__pycache__"))
@@ -93,12 +93,11 @@ def lint(tmp_path_factory):
     ids = {c["name"]: c["id"] for c in config["tool"]["importlinter"]["contracts"]}
 
     def run(added):
-        """``added`` is {module path: imported modules}. Returns the exit code, broken triples and output."""
+        """``added`` is {module path: code}. Returns the exit code, the broken triples and the output."""
         originals = {path: (copy / "griplab" / path).read_text(encoding="utf-8") for path in added}
         try:
-            for path, names in added.items():
-                lines = "".join(f"\nimport {name}" for name in names)
-                (copy / "griplab" / path).write_text(originals[path] + lines + "\n", encoding="utf-8")
+            for path, code in added.items():
+                (copy / "griplab" / path).write_text(f"{originals[path]}\n{code}\n", encoding="utf-8")
             done = subprocess.run(
                 [sys.executable, "-c", "from importlinter.cli import lint_imports_command as c; c()", "--no-cache"],
                 cwd=copy, env={**os.environ, "PYTHONPATH": str(copy), "PYTHONIOENCODING": "utf-8", "COLUMNS": "200"},
@@ -121,10 +120,10 @@ def lint(tmp_path_factory):
 @pytest.mark.parametrize("added", [
     pytest.param({}, id="unchanged"),
     pytest.param({
-        "cli.py": ["griplab.core.units\ndef _probe():\n    import griplab.osim.model"],
-        "sensitivity.py": ["griplab.core.units\ndef _probe():\n    import griplab.osim.model"],
-        "core/compare.py": ["griplab.results"],
-        "pipeline.py": ["griplab.core.solver1d"],
+        "cli.py": "def _probe():\n    import griplab.osim.model",
+        "sensitivity.py": "def _probe():\n    import griplab.osim.model",
+        "core/compare.py": "import griplab.results",
+        "pipeline.py": "import griplab.core.solver1d",
     }, id="allowed"),
 ])
 def test_allowed_imports_keep_every_contract(lint, added):
@@ -135,19 +134,19 @@ def test_allowed_imports_keep_every_contract(lint, added):
 
 @pytest.mark.parametrize("added, expected", [
     pytest.param(
-        {"core/units.py": ["griplab.reference", "griplab.sensitivity", "griplab.doctor"]},
+        {"core/units.py": "import griplab.reference, griplab.sensitivity, griplab.doctor"},
         {("core-no-orchestration", "griplab.core", f"griplab.{m}") for m in ("reference", "sensitivity", "doctor")},
         id="core",
     ),
     pytest.param(
-        {f"{m}.py": ["opensim"] for m in (*OUTER, "cli", "sensitivity")},
+        {f"{m}.py": "import opensim" for m in (*OUTER, "cli", "sensitivity")},
         {("outer-no-opensim", f"griplab.{m}", "opensim") for m in OUTER}
         | {("cli-sensitivity-no-direct-opensim", f"griplab.{m}", "opensim") for m in ("cli", "sensitivity")},
         id="opensim",
     ),
     # Only griplab.osim is added here, so each "opensim" entry is reached through another module.
     pytest.param(
-        {f"{m}.py": ["griplab.osim.model"] for m in OUTER},
+        {f"{m}.py": "import griplab.osim.model" for m in OUTER},
         {("outer-no-opensim", f"griplab.{m}", target) for m in OUTER for target in ("griplab.osim", "opensim")},
         id="osim",
     ),
