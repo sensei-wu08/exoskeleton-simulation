@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from fixtures.helpers import alive, assert_dies
+from fixtures.helpers import alive, assert_dies, cache_git_identity  # noqa: F401
 from fixtures.planar import make_endpoints_coincident, raw_analytic
 from griplab.core.analytic import PlanarFinger
 from griplab.core.case import parse_case
@@ -407,6 +407,63 @@ def test_a_refined_sweep_whose_process_fails_stops_the_report(lm, tmp_path, monk
     with pytest.raises(RuntimeError, match="planted worker failure"):
         run_report(backend="opensim", out=tmp_path / "s.md", model=lm.path)
     assert list(tmp_path.iterdir()) == []
+
+
+def _press_ctrl_c(monkeypatch, backend, at: int) -> None:
+    """Make ``backend`` act as if Ctrl-C were pressed in its ``at``-th pose call."""
+    calls, set_pose = [], backend.set_pose
+
+    def pressed(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) == at:
+            raise KeyboardInterrupt
+        return set_pose(self, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "set_pose", pressed)
+
+
+@pytest.mark.usefixtures("cache_git_identity")
+def test_a_report_interrupted_in_any_of_its_runs_is_not_written(tmp_path, monkeypatch):
+    real, recorded = sensitivity.run_pipeline, []
+
+    def record(case, backend):
+        recorded.append(real(case, backend))
+        return recorded[-1]
+
+    monkeypatch.setattr(sensitivity, "run_pipeline", record)
+    run_report("analytic", tmp_path / "whole.md")
+    assert len(recorded) > 30
+
+    def interrupt(at):
+        """Interrupt run ``at`` for real; every other run gives its recorded result, to be quick."""
+        runs = iter(range(len(recorded)))
+
+        def run(case, backend):
+            i = next(runs)
+            if i != at:
+                return recorded[i]
+            with monkeypatch.context() as patch:
+                _press_ctrl_c(patch, type(backend), 1)
+                return real(case, backend)
+
+        monkeypatch.setattr(sensitivity, "run_pipeline", run)
+
+    for at in range(len(recorded)):
+        interrupt(at)
+        with pytest.raises(GripLabError) as stopped:
+            run_report("analytic", tmp_path / "part.md")
+        assert stopped.value.reason is Reason.CANCELLED
+        assert not (tmp_path / "part.md").exists()
+
+
+@pytest.mark.opensim
+def test_an_interrupted_refined_sweep_stops_its_process(lm, monkeypatch):
+    from griplab.osim.backend import OpenSimBackend
+
+    _press_ctrl_c(monkeypatch, OpenSimBackend, at=3)
+    with pytest.raises(GripLabError) as stopped:
+        sensitivity._fine_run(lm.path, sensitivity.load_case(REPO / sensitivity.SWEEP_CASE), 2)
+    assert stopped.value.reason is Reason.CANCELLED
 
 
 POOL_SCRIPT = """

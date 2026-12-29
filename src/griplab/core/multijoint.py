@@ -377,6 +377,7 @@ def solve_coupled(
     anything else UNASSESSED, because no limit has been checked yet. Never raises for a solver
     failure (that is ``unassessed`` with SOLVER_FAILED and a message), nor for a non-finite R or
     tau (``unassessed`` with NON_FINITE, carrying no matrix); a malformed shape raises GripLabError.
+    Broken software, such as a damaged SciPy, raises too.
     """
     R = _validate(R, tau_assist, bounds, coordinate_order, actuator_ids)
     near_zero = tol.near_zero_R_m_per_rad
@@ -401,6 +402,8 @@ def solve_coupled(
             )
         tau = np.array([float(t) for t in tau_assist], dtype=np.float64)
         forces, status, objective = _solve_forces(R, tau, bounds, tol)
+    except (ImportError, AttributeError, TypeError):
+        raise  # broken software (such as a damaged SciPy) says nothing about the pose
     except Exception as exc:  # a solver failure becomes an unassessed result with reason solver_failed
         return unassessed_solution(
             pose_id, coordinate_order, actuator_ids, (Reason.SOLVER_FAILED, *diagnostics),

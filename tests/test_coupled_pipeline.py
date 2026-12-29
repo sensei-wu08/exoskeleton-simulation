@@ -16,7 +16,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fixtures.helpers import BoomFinger, ComputedFinger, SkewedJacobianFinger, cache_git_identity  # noqa: F401
+from fixtures.helpers import (
+    BoomFinger, ComputedFinger, SkewedJacobianFinger, cache_git_identity, run_cli_analytic,  # noqa: F401
+)
 from fixtures.planar import COINCIDENT_A_LOCAL, COINCIDENT_B_LOCAL, raw_analytic
 from fixtures.seeds import DIP_DORSAL, MCP_DORSAL, PIP_DORSAL, SYN
 from griplab import cli
@@ -97,6 +99,16 @@ def test_pipeline_coupled_planar():  # G9.6
     assert f == pytest.approx(np.linalg.solve(R, tau), rel=1e-6)
     assert s.diagnostics == () and s.feasibility is Feasibility.FEASIBLE
     assert max(abs(r) for r in s.residual_Nm) <= 1e-9
+
+
+def test_a_coupled_run_with_a_broken_scipy_fails(tmp_path, monkeypatch, capsys):
+    def broken(*args, **kwargs):
+        raise ImportError("planted: a part of SciPy is missing")
+
+    monkeypatch.setattr("griplab.core.multijoint.linprog", broken)
+    code, lines = run_cli_analytic(tmp_path, coupled_raw(), "broken-scipy", capsys)
+    assert code == cli.EXIT_FAILED
+    assert any("unexpected error: ImportError: planted" in line for line in lines)
 
 
 def test_coupled_matrix_rows_follow_the_target_order_not_the_backend_order():

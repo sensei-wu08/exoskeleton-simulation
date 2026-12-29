@@ -405,6 +405,21 @@ def test_unexpected_solver_failure_is_unassessed_with_a_message(monkeypatch):
     assert s.diagnostics  # never empty: a reason always comes with an unassessed result
 
 
+def _late_import(*args, **kwargs):
+    raise ImportError("planted: a part of SciPy is missing")
+
+
+def _renamed_part(*args, **kwargs):
+    return math.no_such_function
+
+
+@pytest.mark.parametrize("broken", [_late_import, _renamed_part, None], ids=["late import", "missing part", "not a function"])
+def test_a_broken_scipy_raises_instead_of_reading_as_an_unsolved_pose(monkeypatch, broken):
+    monkeypatch.setattr("griplab.core.multijoint.linprog", broken)
+    with pytest.raises((ImportError, AttributeError, TypeError)):
+        solve(np.diag([-0.01, -0.008]), [0.035, 0.01])
+
+
 def test_unassessed_solution_helper_carries_diagnostics_and_message():
     s = unassessed_solution(
         "p", C2, ("a", "b"), (Reason.COINCIDENT_ENDPOINTS,), "actuator 'b' failed: endpoints"
