@@ -28,12 +28,17 @@ After stage 4, a pose that matches the first case is also checked against the pr
 
 | Layer | Holds | Must not import |
 |---|---|---|
-| `src/griplab/core/` | Pure NumPy/SciPy maths, no file output | `opensim`, `griplab.osim`, `griplab.cli`, `griplab.pipeline`, `griplab.report` |
+| `src/griplab/core/` | Pure NumPy/SciPy maths, no file output | `opensim`, `griplab.osim`, `griplab.cli`, `griplab.pipeline`, `griplab.report`, `griplab.reference`, `griplab.sensitivity`, `griplab.doctor` |
 | `src/griplab/osim/` | Everything that touches OpenSim; `opensim` is imported lazily | - |
-| `src/griplab/results.py` | Plain run-record dataclasses | `opensim` |
+| `src/griplab/results.py` | Plain run-record dataclasses | `opensim`, `griplab.osim` |
 | `src/griplab/pipeline.py` | Runs the stages through the backend protocol in `core/backend.py` | `opensim`, `griplab.osim` |
-| `src/griplab/{reference,report,sensitivity}.py` | Reference check, result bundle, sensitivity report | `opensim` |
-| `src/griplab/cli.py` | Arguments, head line, exit codes | `opensim` at module level |
+| `src/griplab/{reference,report}.py` | Reference check, result bundle | `opensim`, `griplab.osim` |
+| `src/griplab/sensitivity.py` | Sensitivity report | `opensim` directly; `griplab.osim` at module level |
+| `src/griplab/cli.py` | Arguments, head line, exit codes | `opensim` directly; `griplab.osim` at module level |
+
+`lint-imports` (contracts in `pyproject.toml`) enforces this table, also through other modules except
+where it says directly. It cannot tell module level from a function body:
+`tests/test_import_contracts.py` checks that for `cli.py` and `sensitivity.py`.
 
 `core/compare.py` and `core/sweep.py` do import the run records from `griplab.results`. That is
 existing code, kept as it is; do not add more imports from `core` to the modules above it.

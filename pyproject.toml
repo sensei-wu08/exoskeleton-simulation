@@ -147,7 +147,10 @@ id = "core-no-orchestration"
 name = "griplab.core never imports the orchestration layer"
 type = "forbidden"
 source_modules = ["griplab.core"]
-forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report", "griplab.results"]
+forbidden_modules = [
+    "griplab.cli", "griplab.pipeline", "griplab.report", "griplab.results",
+    "griplab.reference", "griplab.sensitivity", "griplab.doctor",
+]
 # Existing uses of the run-record dataclasses. Do not add to this list. The next contract closes the
 # gap it leaves: the records themselves must not reach the orchestration layer.
 ignored_imports = [
@@ -161,3 +164,20 @@ name = "griplab.results never imports the modules that use it"
 type = "forbidden"
 source_modules = ["griplab.results"]
 forbidden_modules = ["griplab.cli", "griplab.pipeline", "griplab.report"]
+
+[[tool.importlinter.contracts]]
+id = "outer-no-opensim"
+name = "The run records and the modules around them never reach opensim or griplab.osim"
+type = "forbidden"
+source_modules = ["griplab.results", "griplab.pipeline", "griplab.reference", "griplab.report"]
+forbidden_modules = ["opensim", "griplab.osim"]
+
+# These two import griplab.osim inside functions, so only their own import of opensim can be forbidden
+# here. tests/test_import_contracts.py checks what they load on import.
+[[tool.importlinter.contracts]]
+id = "cli-sensitivity-no-direct-opensim"
+name = "griplab.cli and griplab.sensitivity never import opensim themselves"
+type = "forbidden"
+source_modules = ["griplab.cli", "griplab.sensitivity"]
+forbidden_modules = ["opensim"]
+allow_indirect_imports = true
